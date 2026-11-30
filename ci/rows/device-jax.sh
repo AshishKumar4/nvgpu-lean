@@ -14,6 +14,14 @@ for gpu in ${JAX_GPUS:-h100 a100-80}; do
     NVGPU_LEAN_VERBOSE=1 NVGPU_LEAN_TRACE=1 "$HOME/jax12env/bin/python" tools/cudadev/jax_check.py run "$art/jax-$gpu.npz" \
     2> "$art/jax-$gpu.err" || { grep -v "is not provided\|^nvgpu-lean: cd \|^nvgpu-lean: rm " "$art/jax-$gpu.err" | tail -80; exit 1; }
 done
+# JAX's CUDA 13 plugin: its runtime (CUDA 13.5's, the plugin's dependency) asks the driver for two tables
+# beside ZLUDA's as it starts, and stops without them; the softmax case runs.
+python3 -m venv "$HOME/jax13env"
+"$HOME/jax13env/bin/pip" install -q "jax[cuda13]==0.12.0.1"
+LD_LIBRARY_PATH="$dir" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" NVGPU_LEAN_CACHE="$dir/cache" \
+  NVGPU_LEAN_CUOBJDUMP_OLD=$(sh tools/cudadev/cuobjdump.sh 12.8 "$HOME/cuobjdumps") NVGPU_LEAN_CUOBJDUMP_NEW=$(sh tools/cudadev/cuobjdump.sh 13.5 "$HOME/cuobjdumps") \
+  NVGPU_LEAN_VERBOSE=1 "$HOME/jax13env/bin/python" tools/cudadev/jax_check.py run "$art/jax13-h100.npz" softmax \
+  2> "$art/jax13-h100.err" || { grep -v "is not provided\|^nvgpu-lean: cd \|^nvgpu-lean: rm " "$art/jax13-h100.err" | tail -40; exit 1; }
 # The launch-result cache (Device/Cache.lean), timed: a second run of the same cases simulates no
 # launch and bit-matches the first; one model parameter changed (the clock) misses every entry.
 c="$art/launch-cache"; rm -rf "$c"
