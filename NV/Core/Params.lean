@@ -318,6 +318,8 @@ structure SyncParams where
   atomic; a form not listed delivers its own cycles after its earlier requests. -/
   fenceDrainCycles : Fact (List (String × Nat × Nat)) :=
     { value := [], kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.13.4: membar/fence" } }
+  /-- What an `ERRBAR` (after a GPU- or system-scope fence's `MEMBAR`) holds its warp for. -/
+  errbarCycles : Fact Nat
   /-- `red.release.gpu`: the cycles it adds to its warp. -/
   redReleaseGpu : Fact Nat
   /-- The operation's round trip on an L2-resident word, its result consumed. -/

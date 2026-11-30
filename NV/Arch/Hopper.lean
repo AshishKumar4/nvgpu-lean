@@ -710,15 +710,24 @@ def fenceAcqRelSys : Fact Nat := meas 1155 ""
 
 /-- A GH200's chain of one thread's atomics on one word, each behind a fence.acq_rel.gpu (918
 cycles an iteration against 500 without), and of its loads, each followed by one (580 against
-428): the fence ends 418 cycles after an atomic it waits for, 152 after a load (order.cu). -/
+428): the fence's `MEMBAR` ends 290 cycles after an atomic it waits for, 24 after a load, and its
+`ERRBAR` `errbarCycles` later (order.cu). -/
 def fenceDrainCycles : Fact (List (String × Nat × Nat)) :=
-  measOn [("MEMBAR.ALL.GPU", 152, 418), ("MEMBAR.SC.GPU", 152, 418)] "gh200/out/order.txt:3"
+  measOn [("MEMBAR.ALL.GPU", 24, 290), ("MEMBAR.SC.GPU", 24, 290)] "gh200/out/order.txt:3"
 
+/-- A GH200's fences at a kernel's start: `fence.proxy.async` (`MEMBAR.ALL.GPU`,
+`FENCE.VIEW.ASYNC.S`) 146 cycles, `fence.acq_rel.gpu` and `fence.sc.gpu` (the `MEMBAR`, `ERRBAR`,
+`CGAERRBAR`, `CCTL.IVALL`) 264: the `MEMBAR` 129, the `ERRBAR` the rest, which every GPU- and
+system-scope fence, release and acquire-release operation issues after its `MEMBAR`. -/
 def fenceCycles : Fact (List (String × Nat)) :=
-  inferred [("MEMBAR.ALL.CTA", 0), ("FENCE.VIEW.ASYNC.S", 17), ("MEMBAR.ALL.GPU", 257),
-    ("MEMBAR.SC.GPU", 256), ("MEMBAR.ALL.SYS", 1138)] "meas-h200"
+  inferred [("MEMBAR.ALL.CTA", 0), ("FENCE.VIEW.ASYNC.S", 17), ("MEMBAR.ALL.GPU", 129),
+    ("MEMBAR.SC.GPU", 128), ("MEMBAR.ALL.SYS", 1010)] "meas-gh200"
     ""
-    ""
+    "" (some "GH200")
+
+def errbarCycles : Fact Nat :=
+  inferred 128 "meas-gh200" ""
+    "" (some "GH200")
 
 def redReleaseGpu : Fact Nat :=
   meas 426 "" ""

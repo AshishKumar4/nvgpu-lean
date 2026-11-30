@@ -1588,7 +1588,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       -- greedy choice would keep a spinning warp).
       let hold := if l.functional then sm.slots.size else
         max (if ins.ctrl.yield then max ins.ctrl.stall 2 else max ins.ctrl.stall 1) (if tm.holds then tm.latency else 0) +
-        redirect
+        redirect + (if ins.opcode == "ERRBAR" then p.sync.errbarCycles.value else 0)
       -- While the sub-partition's tensor core runs a warpgroup MMA, its pipes lose a share of
       -- their time: the instruction's occupancy stretches (`TensorParams.wgmmaPipeSharePermille`).
       let share := p.tensor.wgmmaPipeSharePermille.value

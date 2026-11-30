@@ -235,6 +235,8 @@ def sync : SyncParams where
   fenceDrainCycles := measOn [("MEMBAR.ALL.GPU", 77, 418), ("MEMBAR.SC.GPU", 77, 418)]
     "a100-sxm4-40gb/out/order.txt:3"
     "an A100's chain of one thread's atomics on one word, each behind a fence.acq_rel.gpu, runs 973 cycles an iteration against 555 without, and of its loads, each followed by one, 535 against 430, the fence ending 77 cycles after the load's delivery in the model's terms (order.cu)"
+  errbarCycles := inferred 0 "analogy" ""
+    ""
   redReleaseGpu := onH200 Hopper.redReleaseGpu
   atomAcqRelGpu := onH200 Hopper.atomAcqRelGpu
   atomRelaxedGpu := onH200 Hopper.atomRelaxedGpu

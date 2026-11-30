@@ -187,6 +187,8 @@ def b200 : Params := {
     fenceDrainCycles := inferred [("MEMBAR.ALL.GPU", 259, 750), ("MEMBAR.SC.GPU", 258, 750)] "meas"
       "b200/out/sync.txt:18"
       "" (some "B200")
+    errbarCycles := inferred 0 "analogy" ""
+      ""
     redReleaseGpu := measOn 796 "" ""
     atomAcqRelGpu := measOn 1662 ""
     atomRelaxedGpu := measOn 886 ""
