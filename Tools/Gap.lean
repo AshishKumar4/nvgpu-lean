@@ -22,6 +22,12 @@ without `--gpu`, for every part in turn. Each report reads only its part's param
 * **attention**, run on request: `lake exe gap attention SUITE SPEC HEADS SEQ DIM CAUSAL`
   simulates a forward attention launch spec (`SUITE/build/specs/SPEC.json`), `HEADS` = batch × heads, and reports it against the attention bound.
 * **decode-layer floors** on the H200: the stream, issue and chain floors of a decode kernel.
+* **any launch spec**, run on request: `lake exe gap [--gpu KEY] spec SPEC.json` simulates each
+  launch of the spec from a fresh machine and reports it against the bound of its own SASS (its
+  instruction stream, its MMAs' multiply-adds, its path's dependence chain): at most how far the
+  run is from the best schedule of the same code. The chain takes each loop's body once and an
+  asynchronous copy or MMA as done when its warp waits for it, so for a kernel bound by latency
+  through them (a small TMA and tcgen05 GEMM: 20 times) the bound is far below the best schedule.
 
 Then the run checks the rate invariants on itself: each resource's work, from the run's
 counters, needs no more cycles than the run took. A failure is a defect in the engine (a port
@@ -161,6 +167,63 @@ def otherReports (key : String) (p : Params) : IO Unit := do
   let fixed := Floors.psCycles p 1500000
   IO.println (Gap.render { bound := Floors.kernelFloor p fixed qkv, simulated := none })
 
+/-- Each launch of any launch spec against the bound of its own SASS on a fresh machine: its
+dynamic instruction stream on the issue slots, its MMAs' multiply-adds at the part's peak rates,
+and its straight path's dependence chain, alone and over the warps the busiest sub-partition runs
+(`axpyReport`'s terms, for any kernel). Every schedule of the same instructions takes at least the
+largest term, so the run's time over it is the most a better schedule of this code could gain
+(data-independent counts assumed, as the run's); loose where the chain misses the time (loops past
+their first trip, waits on asynchronous copies and MMAs). Its kernels are resolved from the spec's
+directory. -/
+def specReport (p : Params) (spec : System.FilePath) : IO Bool := do
+  let dir := spec.parent.getD "."
+  let s ← IO.ofExcept (NV.Launch.Spec.parse (← IO.FS.readFile spec))
+  match ← NV.Launch.simulate p s dir (fresh := true) with
+  | .error e => IO.eprintln s!"{spec}: {e}"; return false
+  | .ok r =>
+    let work ← IO.FS.createTempDir
+    let mut ok := true
+    for (l, (_, c)) in s.launches.toList.zip r.launches.toList do
+      let (sass, elf) ← NV.Launch.listing dir l.code work p.target.value
+      let ks ← IO.ofExcept (Read.kernels sass elf)
+      let some k := ks.find? (·.name == l.function) | throw (IO.userError s!"{l.function} not in {l.code}")
+      let (gx, gy, gz) := l.grid
+      let (bx, by_, bz) := l.block
+      let warps := gx * gy * gz * cdiv (bx * by_ * bz) 32
+      let perSmsp := cdiv warps (p.sms.value * p.smsps.value)
+      let stream := pathStream p k p.mem.dramLatency.value
+      let busiest := stream.copies perSmsp
+      let width (bits : Nat) : String × Fact Nat := match bits with
+        | 16 => ("16-bit inputs", p.tensor.fmaPerCycle16)
+        | 32 => ("TF32 inputs", p.tensor.fmaPerCycleTF32)
+        | b => (s!"{b}-bit inputs", p.tensor.fmaPerCycle8)
+      let macTerms := c.tensorMacs.map fun (bits, n) =>
+        let (name, rate) := width bits
+        (Part.macs p name rate).term n "this SASS kernel, any schedule"
+          s!"the run's MMAs form {n} multiply-adds of {name}, each formed by some unit"
+      let bound : Bound :=
+        { spec := s!"{l.function} as compiled from {l.code} ({spec.fileName.getD ""})", gpu := p.name
+          terms := [
+            (Part.issue p).term c.instExecuted "this SASS kernel, any schedule"
+              "Slots.time_ge: one instruction per sub-partition per cycle; the count is the run's"] ++
+            macTerms ++ [
+            { resource := "one warp's dependence chain", unit := "cycles"
+              demand := .stream stream []
+              scope := "this SASS kernel, any schedule; its control bits correct"
+              reason := s!"Stream.bound_le over the path to EXIT ({stream.size} instructions): in-order \
+                issue and register flow at the opcode table's latencies, global loads at the idle DRAM \
+                latency (a fresh machine)"
+              facts := pathFacts p k ++ [.of "mem.dramLatency" p.mem.dramLatency] },
+            { resource := s!"busiest sub-partition ({perSmsp} warps)", unit := "cycles"
+              demand := .stream busiest subPartitionResources
+              scope := "this SASS kernel, any schedule; its control bits correct"
+              reason := s!"Stream.bound_le over {perSmsp} independent copies of the path: the {warps} \
+                warps cover the {p.sms.value * p.smsps.value} sub-partitions, so one runs at least {perSmsp}"
+              facts := pathFacts p k ++ [.of "smsps" p.smsps, .of "sms" p.sms] }] }
+      IO.println (Gap.render { bound, simulated := some c.cycles })
+      ok := (← checkRun p c) && ok
+    return ok
+
 /-- Every report for one part. -/
 def partReports (key : String) (p : Params) (n : Nat) : IO Bool := do
   IO.println s!"\n# {p.name} ({key}, {p.target.value})\n"
@@ -185,6 +248,11 @@ def main (argv : List String) : IO UInt32 := do
     | none => NV.Arch.parts
   if chosen.isEmpty then
     IO.eprintln s!"gap: no part {only.getD ""}; parts: {NV.Arch.parts.map Prod.fst}"; return 2
+  -- `gap [--gpu KEY] spec SPEC.json`: any launch spec's runs against their own SASS's bound
+  -- (`specReport`), on the first chosen part.
+  if let "spec" :: spec :: _ := argv then
+    let some (_, p) := chosen.head? | return 2
+    return if ← specReport p spec then 0 else 1
   -- `gap [--gpu KEY] attention SUITE SPEC BATCH×HEADS SEQ DIM CAUSAL`: one attention run of a
   -- launch spec (`SUITE/build/specs/SPEC.json`), reported alone, on the first chosen part.
   if let "attention" :: suite :: spec :: heads :: seq :: dim :: causal :: _ := argv then

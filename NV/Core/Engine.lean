@@ -172,6 +172,8 @@ structure Counters where
   gmmaInsts : Nat := 0
   /-- The busiest tensor-core port's cycles of multiply-adds (`NV.Core.Async` `tensorBusy`). -/
   tensorBusyMax : Nat := 0
+  /-- The MMAs' multiply-adds, by input width in bits. -/
+  tensorMacs : List (Nat × Nat) := []
   /-- Per pipe (`Pipe.index`): the busiest sub-partition's cycles of that pipe's input port taken
   by the instructions it issued (each its opcode's `interval`). -/
   pipeBusyMax : Array Nat := Array.replicate Pipe.count 0
@@ -2372,6 +2374,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                 ctasPerSM, tmaBytes := runs.foldl (· + ·.asyncU.copyBytes) 0,
                 gmmaInsts := runs.foldl (· + ·.asyncU.mmas) 0
                 tensorBusyMax := runs.foldl (fun m r => r.asyncU.tensorBusy.fold (fun m _ v => max m v) m) 0
+                tensorMacs := (runs.foldl (fun (acc : Std.HashMap Nat Nat) r =>
+                  r.asyncU.macs.fold (fun acc b v => acc.insert b (acc.getD b 0 + v)) acc) {}).toList
                 pipeBusyMax := sms.foldl (fun acc sm =>
                   (List.range sm.pipeWork.size).foldl (fun acc i =>
                     acc.modify (i % Pipe.count) (max · sm.pipeWork[i]!)) acc) (Array.replicate Pipe.count 0)

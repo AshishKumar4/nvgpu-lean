@@ -223,6 +223,8 @@ structure State where
   /-- Bytes of copies issued, MMA instructions, for the counters. -/
   copyBytes : Nat := 0
   mmas : Nat := 0
+  /-- Multiply-adds of the MMAs started, by input width in bits. -/
+  macs : Std.HashMap Nat Nat := {}
   /-- Per tensor-core port (an SM sub-partition's for wgmma, sub-partition 0's for tcgen05): the
   cycles its multiply-adds held it. -/
   tensorBusy : Std.HashMap Nat Nat := {}
@@ -567,6 +569,7 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
     let q := o.sm * p.smsps.value + o.smsp
     let (s, port) := st.gmma[q]!.reserve t (mmaInterval p m)
     st := { st with gmma := st.gmma.set! q port, mmas := st.mmas + 1,
+                    macs := st.macs.insert m.inBits (st.macs.getD m.inBits 0 + m.macs),
                     tensorBusy := st.tensorBusy.insert q (st.tensorBusy.getD q 0 + mmaInterval p m),
                     agents := st.agents.modify a ({ · with readyAt := s + mmaLatency p m,
                                                            resps := Array.replicate m.loads.size #[],
@@ -588,6 +591,7 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
     let busy := (m.macs + max perSM 1 - 1) / max perSM 1
     let (s, port) := st.gmma[q]!.reserve t busy
     st := { st with gmma := st.gmma.set! q port, mmas := st.mmas + 1,
+                    macs := st.macs.insert m.inBits (st.macs.getD m.inBits 0 + m.macs),
                     tensorBusy := st.tensorBusy.insert q (st.tensorBusy.getD q 0 + busy),
                     agents := st.agents.modify a ({ · with readyAt := s + p.tensor.tcgen05Latency.value,
                                                            resps := Array.replicate m.loads.size #[],
