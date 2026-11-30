@@ -15,6 +15,11 @@ replays what the SMs did to the request machine in the quantum (`Log`), checking
 gives every lane the bytes the SM gave it; then it takes the SMs' messages, in stamp order, and
 runs its events up to the quantum's end. Its answers reach the SMs at least a quantum later.
 
+A read's sectors a slice lacks come from DRAM through the line's channel, which serves the reads
+queued at it one SM at a time in turn, each SM's in the order they came (a GH200's 132 SMs copying
+32 KB each from DRAM at once all finish within 15% of the median, where serving them in arrival
+order let the first to issue finish at half of it).
+
 A global access performs at the slice that serves it: its home slice, or for a read of a line
 homed in the other partition, the copy slice of the SM's partition when that holds the line.
 Every request of an SM to a far line passes that copy slice (writes drop the copy there and go
