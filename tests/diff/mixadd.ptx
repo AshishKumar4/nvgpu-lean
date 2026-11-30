@@ -1,0 +1,44 @@
+// Mixed-precision adds and fused multiply-adds (PTX ISA section 9.7.5, sm_100: FHADD, FHFMA), compared between the PTX
+// interpreter and the SASS simulator (Tests/SassDiff.lean). Thread t reads three words of in[3t ...]: a's low half
+// as bf16 (and as f16), b's low half, and c as f32, and writes out[6t + k]:
+//   0  add.rn.f32.bf16 a, c    1  sub.rn.f32.bf16 a, c    2  add.rz.f32.f16 a, c
+//   3  fma.rn.f32.bf16 a, b, c    4  fma.rn.f32.f16 a, b, c    5  add.rn.sat.f32.bf16 a, c
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry mixadd(.param .u64 out, .param .u64 in)
+{
+  .reg .b16 ha, hb;
+  .reg .b32 t, a, b, c;
+  .reg .f32 fc, fd;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 12;
+  add.s64 x, x, rd;
+  mul.wide.u32 rd, t, 24;
+  add.s64 o, o, rd;
+  ld.global.b32 a, [x];
+  ld.global.b32 b, [x+4];
+  ld.global.b32 c, [x+8];
+  cvt.u16.u32 ha, a;
+  cvt.u16.u32 hb, b;
+  mov.b32 fc, c;
+  add.rn.f32.bf16 fd, ha, fc;
+  st.global.f32 [o], fd;
+  sub.rn.f32.bf16 fd, ha, fc;
+  st.global.f32 [o+4], fd;
+  add.rz.f32.f16 fd, ha, fc;
+  st.global.f32 [o+8], fd;
+  fma.rn.f32.bf16 fd, ha, hb, fc;
+  st.global.f32 [o+12], fd;
+  fma.rn.f32.f16 fd, ha, hb, fc;
+  st.global.f32 [o+16], fd;
+  add.rn.sat.f32.bf16 fd, ha, fc;
+  st.global.f32 [o+20], fd;
+  ret;
+}

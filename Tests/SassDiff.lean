@@ -441,6 +441,14 @@ def cases : List Case := [
     bufs := [Array.replicate (16 * 64 + 64) 0, inputs edges32 (4 * 64)],
     forms := ["I2IP", "F2IP", "HSET2", "QSPC", "UBLKPF"], formTargets := ["sm_90a"],
     skipOn := [("sm_80", "cp.async.bulk.prefetch needs sm_90")] },
+  -- bf16x2 comparisons into predicates (HSETP2.BF16_V2): edge words as the halves.
+  { file := "tests/diff/hsetp2bf.ptx", kernel := "hsetp2bf", threads := 64, per := 4,
+    bufs := [Array.replicate (4 * 64) 0, inputs edges32 (2 * 64)],
+    forms := ["HSETP2"], formTargets := ["sm_90a", "sm_100a", "sm_120a"] },
+  -- Mixed-precision binary32 arithmetic on a binary16 or bfloat16 operand (FHADD, FHFMA, sm_100a on).
+  { file := "tests/diff/mixadd.ptx", kernel := "mixadd", threads := 64, per := 6,
+    bufs := [Array.replicate (6 * 64) 0, inputs edges32 (3 * 64)],
+    forms := ["FHADD", "FHFMA"], formTargets := ["sm_100a", "sm_120a"] },
   -- tex.grad (TXD): the gradients read, not used, on the launch's one-level textures.
   { file := "tests/diff/texgrad.ptx", kernel := "texgrad", threads := 64, per := 4,
     bufs := [Array.replicate (4 * 64) 0, smallFloats (8 * 6 * 4)], extra := [le 1 8],

@@ -266,6 +266,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `FADD2` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
 | `FMUL2` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
 | `FFMA2` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
+| `FHADD` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
+| `FHFMA` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
 
 ## Memory (cycles)
 

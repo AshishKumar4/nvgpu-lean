@@ -13,10 +13,12 @@ diff-cpmask
 diff-f32x2
 diff-gaps
 diff-gather4
+diff-hsetp2bf
 diff-im2col
 diff-ldreduce
 diff-ldsm
 diff-ldsm8
+diff-mixadd
 diff-mma120
 diff-mma8
 diff-mmaf64

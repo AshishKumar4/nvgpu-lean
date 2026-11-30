@@ -930,6 +930,20 @@ def decodeFloat (d : Dec) : Option Run :=
       wr (x.o 0) l (fin32 (match scale with | some s => NV.Num.mul f32 r ftz v s | none => v))
   | "FFMA" => some <| d.res d.uniform fun x l => do
       wr (x.o 0) l (fin32 (NV.Num.fma f32 r ftz (← fs x l 1) (← fs x l 2) (← fs x l 3)))
+  | "FHADD" | "FHFMA" =>
+    -- `FHADD[.BF16][.rnd][.SAT] Rd, a, b` and `FHFMA[.BF16][.rnd][.SAT] Rd, a, b, c` (sm_100a; PTX
+    -- `add`/`sub`/`fma{.rnd}{.sat}.f32.{f16,bf16}`): binary32 arithmetic whose narrow operands (a, and
+    -- FHFMA's b) are their registers' low halves, binary16 or with `.BF16` bfloat16, widened exactly;
+    -- the last operand binary32 (tests/diff/mixadd.ptx).
+    let nf := if i.hasMod "BF16" then NV.Num.Format.bf16 else NV.Num.Format.f16
+    let narrow (x : Issue) (l n : Nat) : Option Nat :=
+      (Float.src x.env x.v l 0x8000 (x.o n)).map fun v => NV.Num.cvt nf f32 .rn {} (v.toNat % 2 ^ 16)
+    if op == "FHADD" then
+      some <| d.res d.uniform fun x l => do
+        wr (x.o 0) l (fin32 (NV.Num.add f32 r ftz (← narrow x l 1) (← fs x l 2)))
+    else
+      some <| d.res d.uniform fun x l => do
+        wr (x.o 0) l (fin32 (NV.Num.fma f32 r ftz (← narrow x l 1) (← narrow x l 2) (← fs x l 3)))
   | "FMNMX" =>
     -- `FMNMX Rd, a, b, P`: the minimum when P holds, else the maximum (as `VIMNMX`).
     let nanProp := i.hasMod "NAN"
@@ -964,9 +978,9 @@ def decodeFloat (d : Dec) : Option Run :=
       wr64 (x.o 0) l (NV.Num.roundInt .f64 r false (← f64 x l 1)).toUInt64
     else some <| d.res d.uniform fun x l => do wr (x.o 0) l (NV.Num.roundInt f32 r ftz (← fs x l 1)).toUInt32
   | "HSETP2" =>
-    -- `HSETP2.cmp.bop Pd, Pq, a, b, Pc`: Pd from the low halves, Pq from the high halves, each
-    -- combined with Pc (PTX `setp.f16x2 p|q`, p for the low half).
-    match i.mods[0]?.bind Float.cmpOp, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
+    -- `HSETP2[.BF16_V2].cmp.bop Pd, Pq, a, b, Pc`: Pd from the low halves, Pq from the high halves,
+    -- each combined with Pc (PTX `setp.{f16x2,bf16x2} p|q`, p for the low half).
+    match i.mods.findSome? Float.cmpOp, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
     | some (some c), some bop =>
       if i.hasMod "H_AND" then none else
       some <| d.res d.uniform fun x l => do

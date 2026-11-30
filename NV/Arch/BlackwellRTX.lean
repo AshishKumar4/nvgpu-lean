@@ -112,12 +112,13 @@ private def retime (r : OpRule) : OpRule :=
 
 /-- Opcodes Blackwell (`sm_100a`, `sm_120a`) has and `sm_90a` does not, each in the class of its
 `sm_90a` counterpart (the uniform datapath's forms of vector instructions; LDCU, a constant load
-into a uniform register, as LDC; QMMA and OMMA, the FP8/FP6 and FP4 warp MMAs, as HMMA). -/
+into a uniform register, as LDC; QMMA and OMMA, the FP8/FP6 and FP4 warp MMAs, as HMMA; FHADD and
+FHFMA, binary32 arithmetic on a narrow operand, as FADD and FFMA). -/
 private def analogues : List (String × String) :=
   [("LDCU", "LDC"), ("CS2UR", "S2UR"), ("UI2F", "I2F"), ("IADD", "IADD3"), ("UFMUL", "FMUL"),
    ("UFSEL", "USEL"), ("UFSETP", "UISETP"), ("QMMA", "HMMA"), ("OMMA", "HMMA"),
    ("UVIMNMX", "UIMNMX"), ("UP2UR", "ULOP3"),
-   ("FADD2", "FADD"), ("FMUL2", "FMUL"), ("FFMA2", "FFMA")]
+   ("FADD2", "FADD"), ("FMUL2", "FMUL"), ("FFMA2", "FFMA"), ("FHADD", "FADD"), ("FHFMA", "FFMA")]
 
 def added : Array OpRule :=
   (analogues.filterMap fun (new, old) => (Hopper.ops.find? (·.opcode == old)).map fun r =>

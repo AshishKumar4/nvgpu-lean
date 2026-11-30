@@ -1,0 +1,46 @@
+// bf16x2 comparisons into predicates (HSETP2.BF16_V2, whose comparison is not its first modifier), compared between
+// the PTX interpreter and the SASS simulator (Tests/SassDiff.lean). Thread t reads two words of in[2t ...] as
+// bf16x2 a and b and writes out[4t + k], the low half's predicate plus twice the high half's:
+//   0  setp.neu.bf16x2    1  setp.lt.bf16x2    2  setp.geu.and.bf16x2 with a > b (unsigned)    3  setp.num.bf16x2
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry hsetp2bf(.param .u64 out, .param .u64 in)
+{
+  .reg .pred p, q, c;
+  .reg .b32 t, a, b, r, s;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 8;
+  add.s64 x, x, rd;
+  mul.wide.u32 rd, t, 16;
+  add.s64 o, o, rd;
+  ld.global.v2.b32 {a, b}, [x];
+  setp.neu.bf16x2 p|q, a, b;
+  selp.u32 r, 1, 0, p;
+  selp.u32 s, 2, 0, q;
+  add.u32 r, r, s;
+  st.global.b32 [o], r;
+  setp.lt.bf16x2 p|q, a, b;
+  selp.u32 r, 1, 0, p;
+  selp.u32 s, 2, 0, q;
+  add.u32 r, r, s;
+  st.global.b32 [o+4], r;
+  setp.gt.u32 c, a, b;
+  setp.geu.and.bf16x2 p|q, a, b, c;
+  selp.u32 r, 1, 0, p;
+  selp.u32 s, 2, 0, q;
+  add.u32 r, r, s;
+  st.global.b32 [o+8], r;
+  setp.num.bf16x2 p|q, a, b;
+  selp.u32 r, 1, 0, p;
+  selp.u32 s, 2, 0, q;
+  add.u32 r, r, s;
+  st.global.b32 [o+12], r;
+  ret;
+}
