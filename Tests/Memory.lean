@@ -242,6 +242,24 @@ def tests : Except String T := do
   t := t.check "DRAM peak bounds a cold stream" (last ≥ floor && m.counters.dramReadBytes == bytes)
     s!"{last} < {floor}, {m.counters.dramReadBytes}"
 
+  -- A DRAM channel serves the SMs its misses come from in turn: SM 1's first read, issued after all
+  -- eight of SM 0's to the same channel, is not served behind all of them.
+  let chanLines := Id.run do
+    let l0 := base.toNat / cfg.lineBytes
+    let c0 := spread (l0 >>> 2) cfg.channels
+    let mut ls := #[]
+    for k in [0:100000] do
+      let l := l0 + 4 * k
+      if ls.size < 16 && spread (l >>> 2) cfg.channels == c0 then ls := ls.push l
+    return ls
+  let burst := (List.range 16).map fun k =>
+    (k, origin (k / 8), req .global .ld (lanes (fun i => g chanLines[k]! + 4 * i.toUInt64)) (hint := #[".cg"]))
+  let (_, ds) ← runAll fresh burst
+  let lastOf0 := (ds.extract 0 8).foldl (fun x d => max x d.at_) 0
+  let firstOf1 := (ds.extract 8 16).foldl (fun x d => min x d.at_) ds[8]!.at_
+  t := t.check "a DRAM channel serves a burst's SMs in turn" (chanLines.size == 16 && firstOf1 < lastOf0)
+    s!"SM 1's first read at {firstOf1}, SM 0's last at {lastOf0}"
+
   -- Fences wait for the warp's requests; the MIO queue holds `mioQueueDepth`.
   let m0 := fresh
   let (m1, sid) := m0.issue 0 origin (req .global .st [some far] (data := #[1]))
