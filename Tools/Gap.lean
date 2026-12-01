@@ -24,10 +24,12 @@ without `--gpu`, for every part in turn. Each report reads only its part's param
 * **decode-layer floors** on the H200: the stream, issue and chain floors of a decode kernel.
 * **any launch spec**, run on request: `lake exe gap [--gpu KEY] spec SPEC.json` simulates each
   launch of the spec from a fresh machine and reports it against the bound of its own SASS (its
-  instruction stream, its MMAs' multiply-adds, its path's dependence chain): at most how far the
-  run is from the best schedule of the same code. The chain takes each loop's body once and an
-  asynchronous copy or MMA as done when its warp waits for it, so for a kernel bound by latency
-  through them (a small TMA and tcgen05 GEMM: 20 times) the bound is far below the best schedule.
+  instruction stream, its MMAs' multiply-adds, the dependence chain of the path every warp runs):
+  at most how far the run is from the best schedule of the same code. The chain stops at the first
+  branch or exit a warp may take and takes a global load at the L1 hit latency, so the bound is
+  far below the best schedule for a kernel whose time is in its loops or its waits; a separate
+  estimate line follows the fall-through path at the idle DRAM latency, which holds only for a warp
+  that goes that way on a fresh machine.
 
 Then the run checks the rate invariants on itself: each resource's work, from the run's
 counters, needs no more cycles than the run took. A failure is a defect in the engine (a port
@@ -42,6 +44,15 @@ def tool (cmd : String) (args : Array String) : IO String := do
   return out.stdout
 
 def le (v : Nat) (bytes : Nat) : List UInt8 := (List.range bytes).map fun i => (v >>> (8 * i)).toUInt8
+
+/-- An estimate, not a bound: one warp's chain over the fall-through path (past guarded branches
+and exits as if none were taken) with global loads at the idle DRAM latency. A warp that takes a
+branch, or a load another warp brought into a cache, runs shorter; the bound's terms hold for every
+run, this line only for a warp that goes this way on a fresh machine. -/
+def estimate (p : Params) (k : Kernel) : String :=
+  let s := fallThroughStream p k p.mem.dramLatency.value
+  s!"estimate (not a bound): {(Demand.stream s []).cycles} cycles for one warp over the fall-through \
+    path ({s.size} instructions), global loads at the idle DRAM latency ({p.mem.dramLatency.value})"
 
 /-- The run's work per resource, from its counters, against the cycles the run took. -/
 def checkRun (p : Params) (c : Counters) : IO Bool := do
@@ -92,9 +103,9 @@ def axpyReport (p : Params) (n : Nat) : IO Bool := do
                            global := g }
   let res ← IO.ofExcept (run p launch)
   let c := res.counters
-  -- The kernel's own terms: its dynamic instruction stream and one warp's chain, with loads at
-  -- the idle DRAM latency (a fresh machine: no load hits).
-  let stream := pathStream p k p.mem.dramLatency.value
+  -- The kernel's own terms: its dynamic instruction stream and one warp's chain over the path
+  -- every warp runs, loads at the L1 hit latency (another warp may have brought a line in).
+  let stream := pathStream p k p.mem.l1HitLatency.value
   -- Warps of the launch over the sub-partitions: some sub-partition runs at least this many.
   let warps := (n + 255) / 256 * 8
   let perSmsp := cdiv warps (p.sms.value * p.smsps.value)
@@ -108,10 +119,10 @@ def axpyReport (p : Params) (n : Nat) : IO Bool := do
       { resource := "one warp's dependence chain", unit := "cycles"
         demand := .stream stream []
         scope := "this SASS kernel, any schedule; its control bits correct"
-        reason := s!"Stream.bound_le over the path to EXIT ({stream.size} instructions): in-order \
-          issue and register flow at the opcode table's latencies, global loads at the idle DRAM \
-          latency (a fresh machine: data no earlier access touched misses every cache)"
-        facts := pathFacts p k ++ [.of "mem.dramLatency" p.mem.dramLatency] },
+        reason := s!"Stream.bound_le over the path every warp runs ({stream.size} instructions, to \
+          the first branch or exit a warp may take): in-order issue and register flow at the opcode \
+          table's latencies, global loads at the L1 hit latency"
+        facts := pathFacts p k ++ [.of "mem.l1HitLatency" p.mem.l1HitLatency] },
       { resource := s!"busiest sub-partition ({perSmsp} warps)", unit := "cycles"
         demand := .stream busiest subPartitionResources
         scope := "this SASS kernel, any schedule; its control bits correct"
@@ -121,6 +132,10 @@ def axpyReport (p : Params) (n : Nat) : IO Bool := do
           cycle, every interval ending within the run"
         facts := pathFacts p k ++ [.of "smsps" p.smsps, .of "sms" p.sms] }] }
   IO.println (Gap.render { bound, simulated := some c.cycles })
+  IO.println (estimate p k)
+  if bound.cycles > c.cycles then
+    IO.println s!"FAIL: the bound ({bound.cycles} cycles) exceeds the run ({c.cycles})"
+    return false
   checkRun p c
 
 /-- The GEMM tile kernel's run against the GEMM bound. -/
@@ -172,8 +187,9 @@ dynamic instruction stream on the issue slots, its MMAs' multiply-adds at the pa
 and its straight path's dependence chain, alone and over the warps the busiest sub-partition runs
 (`axpyReport`'s terms, for any kernel). Every schedule of the same instructions takes at least the
 largest term, so the run's time over it is the most a better schedule of this code could gain
-(data-independent counts assumed, as the run's); loose where the chain misses the time (loops past
-their first trip, waits on asynchronous copies and MMAs). Its kernels are resolved from the spec's
+(data-independent counts assumed, as the run's); loose where the chain misses the time (past the
+first branch or exit a warp may take, waits on asynchronous copies and MMAs). The fall-through
+estimate (`estimate`) is printed apart from the bound. Its kernels are resolved from the spec's
 directory. -/
 def specReport (p : Params) (spec : System.FilePath) : IO Bool := do
   let dir := spec.parent.getD "."
@@ -191,7 +207,7 @@ def specReport (p : Params) (spec : System.FilePath) : IO Bool := do
       let (bx, by_, bz) := l.block
       let warps := gx * gy * gz * cdiv (bx * by_ * bz) 32
       let perSmsp := cdiv warps (p.sms.value * p.smsps.value)
-      let stream := pathStream p k p.mem.dramLatency.value
+      let stream := pathStream p k p.mem.l1HitLatency.value
       let busiest := stream.copies perSmsp
       let width (bits : Nat) : String × Fact Nat := match bits with
         | 16 => ("16-bit inputs", p.tensor.fmaPerCycle16)
@@ -210,10 +226,10 @@ def specReport (p : Params) (spec : System.FilePath) : IO Bool := do
             { resource := "one warp's dependence chain", unit := "cycles"
               demand := .stream stream []
               scope := "this SASS kernel, any schedule; its control bits correct"
-              reason := s!"Stream.bound_le over the path to EXIT ({stream.size} instructions): in-order \
-                issue and register flow at the opcode table's latencies, global loads at the idle DRAM \
-                latency (a fresh machine)"
-              facts := pathFacts p k ++ [.of "mem.dramLatency" p.mem.dramLatency] },
+              reason := s!"Stream.bound_le over the path every warp runs ({stream.size} instructions, \
+                to the first branch or exit a warp may take): in-order issue and register flow at the \
+                opcode table's latencies, global loads at the L1 hit latency"
+              facts := pathFacts p k ++ [.of "mem.l1HitLatency" p.mem.l1HitLatency] },
             { resource := s!"busiest sub-partition ({perSmsp} warps)", unit := "cycles"
               demand := .stream busiest subPartitionResources
               scope := "this SASS kernel, any schedule; its control bits correct"
@@ -221,6 +237,11 @@ def specReport (p : Params) (spec : System.FilePath) : IO Bool := do
                 warps cover the {p.sms.value * p.smsps.value} sub-partitions, so one runs at least {perSmsp}"
               facts := pathFacts p k ++ [.of "smsps" p.smsps, .of "sms" p.sms] }] }
       IO.println (Gap.render { bound, simulated := some c.cycles })
+      IO.println (estimate p k)
+      -- A bound above the run it bounds is a defect, in the bound or in the engine.
+      if bound.cycles > c.cycles then
+        IO.println s!"FAIL: the bound ({bound.cycles} cycles) exceeds the run ({c.cycles})"
+        ok := false
       ok := (← checkRun p c) && ok
     return ok
 

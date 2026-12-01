@@ -136,6 +136,23 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   bool hasModule = meta.count("moduleBase") > 0;
   if (hasModule && !onDevice && !readFile(dir + "/module.bin", &module)) return 1;
   if (!out1 && !readFile(dir + "/final.bin", &final_)) return 1;
+  // Compared only over one range: the simulator's result (final.txt's finalBase and finalSize, final.bin)
+  // must cover exactly the memory the launch declares (meta.txt's globalBase and globalSize, global.bin).
+  // Anything else is a different range, and nothing is run against it.
+  if (!out1 && !onDevice) {
+    auto fin = readMeta(dir + "/final.txt");
+    const bool known = fin.count("finalBase") && fin.count("finalSize") && meta.count("globalBase") && meta.count("globalSize");
+    const uint64_t gb = known ? meta["globalBase"][0] : 0, gs = known ? meta["globalSize"][0] : 0;
+    const uint64_t fb = known ? fin["finalBase"][0] : 0, fs = known ? fin["finalSize"][0] : 0;
+    if (!known || fb != gb || fs != gs || global.size() != gs || final_.size() != fs) {
+      fprintf(runLog, "not the same range: declared base %#llx size %llu (global.bin %zu bytes), simulator's result "
+              "base %#llx size %llu (final.bin %zu bytes)%s\n", (unsigned long long)gb, (unsigned long long)gs,
+              global.size(), (unsigned long long)fb, (unsigned long long)fs, final_.size(),
+              known ? "" : "; final.txt or meta.txt lacks the range");
+      fprintf(runLog, "MISMATCH\n");
+      return 3;
+    }
+  }
   const double tFiles = msSince(t0) - tMeta;
   dim3 grid(meta["grid"][0], meta["grid"][1], meta["grid"][2]);
   dim3 block(meta["block"][0], meta["block"][1], meta["block"][2]);
@@ -313,7 +330,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
             msSince(t0) - tRead - tSetup - tRun);
     return fault == 0 ? 0 : 4;
   }
-  size_t n = std::min(out.size(), final_.size()), bad = 0;
+  size_t n = out.size(), bad = 0;
   std::vector<size_t> where;
   for (size_t i = 0; i < n; ++i) if (out[i] != final_[i]) { if (where.size() < 8) where.push_back(i); ++bad; }
   size_t changed = 0;

@@ -1,6 +1,7 @@
 import NV.Bounds.Chain
 import NV.Bounds.Machine
 import NV.SASS.Query
+import NV.SASS.Opcodes
 
 /-!
 # The dependence chain of a SASS path
@@ -54,9 +55,37 @@ def tracked (i : Instr) : List Reg :=
 def sources (i : Instr) : List Reg :=
   (i.reads (instrDefs i)).filter (!·.isSink) ++ (i.guard.map (·.1)).toList
 
-/-- The path: from the first instruction to the first unguarded `EXIT`, stopping before an
-unguarded branch. -/
+/-- Control instructions that never move a warp's program counter past the next instruction: they
+wait, set or move convergence state, or signal, and the warp goes on in order. -/
+def inOrderControl : List String :=
+  ["NANOSLEEP", "YIELD", "BSSY", "BSYNC", "BMOV", "WARPSYNC", "ELECT", "ACQBULK", "PREEXIT",
+   "CGAERRBAR", "ENDCOLLECTIVE"]
+
+/-- Whether `i` may move a warp's program counter anywhere but the next instruction: every
+instruction NVIDIA's catalogue classes as control (`OpInfo`'s `.control`: branches, indirect and
+uniform-register jumps, calls, returns, exits, kills, traps, convergence breaks, PC moves) except
+those listed in `inOrderControl`, and any opcode the catalogue does not know. -/
+def mayLeave (i : Instr) : Bool :=
+  match NV.SASS.OpInfo.find? i.opcode with
+  | some info => info.cls == NV.SASS.OpClass.control && !inOrderControl.contains i.opcode
+  | none => true
+
+/-- The path every warp runs: from the first instruction to the first that may leave the straight
+line (`mayLeave`), an unguarded `EXIT` included. A branch or exit, guarded or not, may skip what
+follows for some warp, so the path stops before it. -/
 def path (k : Kernel) : List Instr :=
+  let rec go : List Instr → List Instr
+    | [] => []
+    | i :: rest =>
+      if i.opcode == "EXIT" && i.guard.isNone then [i]
+      else if mayLeave i then []
+      else i :: go rest
+  go k.code.toList
+
+/-- The fall-through path: from the first instruction to the first unguarded `EXIT`, past guarded
+branches and exits as if none were taken, stopping before an unguarded branch. Not every warp runs
+it: a stream over it estimates, it does not bound. -/
+def fallThroughPath (k : Kernel) : List Instr :=
   let rec go : List Instr → List Instr
     | [] => []
     | i :: rest =>
@@ -71,16 +100,16 @@ def issueSlot : Nat := Pipe.count
 
 def subPartitionResources : List Nat := List.range (Pipe.count + 1)
 
-/-- The stream of the path, with `loadLatency` cycles for global loads. Each instruction holds
-its pipe for the pipe's interval and the issue slot for a cycle. -/
-def pathStream (p : Params) (k : Kernel) (loadLatency : Nat) : Stream := Id.run do
+/-- The stream of `instrs` in order, with `loadLatency` cycles for global loads. Each instruction
+holds its pipe for the pipe's interval and the issue slot for a cycle. -/
+def streamOf (p : Params) (instrs : List Instr) (loadLatency : Nat) : Stream := Id.run do
   let lat (i : Instr) : Nat :=
     if i.opcode == "LDG" then loadLatency
     else if i.opcode == "LDS" || i.opcode == "LDSM" then p.mem.smemLatency.value
     else ((p.timing i).map (·.latency)).getD 1
   let mut last : List (Reg × Nat × Nat) := []
   let mut out : Array Node := #[]
-  for i in path k do
+  for i in instrs do
     let j := out.size
     let order := if j = 0 then [] else [(j - 1, 1)]
     let flow := (sources i).filterMap fun r => (last.find? (·.1 == r)).map (·.2)
@@ -101,6 +130,14 @@ def Stream.copies (g : Stream) (w : Nat) : Stream := Id.run do
     for nd in g do
       out := out.push { nd with preds := nd.preds.map fun q => (q.1 + off, q.2) }
   return out
+
+/-- The stream of the path every warp runs (`path`). -/
+def pathStream (p : Params) (k : Kernel) (loadLatency : Nat) : Stream :=
+  streamOf p (path k) loadLatency
+
+/-- The stream of the fall-through path (`fallThroughPath`): an estimate. -/
+def fallThroughStream (p : Params) (k : Kernel) (loadLatency : Nat) : Stream :=
+  streamOf p (fallThroughPath k) loadLatency
 
 /-- The timing facts of the opcodes on the path. -/
 def pathFacts (p : Params) (k : Kernel) : List FactRef := Id.run do

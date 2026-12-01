@@ -112,18 +112,14 @@ block and the module's data written), `meta.txt` (one `key value` per line: the 
 shared and local sizes, the global store's base, and per cluster rank `sharedInit<rank>` the
 words its reserved shared memory holds at launch, `Core.reservedInit`), and after the run
 `final.bin` (the global memory after it). -/
-def exportLaunch (p : Params) (dir : System.FilePath) (l : Core.Launch) : IO Unit := do
-  let k := l.kernel
-  let mut g := l.global
-  -- The parameter block where bank 0 says it is (`Core.paramAddrOf`), as the engine places it.
-  let pa := Core.paramAddrOf l
-  g := g.cover pa (max 1 l.params.size)
-  for i in [0:l.params.size] do g := g.writeByte ((pa - g.base).toNat + i) l.params[i]!
-  for (addr, bytes) in k.data do
-    g := g.cover addr.toUInt64 bytes.size
-    for i in [0:bytes.size] do g := g.writeByte (addr - g.base.toNat + i) bytes[i]!
+def exportLaunch (p : Params) (dir : System.FilePath) (l : Core.Launch) : IO Core.Launch := do
+  -- Staged once (`Core.stageGlobal`): the image exported is the one the engine runs, padding and
+  -- module data included, and the launch returned runs on it without staging again.
+  let g ← IO.ofExcept (Core.stageGlobal l)
+  let l := { l with global := g, staged := true, paramAt := some (Core.paramAddrOf l) }
   exportLaunchFiles p dir l [s!"globalBase {g.base.toNat}", s!"globalSize {g.size}"]
   IO.FS.writeBinFile (dir / "global.bin") (storeBytes g)
+  return l
 
 /-- Run a spec's steps on `p`: its kernels and files resolved from `dir`. `fresh` gives every
 launch a fresh machine instead of the previous launch's. `exportDir`: each launch exported for the
@@ -152,7 +148,9 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
   let launched ← IO.mkRef 0
   let ran ← s.runM files find (Machine.fresh p) (prepare := prepare) fun m l => do
     let n ← launched.modifyGet fun n => (n, n + 1)
-    if let some d := exportDir then exportLaunch p (d / toString n) l
+    let l ← match exportDir with
+      | some d => exportLaunch p (d / toString n) l
+      | none => pure l
     let r ← runOnIO p (if fresh then Machine.fresh p else m)
       { l with trace, dumpAt, recordTrace, functional, races, workers, untilCycle, spans }
     if let (some d, .ok (_, res)) := (exportDir, r) then

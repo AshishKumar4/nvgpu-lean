@@ -1,4 +1,6 @@
 import Tests.Kernels
+import NV.Bounds.Sass
+import NV.Bounds.Bound
 
 /-!
 `lake exe sass-sem`: SASS semantics tests. PTX kernels in `tests/sem/` are compiled by the pinned
@@ -410,6 +412,68 @@ def sleeper (ns : UInt64) : Kernel :=
     ins 0x40 "STG" #["E"] #[gaddr 4, r 0] (ctrl 1),
     ins 0x50 "EXIT" #[] #[] (ctrl 5)] }
 
+/-- `out[t] = t` through a taken uniform indirect jump (`BRXU`, sm_120a) over a chain of 16
+dependent FFMAs: the run never executes the chain. -/
+def brxuOverChain : Kernel :=
+  let ur (i : Nat) : Operand := .reg ⟨.ur, i⟩
+  let chain := (List.range 16).map fun j =>
+    ins (0x50 + 0x10 * j) "FFMA" #[] #[r 2, r 2, r 2, r 2] (ctrl 4)
+  { name := "brxuchain", sm := 120, regs := 8, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "UMOV" #[] #[ur 6, .imm 0] (ctrl 1),
+    ins 0x30 "UMOV" #[] #[ur 7, .imm 0] (ctrl 2),
+    -- To next pc (0x50) + UR6:UR7 + 0x100 = 0x150, past the chain.
+    ins 0x40 "BRXU" #[] #[ur 6, .imm 0x100] (ctrl 5)] ++ chain.toArray ++ #[
+    ins 0x150 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b11),
+    ins 0x160 "STG" #["E"] #[gaddr 4, r 0] (ctrl 1),
+    ins 0x170 "EXIT" #[] #[] (ctrl 5)] }
+
+/-- `out[t] = 1`: a global load predicated off in every lane (P0 false), then its destination read
+by an add that waits on the load's barrier: the add waits for no load. -/
+def falseLoadFeeds : Kernel :=
+  let pr (i : Nat) : Operand := .reg ⟨.p, i⟩
+  { name := "falseload", sm := 90, regs := 8, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "ISETP" #["NE", "AND"] #[pr 0, .reg Reg.PT, .reg Reg.RZ, .reg Reg.RZ, .reg Reg.PT] (ctrl 4),
+    ins 0x30 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b11),
+    ins 0x40 "MOV" #[] #[r 2, .reg Reg.RZ] (ctrl 1),
+    { (ins 0x50 "LDG" #["E"] #[r 2, gaddr 4] (ctrl 1 (some 2))) with guard := some (⟨.p, 0⟩, false) },
+    ins 0x60 "IADD3" #[] #[r 3, r 2, .imm 1, .reg Reg.RZ] (ctrl 4 none 0b100),
+    ins 0x70 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
+    ins 0x80 "EXIT" #[] #[] (ctrl 5)] }
+
+/-- One warp's chain bound (`NV.Bounds.pathStream`, loads at the part's L1 hit latency) against a
+run of the kernel: the bound under the run, and the path stopping where `stop` says. A regression
+check on the bound's two cases, not a proof of it. -/
+def boundUnderRun (name : String) (k : Kernel) (stop : Nat) (want : Nat → Nat) : IO (List String) := do
+  let n := 32
+  let some p := NV.Arch.forSm k.sm | return [s!"{name}: no part for sm_{k.sm}"]
+  let path := NV.Bounds.path k
+  let bound := (NV.Bounds.Demand.stream (NV.Bounds.pathStream p k p.mem.l1HitLatency.value) []).cycles
+  let mut out := []
+  if path.length != stop then
+    out := out ++ [s!"{name}: the path every warp runs has {path.length} instructions, not {stop}"]
+  match ← runWith k 1 n [Array.replicate n 0] with
+  | .error e => out := out ++ [s!"{name}: {e}"]
+  | .ok (bs, c) =>
+    out := out ++ compare name bs[0]! ((List.range n).map fun t => (t, want t))
+    if bound > c.cycles then
+      out := out ++ [s!"{name}: the chain bound ({bound} cycles) exceeds the run ({c.cycles})"]
+  return out
+
+/-- A kernel that stores each thread's index and then spins forever (a branch to itself): a run
+capped by `Kernels.runWith`'s cycle limit has the stores but not an end. -/
+def storesThenSpins : Kernel :=
+  { name := "spinner", sm := 90, regs := 8, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b11),
+    ins 0x30 "STG" #["E"] #[gaddr 4, r 0] (ctrl 1),
+    ins 0x40 "BRA" #[] #[.target 0x40] (ctrl 1),
+    ins 0x50 "EXIT" #[] #[] (ctrl 5)] }
+
 def checkTiming : IO (List String) := do
   let n := 32
   let mut out := []
@@ -443,6 +507,12 @@ def checkTiming : IO (List String) := do
     if c.cycles < c0.cycles + want then
       out := out ++ [s!"NANOSLEEP 1000 ns: {c.cycles} cycles against {c0.cycles} for 0 ns, under {want} more"]
   | .error e, _ | _, .error e => out := out ++ [s!"NANOSLEEP: {e}"]
+  -- A capped run that did not end is a failure, not a result: its stores happened, but the kernel
+  -- never finished.
+  match ← runWith storesThenSpins 1 n [Array.replicate n 0] with
+  | .ok _ => out := out ++ ["a kernel that stores then spins: its capped run was taken as a result"]
+  | .error e => if !((e.splitOn "stopped at cycle").length > 1) then
+      out := out ++ [s!"a kernel that stores then spins: {e}"]
   match ← run exitPred 1 n [Array.replicate n 0] with
   | .error e => out := out ++ [s!"EXIT with a predicate operand: {e}"]
   | .ok bs =>
@@ -566,6 +636,12 @@ def main (args : List String) : IO UInt32 := do
   failures := failures ++ fs
   let fs ← if args.isEmpty || args.contains "jumps" then (do pure ((← checkJumps) ++ (← checkJumpsU) ++ (← checkGenericLocal))) else pure []
   IO.println s!"jumps: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"
+  failures := failures ++ fs
+  let fs ← if args.isEmpty || args.contains "bounds" then
+      (do pure ((← boundUnderRun "a taken BRXU over a chain" brxuOverChain 4 id) ++
+                (← boundUnderRun "a false predicated load feeding an add" falseLoadFeeds 9 fun _ => 1)))
+    else pure []
+  IO.println s!"bounds under runs: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"
   failures := failures ++ fs
   let fs ← if args.isEmpty || args.contains "timing" then checkTiming else pure []
   IO.println s!"writeback timing: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"

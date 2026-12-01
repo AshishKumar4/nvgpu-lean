@@ -1,0 +1,3 @@
+{ "code": "skipbranch.cu", "function": "_Z11skip_costlyPfif", "grid": [4], "block": [128],
+  "buffers": [ { "name": "out", "bytes": 2048 } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "s32": 1 }, { "ordinal": 2, "f32": 1.5 } ] }

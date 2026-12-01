@@ -95,8 +95,10 @@ def runWith (k : Kernel) (grid block : Nat) (bufs : List (Array UInt32)) (extra 
                            textures := (textures.map fun (b, t) =>
                              { t with base := base + (offs.getD b 0).toUInt64 + t.base }).toArray }
   let some p := NV.Arch.forSm k.sm | return .error s!"no part modelled for sm_{k.sm}"
-  return (NV.Core.run p launch).map fun res =>
-    ((bufs.zip offs).map fun (b, off) => res.global.read (base + off.toUInt64) (4 * b.size), res.counters)
+  return (NV.Core.run p launch).bind fun res =>
+    -- A launch stopped with work left has only part of its results: it fails.
+    if let some at_ := res.stoppedAt then .error s!"stopped at cycle {at_} with work left"
+    else .ok ((bufs.zip offs).map fun (b, off) => res.global.read (base + off.toUInt64) (4 * b.size), res.counters)
 
 /-- `runWith`'s buffers alone. -/
 def run (k : Kernel) (grid block : Nat) (bufs : List (Array UInt32)) (extra : List (List UInt8) := [])

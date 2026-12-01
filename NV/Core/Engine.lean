@@ -85,6 +85,10 @@ where a run goes wrong. -/
   /-- Stop the launch at this cycle, its counters those of the cycles run (a sample of a launch too
   long to simulate whole; its memory is then not the launch's result). -/
   untilCycle : Option Nat := none
+  /-- `global` is already the image the launch runs on (`stageGlobal`), its parameter block at
+  `paramAt`: staged once, for the accelerated mode's export and the run alike. -/
+  staged : Bool := false
+  paramAt : Option UInt64 := none
   /-- Each CTA's span to standard error as it finishes, `cta ID sm SM start S end E` (its linear
   index, the cycle it was placed at and its last warp's exit): what a launch's per-CTA work costs,
   for scheduling the same CTAs over a larger grid. -/
@@ -237,6 +241,9 @@ structure Result where
   races : Array String := #[]
   /-- Each warp's trace, CTA by CTA, when the launch records them. -/
   traces : Array WarpTrace := #[]
+  /-- The cycle the launch was stopped at (`Launch.untilCycle`) with work left, if it was: its
+  memory is then what the work had done by that cycle. -/
+  stoppedAt : Option Nat := none
 
 /-- Work in flight for warp `slot` of SM `sm`. -/
 private inductive Ev where
@@ -593,7 +600,32 @@ def ConstLayout.ofSm : Nat → ConstLayout
 /-- The parameter block's address in device memory: just past the launch's global memory
 (`Env.paramAddr`). -/
 def paramAddrOf (l : Launch) : UInt64 :=
-  ((l.global.base.toNat + l.global.size + 4095) / 4096 * 4096).toUInt64
+  l.paramAt.getD ((l.global.base.toNat + l.global.size + 4095) / 4096 * 4096).toUInt64
+
+/-- The global memory a launch runs on, one image for the engine and for the accelerated mode's
+export (`NV.Launch.exportLaunch`): `l.global` with the parameter block at `paramAddrOf l`, covered
+128 bytes past its end (a 128-byte tensor-map fetch from the block's tail reads zeros past it), and,
+unless the machine holds it already (`Kernel.dataLoaded`), the module's data (`__device__`
+variables, `printf` format strings) at the addresses its relocations name, the store grown to
+cover them. A launch already staged (`Launch.staged`) runs on its own `global`. -/
+def stageGlobal (l : Launch) : Except String Store := do
+  if l.staged then return l.global
+  let k := l.kernel
+  let paramAddr := paramAddrOf l
+  let mut global := l.global
+  global := global.cover paramAddr (l.params.size + 128)
+  for i in [0:l.params.size] do
+    global := global.writeByte ((paramAddr - global.base).toNat + i) l.params[i]!
+  for (addr, bytes) in if k.dataLoaded then #[] else k.data do
+    -- The store's page table spans what it covers: module data a terabyte or more from the
+    -- launch's memory would take more host memory than the machine has (`Elf.dataBase`).
+    let hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
+    if (max (global.base.toNat + global.size) (addr + bytes.size)) - min global.base.toNat addr ≥ 1 <<< 40 then
+      throw s!"the module's data at {hex addr} is a terabyte or more from the launch's global memory at {hex global.base.toNat}: place the launch's buffers near the module's data (`Elf.dataBase`)"
+    global := global.cover addr.toUInt64 bytes.size
+    for i in [0:bytes.size] do
+      global := global.writeByte (addr - global.base.toNat + i) bytes[i]!
+  return global
 
 /-- Constant bank 0 at launch: the launch's values where the kernel's target reads them
 (`ConstLayout`), the parameter block's and the bank's addresses in device memory, and the
@@ -2064,23 +2096,9 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let clusterOfId (id : Nat) : Nat :=
     let (x, y, z) := (id % gx, (id / gx) % gy, id / (gx * gy))
     x / cx + (gx / cx) * (y / cy + (gy / cy) * (z / cz))
-  -- The module's data (`__device__` variables, `printf` format strings) at the addresses its
-  -- relocations name; the global store grows to cover them.
-  let mut global := l.global
-  -- Covered 128 bytes past its end: a 128-byte tensor-map fetch from the block's tail reads
-  -- zeros past it.
-  global := global.cover paramAddr (l.params.size + 128)
-  for i in [0:l.params.size] do
-    global := global.writeByte ((paramAddr - global.base).toNat + i) l.params[i]!
-  for (addr, bytes) in if k.dataLoaded then #[] else k.data do
-    -- The store's page table spans what it covers: module data a terabyte or more from the
-    -- launch's memory would take more host memory than the machine has (`Elf.dataBase`).
-    let hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
-    if (max (global.base.toNat + global.size) (addr + bytes.size)) - min global.base.toNat addr ≥ 1 <<< 40 then
-      return .error s!"the module's data at {hex addr} is a terabyte or more from the launch's global memory at {hex global.base.toNat}: place the launch's buffers near the module's data (`Elf.dataBase`)"
-    global := global.cover addr.toUInt64 bytes.size
-    for i in [0:bytes.size] do
-      global := global.writeByte (addr - global.base.toNat + i) bytes[i]!
+  let mut global ← match stageGlobal l with
+    | .ok g => pure g
+    | .error e => return .error e
   let mut mem := MemSys.init { Memory.Config.ofParams p (ctasPerSM * smemPerCta) with races := l.races }
     nSms global machine.l2
   -- A module's first launch on the machine loads its code, through the L2 (inferred).
@@ -2465,6 +2483,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         s!"depends on their order: {adds} addresses; {String.intercalate ", " ((addEx.toList.take 4).map hexAddr)}")
     return races
   return .ok (machine, { global := mem.global, counters := c, printf := printfOut, hazards, races,
+                         stoppedAt := stopped,
                          traces := (traces.toArray.qsort (·.1 < ·.1)).map (·.2) })
 
 /-- Run the launch on a machine in a given state, to completion: the machine after it, and the
