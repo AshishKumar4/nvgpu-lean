@@ -12,7 +12,9 @@ A model of NVIDIA GPUs in Lean 4 that runs kernels and that kernels can be prove
 ## Parts
 
 One parameter set each (`NV/Arch/`), every number a `Fact` with its kind and source
-(`docs/facts-<key>.md`, generated from the code).
+(`docs/facts-<key>.md`, generated from the code). The measured ones come from our microbenchmarks
+(`measurements/<part>/bench/`), which `lake exe calibrate` replays through the engine against a GPU's
+results (`docs/calibration.md`).
 
 | key | part | target |
 |---|---|---|
@@ -101,6 +103,7 @@ GH200, with helper CTAs and without.
 | `Examples/` | proofs about kernels |
 | `Device/`, `tools/cudadev` | the emulated CUDA device: its Lean C ABI and the driver over it |
 | `Tests/`, `tests/` | tests and their kernels |
+| `measurements/`, `Tools/Calibrate.lean` | the microbenchmarks, the script that runs them on a GPU, and the calibration check |
 | `docs/` | per-layer documentation and the generated fact tables |
 
 ## Rules

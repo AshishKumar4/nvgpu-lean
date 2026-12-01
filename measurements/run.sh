@@ -1,0 +1,44 @@
+#!/bin/sh
+# Generate calibration results on this machine's GPU: `measurements/run.sh PART DIR`.
+#
+# For every results file the calibration cases read for PART (`lake exe calibrate --manifest`), build
+# the bench that produces it with the same nvcc flags `calibrate` uses, run it with no arguments, and
+# write DIR/PART/out/FILE: one metadata line, then the bench's output. The metadata records what a
+# comparison needs (`docs/calibration.md`): the part, the GPU's name, its SM and memory clocks as
+# nvidia-smi reports them while the benches run, the driver, nvcc's version, the flags, the date.
+# `lake exe calibrate --results DIR` then compares the engine with them; it refuses a file measured on
+# another part, or at an SM clock more than 2% from the one a case simulates.
+#
+# Results generated here are new measurements of this machine. They reproduce no earlier receipt.
+set -eu
+part=${1:?usage: measurements/run.sh PART DIR}
+dir=${2:?usage: measurements/run.sh PART DIR}
+nvcc=${NVCC:-nvcc}
+mkdir -p "$dir/$part/out"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1 | tr ' ' '_')
+driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
+nvccv=$("$nvcc" --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')
+lake exe calibrate --manifest | awk -v p="$part/" 'index($1, p) == 1' > "$work/manifest"
+[ -s "$work/manifest" ] || { echo "no calibration case reads results of part $part"; exit 1; }
+# A file the cases read under more than one bench came from a combined run: listed, not generated.
+cut -d' ' -f1 "$work/manifest" | sort | uniq -d > "$work/several"
+while read -r f; do
+  echo "$dir/$f: not generated (the cases read it under several benches: $(awk -v f="$f" '$1 == f {print $2}' "$work/manifest" | tr '\n' ' '))"
+done < "$work/several"
+grep -v -F -f "$work/several" "$work/manifest" > "$work/single" || true
+while read -r file src arch flags; do
+  bin="$work/$(basename "$src" .cu)-$arch"
+  [ -x "$bin" ] || "$nvcc" $flags -o "$bin" "$src" -lcuda
+  # The clocks while the bench runs: sampled once a second, the median kept.
+  ( while true; do nvidia-smi --query-gpu=clocks.sm,clocks.mem --format=csv,noheader,nounits | head -1; sleep 1; done ) > "$work/clocks" &
+  sampler=$!
+  "$bin" > "$work/out"
+  kill "$sampler" 2>/dev/null || true
+  sm=$(cut -d, -f1 "$work/clocks" | tr -d ' ' | sort -n | awk '{a[NR]=$1} END {print a[int((NR + 1) / 2)]}')
+  mem=$(cut -d, -f2 "$work/clocks" | tr -d ' ' | sort -n | awk '{a[NR]=$1} END {print a[int((NR + 1) / 2)]}')
+  { echo "# nvgpu-lean results part=$part gpu=$gpu sm_clock_mhz=$sm mem_clock_mhz=$mem driver=$driver nvcc=$nvccv flags=$(echo $flags | tr ' ' ',') date=$(date -u +%Y-%m-%dT%H:%M:%SZ) bench=$src"
+    cat "$work/out"; } > "$dir/$file"
+  echo "$dir/$file: $(wc -l < "$work/out") lines, SM $sm MHz"
+done < "$work/single"
