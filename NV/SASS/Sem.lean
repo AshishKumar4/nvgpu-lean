@@ -1175,7 +1175,7 @@ def decodeFloat (d : Dec) : Option Run :=
     -- `_MERGE_C`: Rc's low bits above the pair, as `F2IP` places its c (tests/diff/f8cvt.ptx and
     -- fp4cvt.ptx).
     -- `F2FP.F16.{E4M3|E5M2}.UNPACK_B Rd, Ra[.H1]`: the two 8-bit values of Ra's selected half
-    -- widened to a binary16 pair.
+    -- widened to a binary16 pair; `F2FP.F16.E2M1.UNPACK_B`, the two 4-bit values of a byte.
     let relu := i.hasMod "RELU"
     let satfinite := i.hasMod "SATFINITE"
     -- sm_80 prints the formats only when not the defaults: `F2FP.PACK_AB` is f16 from f32,
@@ -1201,7 +1201,21 @@ def decodeFloat (d : Dec) : Option Run :=
         let above ← if merge then (x.s l 3).map (·.toNat) else pure 0
         wr (x.o 0) l ((above * 2 ^ (2 * w) + (← c 1) * 2 ^ w + (← c 2)) % 2 ^ 32).toUInt32
     | [.f16, src8] =>
-      if !i.hasMod "UNPACK_B" || src8.width != 8 then none else
+      if !i.hasMod "UNPACK_B" then none else
+      if src8 == .e2m1 then
+        -- `F2FP.F16.E2M1.UNPACK_B Rd, Ra[.Bn]` (PTX `cvt.rn.f16x2.e2m1x2 d, a`): the two 4-bit values
+        -- of Ra's selected byte (`.B1`–`.B3`; byte 0 without one) widened to a binary16 pair, the
+        -- high nibble the high half (tests/diff/fp4cvt.ptx).
+        some <| d.res d.uniform fun x l => do
+          let v ← x.s l 1
+          let sel := match x.o 1 with
+            | .reg _ m => if m.suffix.contains "B1" then 1 else if m.suffix.contains "B2" then 2
+              else if m.suffix.contains "B3" then 3 else 0
+            | _ => 0
+          let byte := (v.toNat >>> (8 * sel)) % 256
+          wr (x.o 0) l (packed (NV.Num.cvt .e2m1 .f16 .rn {} (byte / 16)) (NV.Num.cvt .e2m1 .f16 .rn {} (byte % 16)))
+      else
+      if src8.width != 8 then none else
       some <| d.res d.uniform fun x l => do
         let v ← x.s l 1
         let (_, h) := Float.halves (x.o 1) v

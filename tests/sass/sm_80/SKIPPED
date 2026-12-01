@@ -13,6 +13,7 @@ diff-cpmask
 diff-f32x2
 diff-f8cvt
 diff-fp4cvt
+diff-fp4unpack
 diff-gaps
 diff-gather4
 diff-hsetp2bf
