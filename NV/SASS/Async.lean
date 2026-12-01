@@ -120,16 +120,33 @@ def initOf? (v : UInt64) : Option (Nat × Nat) :=
 def dims (i : Instr) : Option Nat :=
   i.mods.findSome? fun m => if m.endsWith "D" then (String.ofList m.toList.dropLast).toNat? else none
 
+/-- A copy through a map of 128 zero bytes is not supported: no encoder writes one (its box is one
+byte wide, which none allows), so no map was encoded where the kernel reads it, or the kernel reads
+it where the device holds none (tools/cudadev/README.md, "Not provided"). -/
+def zeroMap (bytes : ByteArray) : Bool := bytes.data.all (· == 0)
+
 /-- The tensor map at `addr`: in the parameter block when the address is an offset within it
 (the address of a `.param` map), else in global memory (`none`). -/
 def paramMap? (k : Kernel) (env : Env) (addr : UInt64) : Option (Except String TensorMap) :=
   if addr.toNat + TensorMap.size ≤ k.paramBytes then
     let bytes := ByteArray.mk ((Array.range TensorMap.size).map fun j =>
       env.const0.readByte (k.paramBase + addr.toNat + j))
-    some (match TensorMap.decode bytes with
+    some (if zeroMap bytes then
+        .error s!"not supported: the tensor map at parameter offset {addr} is all zero \
+          (no encoder writes one)"
+      else match TensorMap.decode bytes with
       | some m => .ok m
       | none => .error s!"no tensor map at parameter offset {addr}")
   else none
+
+/-- The 128 bytes of the parameter block at `addr`, in hexadecimal: a refused map's own words, for
+the message that refuses it. -/
+def paramHex (k : Kernel) (env : Env) (addr : UInt64) : String :=
+  let hex (b : UInt8) : String :=
+    let d (n : Nat) : Char := if n < 10 then Char.ofNat (48 + n) else Char.ofNat (87 + n)
+    String.mk [d (b.toNat / 16), d (b.toNat % 16)]
+  String.join ((List.range TensorMap.size).map fun j =>
+    hex (env.const0.readByte (k.paramBase + addr.toNat + j)))
 
 /-- A load of the 128-byte tensor map at global `addr`. -/
 def mapReq (addr : UInt64) : Req :=
@@ -139,7 +156,9 @@ def mapReq (addr : UInt64) : Req :=
 def mapOfResp (r : Resp) : Except String TensorMap :=
   let bytes := ByteArray.mk ((Array.range TensorMap.size).map fun j =>
     ((r[j / 4]?.getD 0) >>> (8 * (j % 4)).toUInt32).toUInt8)
-  match TensorMap.decode bytes with
+  if zeroMap bytes then
+    .error "not supported: the tensor map at the descriptor address is all zero (no encoder writes one)"
+  else match TensorMap.decode bytes with
   | some m => .ok m
   | none => .error "no tensor map at the descriptor address"
 
@@ -346,9 +365,11 @@ def utma (k : Kernel) (env : Env) (w : View) (i : Instr) : Except String Op := d
   -- A parameter's map: fetched from the parameter block in memory like any descriptor, its
   -- contents the bank's.
   | some m =>
-    let m ← m.mapError (s!"{·} (the map at parameter offset {mapAddr})")
+    let m ← m
+    -- A map that decodes but is refused (`TensorMap.check`) is named by its bytes.
+    let at_ := s!"the map at parameter offset {mapAddr}: {paramHex k env mapAddr}"
     return .tensor { desc := mapReq (env.paramAddr + mapAddr),
-                     build := fun _ => (mk m).mapError (s!"{·} (the map at parameter offset {mapAddr})"),
+                     build := fun _ => (mk m).mapError (s!"{·} ({at_})"),
                      group := if load then none else some .bulk }
   | none =>
     let at_ := s!"(the map at global address 0x{String.mk (Nat.toDigits 16 mapAddr.toNat)})"

@@ -1343,14 +1343,24 @@ void *nvgpu_trace_leave(int result) {
     const char *name = "";
     cuGetErrorName((CUresult)result, &name);
     int failed = result != CUDA_SUCCESS && lastError[0];
-    fprintf(stderr, "nvgpu-lean: %*s%s -> %s%s%s\n", 2 * traceDepth, "", traceName[i], name,
-            failed ? ": " : "", failed ? lastError : "");
+    // A failing call's caller, as its library and offset in it.
+    char from[320] = "";
+    Dl_info di;
+    void *ret = traceDepth < 256 ? traceStack[traceDepth].ret : NULL;
+    if (result != CUDA_SUCCESS && ret && dladdr(ret, &di) && di.dli_fname) {
+      const char *base = strrchr(di.dli_fname, '/');
+      snprintf(from, sizeof from, " (from %s+0x%lx)", base ? base + 1 : di.dli_fname,
+               (unsigned long)((char *)ret - (char *)di.dli_fbase));
+    }
+    fprintf(stderr, "nvgpu-lean: %*s%s -> %s%s%s%s\n", 2 * traceDepth, "", traceName[i], name,
+            failed ? ": " : "", failed ? lastError : "", from);
   }
   return traceStack[traceDepth].ret;
 }
 
-// The entry point `p` as handed out: its tracing trampoline when tracing (one per function).
-static void *traced(const char *symbol, void *p, int returnsVoid) {
+// The entry point `p` as handed out: its tracing trampoline when tracing (one per function, or with
+// `unique` one of its own, so entries sharing a function are told apart by name).
+static void *traced(const char *symbol, void *p, int returnsVoid, int unique) {
   if (!p) return p;
   if (!tracing) {
     const char *t = getenv("NVGPU_LEAN_TRACE");
@@ -1360,7 +1370,7 @@ static void *traced(const char *symbol, void *p, int returnsVoid) {
   pthread_mutex_lock(&lock);
   void *r = p;
   for (int i = 0; i < TRACED; i++)
-    if (traceTarget[i] == p || !traceTarget[i]) {
+    if ((traceTarget[i] == p && !unique) || !traceTarget[i]) {
       if (!traceTarget[i]) traceName[i] = strdup(symbol);
       traceTarget[i] = p;
       traceVoid[i] = returnsVoid;
@@ -1382,7 +1392,7 @@ CUresult CUDAAPI cuGetProcAddress(const char *symbol, void **pfn, int version, c
   if (!p && version >= 12050 && strcmp(symbol, "cuStreamGetCtx") == 0)
     p = (void *)cuStreamGetCtx_v2;
   if (!p) p = findProc(symbol);
-  p = traced(symbol, p, 0);
+  p = traced(symbol, p, 0, 0);
   if (tracing > 1) fprintf(stderr, "nvgpu-lean: cuGetProcAddress(%s, %d, %llu)%s\n", symbol, version,
                            (unsigned long long)flags, p ? "" : ": none");
   if (status) *status = p ? CU_GET_PROC_ADDRESS_SUCCESS : CU_GET_PROC_ADDRESS_SYMBOL_NOT_FOUND;

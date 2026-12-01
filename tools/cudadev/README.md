@@ -90,7 +90,8 @@ libraries and frameworks built on it load them where they would load NVIDIA's, a
 * `tmap.h`: `cuTensorMapEncodeTiled`/`Im2col` write the model's own descriptor
   (`NV.Async.TensorMap.encode`), checked as the driver documents (`TensorMap.invalid?`).
 * `runtime_tables.h`: the tables the runtime (cudart) asks the driver for before anything else,
-  as ZLUDA defines them (MIT or Apache-2.0; its commit cited in the file).
+  as ZLUDA defines them (MIT or Apache-2.0; its commit cited in the file), and the entries of them
+  CUDA 13's cuBLASLt calls (the current context set and read, a context's identifier).
 * `Device/Api.lean` is the Lean side's C ABI: device memory, modules, kernels, launches, tensor
   maps. Kernels run on the one engine, `NV.Core`, functional (`Launch.functional`) or timed. A
   failed launch leaves the device unusable, as a GPU's context would be.
@@ -151,9 +152,16 @@ simulated time (a step's time is the largest).
 
 ## Not provided
 
-PyTorch's matmuls: NVIDIA's math libraries, as PyTorch 2.9's CUDA 12 wheels
-load them, ask the runtime for a table entry the device does not provide (`runtime_tables.h` has
-only ZLUDA's), and stop; PyTorch's own kernels run (the `device-torch` row). IPC, a mipmapped
+cuBLASLt's kernels that copy through tensor maps (TMA) on a B200 or with bfloat16 operands on an
+H100 (PyTorch's bfloat16 matmuls): a B200 TF32 product's kernel reads shared memory under 128-byte
+swizzling with 32-byte atomicity, which is not modelled, and forms its store's map address from
+constant bank 0's word 0x110, which the device does not set (on sm_100a ptxas reads a `.const`
+variable's address at 0x120 and the parameters' at 0x348; what 0x110 holds is not known); the H100
+bfloat16 kernel's map is not where the device reads it either. Such a launch fails, naming why; a
+copy through a tensor map of 128 zero bytes fails as not supported. cuBLASLt's float32 and float64
+products on an H100 and a B200, and its TF32 products on an H100, run and equal the host's (the
+`device-cublaslt` row: `cublaslt_check.c`), and PyTorch's float32 matmul runs (`device-torch`).
+IPC, a mipmapped
 texture's fetches by gradients (`TXD`), textures over signed BC4 and BC5 arrays (their palettes'
 in-between entries are the GPU's own and not yet pinned down), linear filtering of sRGB texels,
 seamless cubemap filtering, block-compressed views of other than 2D arrays, views of layered or

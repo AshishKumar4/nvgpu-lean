@@ -3,7 +3,9 @@
 // and the integrity check, as ZLUDA defines and implements them (github.com/vosen/ZLUDA, commit
 // eb89ae3b23b2abaf8480e496fdd5d51f0651d330: dark_api/src/lib.rs, zluda/src/impl/driver.rs;
 // its authors' MIT or Apache-2.0 license, this port under MIT: LICENSE-ZLUDA). The
-// tables' names are ZLUDA's. Entries ZLUDA does not define fail with CUDA_ERROR_NOT_SUPPORTED.
+// tables' names are ZLUDA's. Entries ZLUDA does not define fail with CUDA_ERROR_NOT_SUPPORTED, but
+// for those CUDA 13's math libraries call: TOOLS_TLS's two (the calling thread's current context, set
+// and read) and 21318C60's fourth (a context's identifier).
 // Included by cuda.c.
 
 // CUDART_INTERFACE: modules from the runtime's fat-binary wrapper (module.h reads the wrapper),
@@ -33,6 +35,12 @@ static CUresult cudartPrimaryRetainWithFlags(CUdevice d, unsigned int flags) {
   return r != CUDA_SUCCESS ? r : cuDevicePrimaryCtxSetFlags(d, flags);
 }
 static void cudartFn7(size_t a) { (void)a; }
+// 21318C60's fourth: a context's identifier, as cuCtxGetId gives it; zero for no context.
+static CUresult ctxIdOf(CUcontext c, unsigned long long *id) {
+  if (!id) return CUDA_ERROR_UNKNOWN;
+  *id = 0;
+  return c ? cuCtxGetId(c, id) : CUDA_SUCCESS;
+}
 static CUresult cudartLoadCompilers(void) { return CUDA_SUCCESS; }
 
 // TOOLS_RUNTIME_CALLBACK_HOOKS: two buffers of 1024 and 14 words.
@@ -191,9 +199,10 @@ static void mixFinish(uint8_t *a, uint64_t out[2]) {
   memcpy(out, a, 16);
 }
 
-static void *runtimeTables[11][40];
+static void *runtimeTables[12][40];
 #define TABLE_CUDART 0
 #define TABLE_INTEGRITY 7
+#define TABLE_21318C60 10
 
 static CUresult integrityCheck(uint32_t version, uint64_t unixSeconds, uint64_t result[2]) {
   if (version % 10 == 0) {
@@ -260,9 +269,13 @@ static const struct {
   {"INTEGRITY_CHECK", {0xD4, 0x08, 0x20, 0x55, 0xBD, 0xE6, 0x70, 0x4B, 0x8D, 0x34, 0xBA, 0x12, 0x3C, 0x66, 0xE1, 0xF2}, 3, 1},
   {"CONTEXT_CHECKS", {0x26, 0x3E, 0x88, 0x60, 0x7C, 0xD2, 0x61, 0x43, 0x92, 0xF6, 0xBB, 0xD5, 0x00, 0x6D, 0xFA, 0x7E}, 4, 1},
   // Two tables CUDA 13.5's runtime asks for while it starts (JAX's CUDA 13 plugin), which ZLUDA does
-  // not name: present, every entry not supported. Starting needs only that they exist.
+  // not name: present, every entry not supported but 21318C60's fourth (`ctxIdOf`). Starting needs only
+  // that they exist.
   {"F8CFF951", {0xF8, 0xCF, 0xF9, 0x51, 0x21, 0x46, 0x8B, 0x4E, 0xB9, 0xE2, 0xFB, 0x46, 0x9E, 0x7C, 0x0D, 0xD9}, 40, 1},
   {"21318C60", {0x21, 0x31, 0x8C, 0x60, 0x97, 0x14, 0x32, 0x48, 0x8C, 0xA6, 0x41, 0xFF, 0x73, 0x24, 0xC8, 0xF2}, 40, 1},
+  // One CUDA 13's cuBLASLt asks for on an H100, whose heuristic query without it ends the process:
+  // present, every entry not supported.
+  {"1734DC26", {0x17, 0x34, 0xDC, 0x26, 0x80, 0x0D, 0x47, 0x45, 0x87, 0x26, 0xC0, 0xF1, 0xE7, 0xDD, 0x8B, 0xCA}, 17, 1},
 };
 #define RUNTIME_TABLES (sizeof runtimeIds / sizeof runtimeIds[0])
 
@@ -282,6 +295,12 @@ static void runtimeFill(void) {
   c[7] = (void *)cudartFn7;
   c[8] = (void *)cudartModuleFromCubinExt2;
   c[12] = (void *)cudartLoadCompilers;
+  // TOOLS_TLS: the calling thread's current context, set ([1]) and read ([2]), as cuCtxSetCurrent and
+  // cuCtxGetCurrent (a cuBLASLt heuristic query reads it before each of its calls).
+  runtimeTables[1][1] = (void *)cuCtxSetCurrent;
+  runtimeTables[1][2] = (void *)cuCtxGetCurrent;
+  // 21318C60: a context's identifier ([4]; a cuBLASLt heuristic query reads it before each call).
+  runtimeTables[TABLE_21318C60][4] = (void *)ctxIdOf;
   runtimeTables[2][2] = (void *)hooksBuffer1;
   runtimeTables[2][6] = (void *)hooksBuffer2;
   runtimeTables[3][0] = (void *)clsPut;
@@ -301,7 +320,7 @@ static void runtimeFill(void) {
       if (!runtimeTables[t][i]) { runtimeTables[t][i] = (void *)runtimeNotSupported; returnsVoid = 0; }
       char name[64];
       snprintf(name, sizeof name, "%s[%d]", runtimeIds[t].name, i);
-      runtimeTables[t][i] = traced(name, runtimeTables[t][i], returnsVoid);
+      runtimeTables[t][i] = traced(name, runtimeTables[t][i], returnsVoid, 1);
     }
 }
 static void runtimeInit(void) {
