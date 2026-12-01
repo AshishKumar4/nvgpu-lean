@@ -7,8 +7,9 @@
 // of the last; module.bin: the modules' data), the lifter translates the kernel and the host's nvcc
 // compiles it to a cubin once per kernel, block size and lifter, the harness (tools/lift/main.cu's
 // `lift-run --serve`, one process for every launch, built once) loads and runs it, and the device
-// takes back the pages it changed. Functional: it counts no cycles. A fault the lifted kernel
-// detects, or a kernel the lifter cannot translate, fails the launch.
+// takes back the pages it changed. It counts no cycles of its own: with NVGPU_LEAN_TIMED=1 the
+// device's clock is the simulator's (`accelTimeOf`). A fault the lifted kernel detects, or a kernel
+// the lifter cannot translate, fails the launch.
 //
 // Resident (unless NVGPU_LEAN_ACCEL_CHECK or NVGPU_LEAN_ACCEL_SPILL): the harness keeps each
 // emulated device's memory, its allocations and its module data, on the host's GPU between
@@ -167,17 +168,19 @@ static void accelServerStop(void) {
   server.pid = -1;
 }
 
-static int accelServer(void) {
-  if (server.pid > 0 && waitpid(server.pid, NULL, WNOHANG) == 0) return 1;
-  server.pid = -1;
-  accelServerStop();
+// The harness's binary (`sdir`/lift-run), built on first use.
+static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) {
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
-  char sdir[600], bin[700], cmd[4096], log[700];
+  if (!lift) {
+    note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
+    return 0;
+  }
+  char cmd[4096], log[700];
   uint64_t h = accelSources(lift, fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull));
-  snprintf(sdir, sizeof sdir, "%s/accel/harness-%016llx", cacheDir, (unsigned long long)h);
-  snprintf(bin, sizeof bin, "%s/lift-run", sdir);
+  snprintf(sdir, sdirSize, "%s/accel/harness-%016llx", cacheDir, (unsigned long long)h);
+  snprintf(bin, binSize, "%s/lift-run", sdir);
   struct stat st;
   if (stat(bin, &st) != 0) {
     snprintf(cmd, sizeof cmd, "mkdir -p '%s'", sdir);
@@ -193,6 +196,15 @@ static int accelServer(void) {
              lift, sdir, lift, sdir, nvcc, accelArch(), flags, sdir, lift, bin, lift, bin, bin);
     if (!accelRun("building the accelerated mode's harness", cmd, log)) return 0;
   }
+  return 1;
+}
+
+static int accelServer(void) {
+  if (server.pid > 0 && waitpid(server.pid, NULL, WNOHANG) == 0) return 1;
+  server.pid = -1;
+  accelServerStop();
+  char sdir[600], bin[700], cmd[4096];
+  if (!accelHarness(sdir, sizeof sdir, bin, sizeof bin)) return 0;
   int toServer[2], fromServer[2];
   if (pipe(toServer) != 0) return 0;
   if (pipe(fromServer) != 0) {
@@ -441,6 +453,118 @@ static int resWrote(CUdeviceptr a, size_t n, int before) {
 // The last accelerated launch's directory.
 static char accelLastDir[600];
 
+// NVGPU_LEAN_TIMED=1: the device's clock kept as the simulator's. A kernel's first launch on a
+// device with its grid, block, cluster and dynamic shared memory runs in the simulator, timed, from
+// the device's memory (`accelHostAll`); every later one runs accelerated and advances the device's
+// clock by that launch's cycles. A kernel whose time depends on its data is charged its first
+// launch's. The times are kept in the cache too (accel/times.txt, one line a shape: the module's
+// image, the kernel, the device, the shape, the cycles), so a later run with the same cache
+// (`NVGPU_LEAN_ACCEL_PREPARE`'s) simulates none of the shapes it holds.
+typedef struct {
+  char key[400];  // the module's image (its cache directory's name) and the kernel's name
+  int g;
+  uint32_t grid[3], block[3], cluster[3], smem;
+  uint64_t cycles;
+} AccelTime;
+static AccelTime *accelTimes;
+static size_t naccelTimes, capAccelTimes;
+static int accelTimesLoaded;
+
+static void accelTimeKey(const Op *o, char *key, size_t n) {
+  const char *d = strrchr(o->f->mod->dir, '/');
+  snprintf(key, n, "%s/%s", d ? d + 1 : o->f->mod->dir, o->f->name);
+}
+
+static int sameShape(const AccelTime *t, const char *key, int g, const Op *o) {
+  return t->g == g && t->smem == o->smem && !strcmp(t->key, key) && !memcmp(t->grid, o->grid, sizeof t->grid) &&
+         !memcmp(t->block, o->block, sizeof t->block) && !memcmp(t->cluster, o->cluster, sizeof t->cluster);
+}
+
+static AccelTime *accelTimeAdd(void) {
+  if (naccelTimes == capAccelTimes) {
+    size_t cap = capAccelTimes ? 2 * capAccelTimes : 64;
+    AccelTime *t = realloc(accelTimes, cap * sizeof *t);
+    if (!t) return NULL;
+    accelTimes = t;
+    capAccelTimes = cap;
+  }
+  return &accelTimes[naccelTimes++];
+}
+
+// The times the cache holds, read once.
+static void accelTimesLoad(void) {
+  if (accelTimesLoaded) return;
+  accelTimesLoaded = 1;
+  char path[700];
+  snprintf(path, sizeof path, "%s/accel/times.txt", cacheDir);
+  FILE *f = fopen(path, "r");
+  if (!f) return;
+  AccelTime t;
+  unsigned long long c;
+  while (fscanf(f, "%399s %d %u %u %u %u %u %u %u %u %u %u %llu", t.key, &t.g, &t.grid[0], &t.grid[1], &t.grid[2],
+                &t.block[0], &t.block[1], &t.block[2], &t.cluster[0], &t.cluster[1], &t.cluster[2], &t.smem,
+                &c) == 13) {
+    t.cycles = c;
+    AccelTime *n = accelTimeAdd();
+    if (n) *n = t;
+  }
+  fclose(f);
+}
+
+// Whether a launch of `o`'s shape on the calling thread's device has been timed, and its cycles.
+static int accelTimeOf(const Op *o, uint64_t *cycles) {
+  accelTimesLoad();
+  char key[400];
+  accelTimeKey(o, key, sizeof key);
+  for (size_t i = 0; i < naccelTimes; i++)
+    if (sameShape(&accelTimes[i], key, gcur, o)) {
+      *cycles = accelTimes[i].cycles;
+      return 1;
+    }
+  return 0;
+}
+
+static void accelTimeKeep(const Op *o, uint64_t cycles) {
+  uint64_t known;
+  if (accelTimeOf(o, &known)) return;
+  AccelTime *t = accelTimeAdd();
+  if (!t) return;
+  accelTimeKey(o, t->key, sizeof t->key);
+  t->g = gcur;
+  memcpy(t->grid, o->grid, sizeof t->grid);
+  memcpy(t->block, o->block, sizeof t->block);
+  memcpy(t->cluster, o->cluster, sizeof t->cluster);
+  t->smem = o->smem;
+  t->cycles = cycles;
+  char path[700];
+  snprintf(path, sizeof path, "%s/accel", cacheDir);
+  mkdirs(path);
+  snprintf(path, sizeof path, "%s/accel/times.txt", cacheDir);
+  FILE *f = fopen(path, "a");
+  if (!f) return;
+  fprintf(f, "%s %d %u %u %u %u %u %u %u %u %u %u %llu\n", t->key, t->g, t->grid[0], t->grid[1], t->grid[2],
+          t->block[0], t->block[1], t->block[2], t->cluster[0], t->cluster[1], t->cluster[2], t->smem,
+          (unsigned long long)t->cycles);
+  fclose(f);
+}
+
+// Before a launch the simulator runs while the accelerated mode keeps memory on the host's GPU
+// (`after` 0): every device's pages held only there brought here. After it (`after` 1): every
+// page of every device sent before the next accelerated launch (the lock held).
+static int accelHostAll(int after) {
+  int ok = 1;
+  for (int d = 0; d < ngpus && ok; d++) {
+    int was = gpuEnter(d);
+    CUdeviceptr lo = gpuBase(d), hi = lo, mlo = lo + G.part->memBytes, mhi = G.moduleNext;
+    for (Alloc *a = G.allocs; a; a = a->next)
+      if (a->base + a->size > hi) hi = a->base + a->size;
+    ok = after ? resWrote(lo, hi - lo, 0) && resWrote(mlo, mhi - mlo, 0)
+               : resPull(lo, hi - lo) && resPull(mlo, mhi - mlo);
+    gpuLeave(was);
+  }
+  return ok;
+}
+
 static double accelNow(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -448,43 +572,72 @@ static double accelNow(void) {
 }
 
 // Launch `o` on the host's GPU (the lock held). With NVGPU_LEAN_VERBOSE, its phases' times.
+// The launch `o` exported to a fresh directory `dir` under the cache's accel/ (its kernel.jsonl and
+// meta.txt: what the lifter and the harness read, not the memory), the calling thread's device's
+// global and module memory ranges set. 0 on failure (reported).
+static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
+                       CUdeviceptr *mhi) {
+  snprintf(dir, dirSize, "%s/accel", cacheDir);
+  mkdirs(dir);
+  snprintf(dir, dirSize, "%s/accel/run-XXXXXX", cacheDir);
+  if (!mkdtemp(dir)) {
+    note("cannot create a directory under %s/accel", cacheDir);
+    return 0;
+  }
+  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + G.part->memBytes, *mhi = G.moduleNext;
+  for (Alloc *a = G.allocs; a; a = a->next)
+    if (a->base + a->size > *hi) *hi = a->base + a->size;
+  char extra[256];
+  snprintf(extra, sizeof extra, "globalBase %llu\nglobalSize %llu\nmoduleBase %llu\nmoduleSize %llu",
+           (unsigned long long)*lo, (unsigned long long)(*hi - *lo), (unsigned long long)*mlo,
+           (unsigned long long)(*mhi - *mlo));
+  enterLean();
+  lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);
+  memcpy(lean_sarray_cptr(pb), o->params, o->paramBytes);
+  lean_object *msg = ioValue(nvgpu_launch_export(lend(), (uint32_t)o->f->k[gcur], o->grid[0], o->grid[1],
+                                                 o->grid[2], o->block[0], o->block[1], o->block[2],
+                                                 o->cluster[0], o->cluster[1], o->cluster[2], o->smem,
+                                                 pb, lean_mk_string(dir), lean_mk_string(extra),
+                                                 lean_io_mk_world()));
+  if (!msg) return 0;
+  if (lean_string_size(msg) != 1) {
+    note("%s", lean_string_cstr(msg));
+    lean_dec(msg);
+    return 0;
+  }
+  lean_dec(msg);
+  return 1;
+}
+
+// NVGPU_LEAN_ACCEL_PREPARE=1: every launch run by the simulator, its kernel lifted and compiled for
+// NVGPU_LEAN_ACCEL's target and the harness built, all into the cache, and (with NVGPU_LEAN_TIMED=1)
+// each launch shape's time kept in it (`accelTimeKeep`): a later accelerated run with the same cache
+// compiles nothing and simulates nothing it saw here. Needs no GPU.
+static int accelPreparing(void) {
+  const char *v = getenv("NVGPU_LEAN_ACCEL_PREPARE");
+  return accelArch() && v && strcmp(v, "0") != 0;
+}
+
+static int accelPrepareKernel(Op *o) {
+  char dir[600], bin[700], sdir[600];
+  CUdeviceptr lo, hi, mlo, mhi;
+  if (!accelHarness(sdir, sizeof sdir, bin, sizeof bin)) return 0;
+  if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi)) return 0;
+  int ok = accelCubin(dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
+  if (ok) accelRemove(dir);
+  return ok;
+}
+
 static CUresult accelKernel(Op *o) {
   double tp[6];
   tp[0] = accelNow();
   CUfunction f = o->f;
   char dir[600];
-  snprintf(dir, sizeof dir, "%s/accel", cacheDir);
-  mkdirs(dir);
-  snprintf(dir, sizeof dir, "%s/accel/run-XXXXXX", cacheDir);
-  if (!mkdtemp(dir)) {
-    note("cannot create a directory under %s/accel", cacheDir);
-    return CUDA_ERROR_LAUNCH_FAILED;
-  }
-  CUdeviceptr lo = gpuBase(gcur), hi = lo, mlo = lo + G.part->memBytes, mhi = G.moduleNext;
-  for (Alloc *a = G.allocs; a; a = a->next)
-    if (a->base + a->size > hi) hi = a->base + a->size;
-  char extra[256];
-  snprintf(extra, sizeof extra, "globalBase %llu\nglobalSize %llu\nmoduleBase %llu\nmoduleSize %llu",
-           (unsigned long long)lo, (unsigned long long)(hi - lo), (unsigned long long)mlo,
-           (unsigned long long)(mhi - mlo));
-  enterLean();
-  lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);
-  memcpy(lean_sarray_cptr(pb), o->params, o->paramBytes);
-  lean_object *msg = ioValue(nvgpu_launch_export(lend(), (uint32_t)f->k[gcur], o->grid[0], o->grid[1],
-                                                 o->grid[2], o->block[0], o->block[1], o->block[2],
-                                                 o->cluster[0], o->cluster[1], o->cluster[2], o->smem,
-                                                 pb, lean_mk_string(dir), lean_mk_string(extra),
-                                                 lean_io_mk_world()));
+  CUdeviceptr lo, hi, mlo, mhi;
   CUresult r = CUDA_ERROR_LAUNCH_FAILED;
   lean_object *g = NULL, *m = NULL;
   char path[700], bin[700];
-  if (!msg) goto done;
-  if (lean_string_size(msg) != 1) {
-    note("%s", lean_string_cstr(msg));
-    lean_dec(msg);
-    goto done;
-  }
-  lean_dec(msg);
+  if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi)) goto done;
   tp[1] = accelNow();
   if (resOn()) {
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which

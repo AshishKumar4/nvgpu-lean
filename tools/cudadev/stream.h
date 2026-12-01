@@ -121,6 +121,11 @@ static CUresult runExec(Op *o);              // graph.h
 static CUresult accelKernel(Op *o);          // accel.h
 static CUresult accelChecked(Op *o);         // accel.h
 static const char *accelArch(void);          // accel.h
+static int accelTimeOf(const Op *o, uint64_t *cycles);    // accel.h
+static void accelTimeKeep(const Op *o, uint64_t cycles);  // accel.h
+static int accelHostAll(int after);                       // accel.h
+static int accelPreparing(void);                          // accel.h
+static int accelPrepareKernel(Op *o);                     // accel.h
 static void graphFree(CUgraph g);
 static void armLaunch(Op *o);                // workLock held
 static CUresult captureAlloc(CUstream s, CUdeviceptr *p, size_t n);
@@ -229,10 +234,27 @@ static CUresult runKernel(Op *o) {
   int gm = gcur;
   if (managedList && !managedPush()) r = CUDA_ERROR_LAUNCH_FAILED;
   gcur = gm;
+  // Accelerated, unless timed and this shape's time is not known yet (`accelTimeOf`): then the
+  // simulator runs it, from the memory the accelerated launches left.
+  // Preparing (`accelPreparing`): every launch simulated, its kernel lifted and compiled.
+  uint64_t cycles = 0;
+  int preparing = accelPreparing();
+  int timed = accelArch() && !functional && !preparing && accelTimeOf(o, &cycles);
+  int simulated = !accelArch() || preparing || (!functional && !timed);
+  // NVGPU_LEAN_ACCEL_NOSIM=1: an accelerated timed run simulates nothing; a shape without a kept time
+  // (`accelTimeOf`) fails its launch.
+  if (r == CUDA_SUCCESS && simulated && accelArch() && !preparing && getenv("NVGPU_LEAN_ACCEL_NOSIM") &&
+      strcmp(getenv("NVGPU_LEAN_ACCEL_NOSIM"), "0") != 0) {
+    note("%s: no time kept for this launch's shape, and NVGPU_LEAN_ACCEL_NOSIM forbids simulating it", o->f->name);
+    r = CUDA_ERROR_LAUNCH_FAILED;
+  }
   if (r != CUDA_SUCCESS)
     ;
-  else if (accelArch())
+  else if (!simulated) {
     r = getenv("NVGPU_LEAN_ACCEL_CHECK") ? accelChecked(o) : accelKernel(o);
+    if (r == CUDA_SUCCESS && timed) G.lean = nvgpu_device_wait(G.lean, c0 + cycles);
+  } else if (accelArch() && !preparing && !accelHostAll(0))
+    r = CUDA_ERROR_LAUNCH_FAILED;
   else if (ngpus > 1) {
     // A mesh: the kernel may reach a peer's memory, so it runs over every device's.
     lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);
@@ -259,6 +281,10 @@ static CUresult runKernel(Op *o) {
       r = CUDA_ERROR_LAUNCH_FAILED;
     } else if (!take(res))
       r = CUDA_ERROR_LAUNCH_FAILED;
+  }
+  if (r == CUDA_SUCCESS && simulated && accelArch()) {
+    if (!functional) accelTimeKeep(o, nvgpu_device_cycles(lend()) - c0);
+    if (preparing ? !accelPrepareKernel(o) : !accelHostAll(1)) r = CUDA_ERROR_LAUNCH_FAILED;
   }
   if (r == CUDA_SUCCESS && managedList) {
     int gm2 = gcur;
