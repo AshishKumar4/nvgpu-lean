@@ -444,6 +444,48 @@ def falseLoadFeeds : Kernel :=
     ins 0x70 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0x80 "EXIT" #[] #[] (ctrl 5)] }
 
+/-- A fixed-latency producer into a late-reading consumer, between two clock reads: `IMAD R2, R0, 3`
+(latency 4 on the H100) with a stall of 2, then `IMAD.WIDE.U32 R4, R2, 4, R6`, which reads its sources
+2 cycles after issue (`lateRead`), so it may issue 2 after its producer, when the product lands just as
+it reads it. Each thread stores the clocks' difference at `out + 12 t`. With `dependent` false the
+consumer reads R0 instead, which nothing pending writes: it issues at its producer's stall count. -/
+def lateReadEdge (dependent : Bool := true) : Kernel :=
+  { name := "lateread", sm := 90, regs := 16, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 6, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "CS2R" #[] #[r 8, .name "SR_CLOCKLO"] (ctrl 1 none 0b11),
+    ins 0x30 "IMAD" #[] #[r 2, r 0, .imm 3, .reg Reg.RZ] (ctrl 2),
+    ins 0x40 "IMAD" #["WIDE", "U32"] #[r 4, r (if dependent then 2 else 0), .imm 4, r 6] (ctrl 1),
+    ins 0x50 "CS2R" #[] #[r 10, .name "SR_CLOCKLO"] (ctrl 4),
+    ins 0x60 "IADD3" #[] #[r 11, r 10, .reg ⟨.r, 8⟩ { neg := true }, .reg Reg.RZ] (ctrl 4),
+    ins 0x70 "STG" #["E"] #[gaddr 4, r 11] (ctrl 1),
+    ins 0x80 "EXIT" #[] #[] (ctrl 5)] }
+
+/-- `lateReadEdge`'s producer and consumer, the edge alone, not a whole kernel: the dependent consumer's
+clocks are as far apart as the independent one's, which issues at the producer's stall count (2), so
+the engine issues the dependent one 2 cycles after its producer too, before the product's latency (4)
+has passed. The chain bound over the pair (`NV.Bounds.streamOf`) is no more than that schedule takes:
+2 cycles to the consumer's issue, its issue slot one more. -/
+def checkLateReadEdge : IO (List String) := do
+  let n := 32
+  let some p := NV.Arch.forSm 90 | return ["no sm_90 part"]
+  let delta (dependent : Bool) : IO (Except String Nat) := do
+    return (← runWith (lateReadEdge dependent) 1 n [Array.replicate (3 * n) 0]).map fun (bs, _) => bs[0]![0]!.toNat
+  match ← delta true, ← delta false with
+  | .ok dep, .ok ind =>
+    let mut out := []
+    let stall := 2
+    let gap := stall + dep - ind
+    if dep != ind then
+      out := out ++ [s!"late-read edge: the dependent consumer's clocks are {dep} apart, the independent one's {ind}"]
+    let k := lateReadEdge
+    let pair := [k.code[3]!, k.code[4]!]
+    let bound := (NV.Bounds.Demand.stream (NV.Bounds.streamOf p pair p.mem.l1HitLatency.value) []).cycles
+    if bound > gap + 1 then
+      out := out ++ [s!"late-read edge: the chain bound over the pair is {bound} cycles, the schedule {gap + 1}"]
+    return out
+  | .error e, _ | _, .error e => return [s!"late-read edge: {e}"]
+
 /-- One warp's chain bound (`NV.Bounds.pathStream`, loads at the part's L1 hit latency) against a
 run of the kernel: the bound under the run, and the path stopping where `stop` says. A regression
 check on the bound's two cases, not a proof of it. -/
@@ -639,7 +681,8 @@ def main (args : List String) : IO UInt32 := do
   failures := failures ++ fs
   let fs ← if args.isEmpty || args.contains "bounds" then
       (do pure ((← boundUnderRun "a taken BRXU over a chain" brxuOverChain 4 id) ++
-                (← boundUnderRun "a false predicated load feeding an add" falseLoadFeeds 9 fun _ => 1)))
+                (← boundUnderRun "a false predicated load feeding an add" falseLoadFeeds 9 fun _ => 1) ++
+                (← checkLateReadEdge)))
     else pure []
   IO.println s!"bounds under runs: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"
   failures := failures ++ fs

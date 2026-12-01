@@ -51,10 +51,6 @@ def tracked (i : Instr) : List Reg :=
   if i.guard.isSome then [] else
     (i.operands.toList.take (instrDefs i)).filterMap fun | .reg r _ => if r.isSink then none else some r | _ => none
 
-/-- The registers it reads: its sources, address registers and guard. -/
-def sources (i : Instr) : List Reg :=
-  (i.reads (instrDefs i)).filter (!·.isSink) ++ (i.guard.map (·.1)).toList
-
 /-- Control instructions that never move a warp's program counter past the next instruction: they
 wait, set or move convergence state, or signal, and the warp goes on in order. -/
 def inOrderControl : List String :=
@@ -101,24 +97,36 @@ def issueSlot : Nat := Pipe.count
 def subPartitionResources : List Nat := List.range (Pipe.count + 1)
 
 /-- The stream of `instrs` in order, with `loadLatency` cycles for global loads. Each instruction
-holds its pipe for the pipe's interval and the issue slot for a cycle. -/
+holds its pipe for the pipe's interval and the issue slot for a cycle.
+
+A register's reader issues after its writer by the writer's latency less the reader's `lateRead`
+(the engine lets an instruction that reads its sources `lateRead` after issue go once the result
+lands by then), at least a cycle. The edges whose gap the engine times otherwise are left out,
+the in-order edge standing for them: a guard's predicate (`guardLatency`), and a result of an
+asynchronous MMA (an MMA reading another's accumulators issues with no wait at all). -/
 def streamOf (p : Params) (instrs : List Instr) (loadLatency : Nat) : Stream := Id.run do
   let lat (i : Instr) : Nat :=
     if i.opcode == "LDG" then loadLatency
     else if i.opcode == "LDS" || i.opcode == "LDSM" then p.mem.smemLatency.value
     else ((p.timing i).map (·.latency)).getD 1
+  let async (i : Instr) : Bool :=
+    ((p.timing i).map fun tm => tm.pipe == .gmma || tm.pipe == .tensor).getD false
   let mut last : List (Reg × Nat × Nat) := []
   let mut out : Array Node := #[]
   for i in instrs do
     let j := out.size
     let order := if j = 0 then [] else [(j - 1, 1)]
-    let flow := (sources i).filterMap fun r => (last.find? (·.1 == r)).map (·.2)
+    let late := ((p.timing i).map (·.lateRead)).getD 0
+    let guard := i.guard.map (·.1)
+    let flow := ((i.reads (instrDefs i)).filter (!·.isSink)).filterMap fun r =>
+      if guard == some r then none
+      else (last.find? (·.1 == r)).map fun (_, w, l) => (w, max 1 (l - late))
     let uses := match p.timing i with
       | some tm => [(tm.pipe.index, tm.interval), (issueSlot, 1)]
       | none => [(issueSlot, 1)]
     out := out.push { preds := order ++ flow, done := 1, uses }
     for r in tracked i do
-      last := (r, j, lat i) :: last.filter (·.1 != r)
+      last := if async i then last.filter (·.1 != r) else (r, j, lat i) :: last.filter (·.1 != r)
   return out
 
 /-- `w` copies of a stream, independent of each other: the warps one sub-partition runs, each
