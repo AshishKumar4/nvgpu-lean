@@ -374,22 +374,23 @@ delivers `cost` cycles after every earlier request of the warp has delivered or,
 (`SyncParams.fenceDrainCycles`: after loads, after writes), `cost` cycles after it issues or,
 if later, `drain`'s cycles after the warp's last request delivered, an atomic's or another's (an
 atomic no fence has followed yet and already delivered: from now). -/
-def fence (m : SmMem) (t : Nat) (o : Origin) (cost : Nat) (drain : Option (Nat × Nat) := none) :
-    SmMem × Nat :=
+def fence (m : SmMem) (t : Nat) (o : Origin) (cost : Nat) (drain : Option (Nat × Nat) := none)
+    (floor : Nat := 0) : SmMem × Nat :=
   let (m, id) := m.alloc { origin := o, req := default, resp := #[], fence := true }
   let w := m.warp o.slot
-  -- After a write other than an atomic, the fence's own cost follows the drain as without `drain`.
+  -- After a write other than an atomic, the fence's own cost follows the drain as without `drain`;
+  -- `floor` cycles more than its own cost after it issues, at the least.
   let at_ (d : Nat) (kind : Drained) : Nat := match drain, kind with
-    | some (afterLoad, _), .load => max (t + cost) (d + afterLoad)
-    | some (_, afterAtomic), .atomic => max (t + cost) (d + afterAtomic)
-    | _, _ => d + cost
+    | some (afterLoad, _), .load => max (t + cost + floor) (d + afterLoad)
+    | some (_, afterAtomic), .atomic => max (t + cost + floor) (d + afterAtomic)
+    | _, _ => max (t + cost + floor) (d + cost)
   if w.queued == 0 && w.inflight == 0 then
     -- An atomic the warp's last request was, not yet behind a fence, holds this one its cycles
     -- after an atomic from now: the warp saw it complete only after it was delivered.
     let (d, kind) := m.lastDone.getD o.slot (0, .load)
     let m := { m with lastDone := m.lastDone.insert o.slot (d, .load) }
     let d := if kind == .load then d else t
-    (m.push (if drain.isSome then at_ d kind else t + cost) (.done id), id)
+    (m.push (if drain.isSome then at_ d kind else t + cost + floor) (.done id), id)
   else
     let kind : Drained := if w.writes > 0 then .atomic else if w.stores > 0 then .write else .load
     (m.setWarp o.slot { w with fences := w.fences.push (id, fun d => at_ d kind) }, id)

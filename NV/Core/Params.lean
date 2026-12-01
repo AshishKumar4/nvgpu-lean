@@ -318,6 +318,11 @@ structure SyncParams where
   atomic; a form not listed delivers its own cycles after its earlier requests. -/
   fenceDrainCycles : Fact (List (String × Nat × Nat)) :=
     { value := [], kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.13.4: membar/fence" } }
+  /-- `(SASS form, cycles)`: for the forms listed, the first fence a warp issues after its first
+  global memory request of the launch delivers no earlier than its own cycles and these after it
+  issues (a floor the drain after a load, an atomic or a store's acknowledgement may pass). -/
+  fenceAfterAccessCycles : Fact (List (String × Nat)) :=
+    { value := [], kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.13.4: membar/fence" } }
   /-- What an `ERRBAR` (after a GPU- or system-scope fence's `MEMBAR`) holds its warp for. -/
   errbarCycles : Fact Nat
   /-- `red.release.gpu`: the cycles it adds to its warp. -/

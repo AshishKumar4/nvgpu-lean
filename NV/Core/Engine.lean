@@ -251,7 +251,7 @@ private inductive Ev where
   | mem (req : Warp → Req) (wb : Resp → Warp → Warp) (bar : Option (Fin 6)) (issued : Nat) (pc : Nat)
     (readsPending : Bool) (tix land : Nat) (load : Nat) (after : Array Nat)
   /-- A fence reaching the memory system behind the warp's earlier requests. -/
-  | fence (cost : Nat) (drain : Option (Nat × Nat))
+  | fence (cost : Nat) (drain : Option (Nat × Nat)) (floor : Nat)
   /-- An asynchronous instruction reading its sources: its operation is built from the warp and
   handed to the async units (`NV.Core.Async`). -/
   | async (op : Warp → NV.Async.Op) (wb : Resp → Warp → Warp) (pc : Nat) (tix land : Nat)
@@ -299,6 +299,10 @@ private structure Slot where
   lastMem : Nat := 0
   /-- Waiting for a fence to deliver. -/
   atFence : Bool := false
+  /-- The warp's first global memory request of the launch issued, and a fence of a form
+  `SyncParams.fenceAfterAccessCycles` lists not yet issued after it. -/
+  accessed : Bool := false
+  firstAccessUnfenced : Bool := false
   /-- Suspended in a `try_wait` (`SYNCS.PHASECHK.TRANS64.TRYWAIT`) until it delivers: the warp
   issues nothing meanwhile (on the GH200, a try_wait on a barrier that never completes takes
   1941 cycles). -/
@@ -510,8 +514,8 @@ private def toMemory (fps : Array NV.SASS.Footprint) (t si slot : Nat) (s : Slot
       | .shared, false => { c with sharedStores := c.sharedStores + 1 }
       | _, _ => c
     (s, mem, memWbs, c)
-  | .fence cost drain =>
-    let (mem, _) := mem.fence t { sm := si, smsp := s.smsp, cta := s.cta, slot } cost drain
+  | .fence cost drain floor =>
+    let (mem, _) := mem.fence t { sm := si, smsp := s.smsp, cta := s.cta, slot } cost drain floor
     (s, mem, memWbs, c)
   | _ => (s, mem, memWbs, c)
 
@@ -1425,6 +1429,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           let r := req w
           wbs := wbs.push at_ { sm := si, slot := pick, ev := .mem (fun _ => r) wb ins.ctrl.wbar t pc false tix land load after }
           s := { s with w, lastMem := at_, pw := s.pw.add fp.writes on }
+        if (req w).space == .global && !s.accessed then s := { s with accessed := true, firstAccessUnfenced := true }
         if ins.opcode == "SYNCS" && ins.hasMod "TRYWAIT" then s := { s with atTryWait := true, why := .longScoreboard }
       | .sync (.bar id cnt arrive) w =>
         let ct := sm.ctas[s.cta]!
@@ -1450,8 +1455,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let form := ".".intercalate (ins.opcode :: ins.mods.toList)
         let own := ((p.sync.fenceCycles.value.find? (·.1 == form)).map (·.2)).getD 0
         let drain := (p.sync.fenceDrainCycles.value.find? (·.1 == form)).map (·.2)
-        wbs := wbs.push (max t s.lastMem) { sm := si, slot := pick, ev := .fence own drain }
-        s := { s with w, atFence := true, why := .fence }
+        let after := (p.sync.fenceAfterAccessCycles.value.find? (·.1 == form)).map (·.2)
+        let floor := if s.firstAccessUnfenced then after.getD 0 else 0
+        wbs := wbs.push (max t s.lastMem) { sm := si, slot := pick, ev := .fence own drain floor }
+        s := { s with w, atFence := true, why := .fence,
+                      firstAccessUnfenced := s.firstAccessUnfenced && after.isNone }
       -- A commit's group releases the instruction's dependence counter when it completes.
       -- An async instruction issued before the commit may not have reached the async units yet
       -- (it reads its sources at its read release): the commit follows it there.

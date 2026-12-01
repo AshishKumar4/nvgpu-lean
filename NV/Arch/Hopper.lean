@@ -725,6 +725,15 @@ def fenceCycles : Fact (List (String × Nat)) :=
     ""
     "" (some "GH200")
 
+/-- A GH200's first fence.acq_rel.gpu or fence.proxy.async after a kernel's first global store or
+global load (its value used) costs 146 cycles more than at the kernel's start (410 and 292 against
+264 and 146), the fences after it what they cost at the start (fencestart.cu); a fence after a
+warp's later loads does not (a flag's one-way hop, polling then storing with release, 443 ns on
+an H200). -/
+def fenceAfterAccessCycles : Fact (List (String × Nat)) :=
+  inferred [("MEMBAR.ALL.GPU", 146)] "meas-gh200" ""
+    "" (some "GH200")
+
 def errbarCycles : Fact Nat :=
   inferred 128 "meas-gh200" ""
     "" (some "GH200")

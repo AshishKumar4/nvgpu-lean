@@ -74,7 +74,7 @@ def h200 : Params := {
     mbarrierLatency, clusterMbarrierLatency, clusterBarrierCycles, namedBarrierLatency, barArriveCycles, barSync,
     fenceProxyAsync,
     fenceAcqRelCta, fenceAcqRelGpu, fenceScGpu, fenceAcqRelSys, fenceCycles,
-    fenceDrainCycles := onPart "GH200" fenceDrainCycles, errbarCycles, redReleaseGpu,
+    fenceDrainCycles := onPart "GH200" fenceDrainCycles, fenceAfterAccessCycles, errbarCycles, redReleaseGpu,
     atomAcqRelGpu,
     atomRelaxedGpu, ldAcquireGpu, flagHopPs, printfPs, printfLanePs,
     tryWaitLimit := onPart "GH200" tryWaitLimit, tryWaitWake },

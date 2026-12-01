@@ -347,6 +347,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `sync.fenceAcqRelSys` | 1155 | measured (H200) | observed: bound input, not read by the engine | `meas-h200`  |  |
 | `sync.fenceCycles` | MEMBAR.ALL.CTA: 0, FENCE.VIEW.ASYNC.S: 17, MEMBAR.ALL.GPU: 129, MEMBAR.SC.GPU: 128, MEMBAR.ALL.SYS: 1010 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `sync.fenceDrainCycles` | MEMBAR.ALL.GPU: 24 after other requests, 290 after atomics, MEMBAR.SC.GPU: 24 after other requests, 290 after atomics | measured | engine | `meas` gh200/out/order.txt:3 |  |
+| `sync.fenceAfterAccessCycles` | MEMBAR.ALL.GPU: 146 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `sync.errbarCycles` | 128 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `sync.redReleaseGpu` | 426 | measured (H200) | observed: bound input, not read by the engine | `meas-h200`  |  |
 | `sync.atomAcqRelGpu` | 882 | measured (H200) | observed: bound input, not read by the engine | `meas-h200`  |  |

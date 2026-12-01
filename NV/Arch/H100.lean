@@ -79,6 +79,7 @@ def h100 : Params := {
     fenceAcqRelSys := onH200 fenceAcqRelSys
     fenceCycles := onH200 fenceCycles
     fenceDrainCycles := onH200 fenceDrainCycles
+    fenceAfterAccessCycles := onH200 fenceAfterAccessCycles
     errbarCycles := onH200 errbarCycles
     redReleaseGpu := onH200 redReleaseGpu
     atomAcqRelGpu := onH200 atomAcqRelGpu
