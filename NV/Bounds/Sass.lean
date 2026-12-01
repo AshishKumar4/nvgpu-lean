@@ -52,10 +52,11 @@ def tracked (i : Instr) : List Reg :=
     (i.operands.toList.take (instrDefs i)).filterMap fun | .reg r _ => if r.isSink then none else some r | _ => none
 
 /-- Control instructions that never move a warp's program counter past the next instruction: they
-wait, set or move convergence state, or signal, and the warp goes on in order. -/
+wait, set or move convergence state, signal, or move a value to or from the return-address register
+(`RPCMOV`), and the warp goes on in order. -/
 def inOrderControl : List String :=
   ["NANOSLEEP", "YIELD", "BSSY", "BSYNC", "BMOV", "WARPSYNC", "ELECT", "ACQBULK", "PREEXIT",
-   "CGAERRBAR", "ENDCOLLECTIVE"]
+   "CGAERRBAR", "ENDCOLLECTIVE", "RPCMOV"]
 
 /-- Whether `i` may move a warp's program counter anywhere but the next instruction: every
 instruction NVIDIA's catalogue classes as control (`OpInfo`'s `.control`: branches, indirect and

@@ -349,7 +349,7 @@ theorem _root_.NV.SASS.Warp.current_eq {w w' : Warp} (h : w.ctrl = w'.ctrl) :
   simp only [Warp.ctrl, Prod.mk.injEq] at h
   obtain ⟨h₁, h₂, h₃, h₄⟩ := h
   have : w = { w' with r := w.r, ur := w.ur, p := w.p, up := w.up, b := w.b, printf := w.printf,
-                         barResult := w.barResult, printing := w.printing } := by
+                         barResult := w.barResult, rpc := w.rpc, printing := w.printing } := by
     cases w; cases w'; simp_all
   rw [this]; rfl
 

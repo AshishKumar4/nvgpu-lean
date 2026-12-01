@@ -274,10 +274,15 @@ def formFootprint (i : Instr) : Footprint :=
           writes := dst (o 0) f.x.cWords }
       | none => conservative
     | "QSPC" => { reads := operand (o 2) 1 (has "E"), writes := dst (o 0) ++ dst (o 1) }
-    -- `.ENL2.256` (sm_100a): two register quads, the high one first for a load (`decodeMem`).
+    -- `.ENL2.256` (sm_100a): two register quads, the high one first for a load, its immediate
+    -- mask's words alone (`decodeMem`): each quad through its last word the mask selects.
     | "LDG" =>
       if has "ENL2" then
-        { reads := operand (o 2) 1 (has "E"), writes := dst (o 0) 4 ++ dst (o 1) 4 }
+        let mask := if nOps ≤ 3 then 0xff else match o 3 with | .imm m => m.toNat % 256 | _ => 0xff
+        let upTo (bits : Nat) : Nat := if bits ≥ 8 then 4 else if bits ≥ 4 then 3 else if bits ≥ 2 then 2
+          else if bits ≥ 1 then 1 else 0
+        { reads := operand (o 2) 1 (has "E"),
+          writes := dst (o 0) (upTo (mask / 16)) ++ dst (o 1) (upTo (mask % 16)) }
       else { reads := operand (o 1) 1 (has "E"), writes := dst (o 0) words }
     | "LDS" | "LDL" | "LD" | "LDGMC" =>
       { reads := operand (o 1) 1 ((op == "LD" || op == "LDGMC") && has "E"),
@@ -359,6 +364,15 @@ def formFootprint (i : Instr) : Footprint :=
     | "BAR" => if has "RED" then { reads := rd (List.range nOps), writes := #[.bar] }
       else { reads := rd (List.range nOps) }
     | "B2R" => { reads := #[.bar], writes := dst (o 0) ++ (if nOps > 1 then dst (o 1) else #[]) }
+    | "RPCMOV" =>
+      -- `RPCMOV.32 Rpc.LO, Ra` writes a half of the return-address register, `RPCMOV.32 Rd, Rpc.LO`
+      -- reads one.
+      let half : Operand → Option Bool := fun
+        | .name "Rpc.LO" => some false | .name "Rpc.HI" => some true | _ => none
+      match half (o 0), half (o 1) with
+      | some h, none => { reads := operand (o 1), writes := #[.rpc h] }
+      | none, some h => { reads := #[.rpc h], writes := dst (o 0) }
+      | _, _ => { reads := rd (List.range nOps) }
     | "BRA" | "WARPSYNC" | "ENDCOLLECTIVE" | "RET" | "EXIT" | "NOP" | "DEPBAR" | "NANOSLEEP" | "YIELD" | "PMTRIG"
     | "BPT" | "MEMBAR" | "FENCE" | "ERRBAR" | "CGAERRBAR" | "CCTL" =>
       { reads := rd (List.range nOps) }
@@ -462,7 +476,7 @@ structure WbLocal (W : Array Loc) (f : Warp → Warp) : Prop where
   agree : ∀ x y, x.shape = y.shape → Warp.AgreeOn W x y → Warp.AgreeOn W (f x) (f y)
 
 /-- The state an effect continues with has the shape `sh`. -/
-def effectShape (sh : Nat × Nat × Nat × Nat × Nat) : Effect Warp → Prop
+def effectShape (sh : Nat × Nat × Nat × Nat × Nat × Nat) : Effect Warp → Prop
   | .next s | .reg s _ | .mem _ s _ | .sync _ s | .collect _ _ _ s _ | .async _ s _ => s.shape = sh
   | _ => True
 
@@ -484,6 +498,7 @@ def Exec.Write.loc : Write → Loc
   | .b i _ => .b i
   | .printf .. | .log _ => .log
   | .bar _ => .bar
+  | .rpc h _ _ => .rpc h
 
 namespace Footprint
 
@@ -701,28 +716,34 @@ theorem Write.apply_get (wr : Write) (x : Warp) (l : Loc) (h : wr.loc ≠ l) :
   | r i lane v => cases l with
     | r n => exact getR_setR_ne x lane k v (fun e => h (by simp [Write.loc, e]))
     | bar => simp only [Write.apply, Warp.get, Warp.setR]; split <;> rfl
+    | rpc _ => simp only [Write.apply, Warp.get, Warp.setR]; split <;> rfl
     | _ => first | rfl | simp [Write.apply, Warp.get, Warp.getUR]
   | lanes i on vs => cases l with
     | r n => exact getR_setLanes_ne x on vs k (fun e => h (by simp [Write.loc, e]))
     | bar => simp only [Write.apply, Warp.get, setLanes]; split <;> rfl
+    | rpc _ => simp only [Write.apply, Warp.get, setLanes]; split <;> rfl
     | _ => first | rfl | simp [Write.apply, Warp.get, Warp.getUR]
   | ur i v => cases l with
     | ur n => exact getUR_setUR_ne x v (fun e => h (by simp [Write.loc, e]))
     | bar => simp only [Write.apply, Warp.get, Warp.setUR]; split <;> rfl
+    | rpc _ => simp only [Write.apply, Warp.get, Warp.setUR]; split <;> rfl
     | _ => first | rfl | simp [Write.apply, Warp.get, Warp.getR]
   | p i lane v => cases l with
     | p n => simp only [Write.apply, Warp.get]; rw [p_setP_ne x lane v (fun e => h (by simp [Write.loc, e]))]
     | bar => simp only [Write.apply, Warp.get, Warp.setP]; split <;> rfl
+    | rpc _ => simp only [Write.apply, Warp.get, Warp.setP]; split <;> rfl
     | _ => first | rfl | simp [Write.apply, Warp.get, Warp.getR, Warp.getUR]
   | pbits i on bits => cases l with
     | p n => simp only [Write.apply, Warp.get]; rw [p_setBits_ne x on bits (fun e => h (by simp [Write.loc, e]))]
     | bar => simp only [Write.apply, Warp.get, setBits]; split <;> rfl
+    | rpc _ => simp only [Write.apply, Warp.get, setBits]; split <;> rfl
     | _ => first | rfl | simp [Write.apply, Warp.get, Warp.getR, Warp.getUR]
   | up i v => cases l with
     | up n =>
       have hn : i ≠ n := fun e => h (by simp [Write.loc, e])
       simp only [Write.apply, Warp.get, up_setUP_ne x v hn]
     | bar => simp only [Write.apply, Warp.get, Warp.setUP]; split <;> rfl
+    | rpc _ => simp only [Write.apply, Warp.get, Warp.setUP]; split <;> rfl
     | _ => first | rfl | simp [Write.apply, Warp.get, Warp.getR, Warp.getUR]
   | b i v => cases l with
     | b n => simp only [Write.apply, Warp.get]; rw [set!_getElem?_ne _ _ (fun e => h (by simp [Write.loc, e]))]
@@ -735,6 +756,15 @@ theorem Write.apply_get (wr : Write) (x : Warp) (l : Loc) (h : wr.loc ≠ l) :
     | _ => rfl
   | bar v => cases l with
     | bar => exact absurd rfl h
+    | _ => rfl
+  | rpc hi lane v => cases l with
+    | rpc hi' =>
+      have hn : hi ≠ hi' := fun e => h (by simp [Write.loc, e])
+      have hidx : (if hi then 32 else 0) + lane.val ≠ (if hi' then 32 else 0) + k.val := by
+        have := lane.isLt; have := k.isLt
+        cases hi <;> cases hi' <;> simp_all <;> omega
+      simp only [Write.apply, Warp.get]
+      rw [set!_getElem?_ne _ _ hidx]
     | _ => rfl
 
 /-- Writes change their locations only. -/
@@ -860,7 +890,7 @@ theorem Exec.Write.apply_get_congr (wr : Write) (x y : Warp) (hs : x.shape = y.s
     (h : x.get l = y.get l) : (Write.apply x wr).get l = (Write.apply y wr).get l := by
   by_cases hl : wr.loc = l
   · simp only [Warp.shape, Prod.mk.injEq] at hs
-    obtain ⟨hr, hur, hp, hup, hb⟩ := hs
+    obtain ⟨hr, hur, hp, hup, hb, hrpc⟩ := hs
     subst hl
     funext k
     have hk := congrFun h k
@@ -908,6 +938,12 @@ theorem Exec.Write.apply_get_congr (wr : Write) (x y : Warp) (hs : x.shape = y.s
       rw [hk]
     | log es => rfl
     | bar v => rfl
+    | rpc hi lane v =>
+      simp only [Write.loc, Write.apply, Warp.get] at hk ⊢
+      simp only [Array.set!, Array.getElem?_setIfInBounds, hrpc]
+      by_cases hlk : (lane : Nat) = k
+      · simp [hlk]
+      · simp [hlk, hk]
   · rw [Write.apply_get wr x l hl, Write.apply_get wr y l hl, h]
 
 theorem applyWrites_ctrl : ∀ (ws : List Write) (x : Warp), (applyWrites ws x).ctrl = x.ctrl
@@ -965,7 +1001,7 @@ theorem issue_carried (fp : Footprint) (hb : fp.SetsB) (w w' s : Warp) (hs : w.s
   refine ⟨rfl, fun l hl => ?_, fun l hl => fp.issue_get w' s l hl⟩
   have hB := hb l hl
   simp only [Warp.shape, Prod.mk.injEq] at hs
-  obtain ⟨_, _, _, _, hsz⟩ := hs
+  obtain ⟨_, _, _, _, hsz, _⟩ := hs
   cases l with
   | b n =>
     funext k

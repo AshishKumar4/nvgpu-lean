@@ -1,0 +1,42 @@
+// 256-bit global loads of which some words go unused (sm_100a): ptxas masks the words a
+// `LDG.E.ENL2.256` brings and gives the registers of the others away, the high quad's last to the
+// low quad's first (XLA's prefix sums over seven words: `LDG.E.ENL2.256.CONSTANT R2, R4, [R2.64], 0x3f`).
+// in[16t + k] = w_k; out[11t + j]: 0-5 words 0-5 of the first eight (`ld.global.nc`), each plus the
+// word after it that the kernel keeps, 6-10 words 8-12 (`ld.global`).
+.version 9.0
+.target sm_100a
+.address_size 64
+
+.visible .entry v8mask(.param .u64 out, .param .u64 in) {
+  .reg .b32 r<16>, s<6>, t;
+  .reg .b64 a, o, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 a, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 a, a;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 64;
+  add.s64 a, a, rd;
+  mul.wide.u32 rd, t, 44;
+  add.s64 o, o, rd;
+  ld.global.nc.v8.b32 {r0,r1,r2,r3,r4,r5,r6,r7}, [a];
+  ld.global.v8.b32 {r8,r9,r10,r11,r12,r13,r14,r15}, [a+32];
+  add.u32 s0, r0, r1;
+  add.u32 s1, r1, r2;
+  add.u32 s2, r2, r3;
+  add.u32 s3, r3, r4;
+  add.u32 s4, r4, r5;
+  add.u32 s5, r5, r0;
+  st.global.u32 [o], s0;
+  st.global.u32 [o+4], s1;
+  st.global.u32 [o+8], s2;
+  st.global.u32 [o+12], s3;
+  st.global.u32 [o+16], s4;
+  st.global.u32 [o+20], s5;
+  st.global.u32 [o+24], r8;
+  st.global.u32 [o+28], r9;
+  st.global.u32 [o+32], r10;
+  st.global.u32 [o+36], r11;
+  st.global.u32 [o+40], r12;
+  ret;
+}

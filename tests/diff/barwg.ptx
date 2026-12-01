@@ -1,0 +1,45 @@
+// Barrier reductions over a warpgroup's own barrier, its index in a register (1 + tid / 128, as
+// Mosaic GPU's warpgroup barrier, `bar.red.or.pred p, idx, 128, q`), compared word by word between
+// the PTX interpreter and the SASS simulator (Tests/SassDiff.lean). 256 threads, two warpgroups on
+// barriers 1 and 2; in[t] = a; out[3t + k]:
+//   0 bar.red.or of (a > 0xf0000000)  1 bar.red.popc of (a odd)
+//   2 bar.red.and of (a != 0), the thread count in a register too (ntid / 2; ptxas packs the two into one
+//     register), and then a bar.sync on the same two registers
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry barwg(.param .u64 out, .param .u64 in)
+{
+  .reg .pred p, q;
+  .reg .b32 a, r, t, id, cnt;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  shr.u32 id, t, 7;
+  add.u32 id, id, 1;
+  mov.u32 cnt, %ntid.x;
+  shr.u32 cnt, cnt, 1;
+  mul.wide.u32 rd, t, 4;
+  add.s64 x, x, rd;
+  ld.global.b32 a, [x];
+  mul.wide.u32 rd, t, 12;
+  add.s64 o, o, rd;
+  setp.gt.u32 p, a, 0xf0000000;
+  bar.red.or.pred q, id, 128, p;
+  selp.u32 r, 1, 0, q;
+  st.global.u32 [o], r;
+  and.b32 r, a, 1;
+  setp.ne.u32 p, r, 0;
+  bar.red.popc.u32 r, id, 128, p;
+  st.global.u32 [o+4], r;
+  setp.ne.u32 p, a, 0;
+  bar.red.and.pred q, id, cnt, p;
+  selp.u32 r, 1, 0, q;
+  st.global.u32 [o+8], r;
+  bar.sync id, cnt;
+  ret;
+}

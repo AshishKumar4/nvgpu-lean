@@ -60,6 +60,9 @@ structure Warp where
   printf : Array (UInt64 × ByteArray) := #[]
   /-- The answer of the warp's last barrier reduction (`BAR.RED`), which `B2R.RESULT` reads. -/
   barResult : UInt32 := 0
+  /-- Each lane's return-address register, its two 32-bit halves (`Rpc.LO` at `l`, `Rpc.HI` at
+  `32 + l`), which `RPCMOV` moves to and from a general register. -/
+  rpc : Array UInt32 := Array.replicate 64 0
   /-- Lanes of a `printf` call the warp just made, which the engine holds it for
   (`SyncParams.printfPs`) and then clears. -/
   printing : Nat := 0
@@ -160,6 +163,8 @@ inductive Loc where
   | log
   /-- The answer of the warp's last barrier reduction. -/
   | bar
+  /-- A half of the return-address register (`Rpc.HI` if `hi`, else `Rpc.LO`). -/
+  | rpc (hi : Bool)
   deriving DecidableEq, Repr, Inhabited, Hashable
 
 namespace Loc
@@ -193,6 +198,7 @@ def get (w : Warp) : Loc → Fin 32 → UInt32
   | .b n => fun _ => w.b[n]?.getD 0
   | .log => fun _ => w.printf.size.toUInt32
   | .bar => fun _ => w.barResult
+  | .rpc hi => fun l => w.rpc[(if hi then 32 else 0) + l.val]?.getD 0
 
 /-- The control state: program counters, live and waiting lanes. -/
 def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 := (w.pcs, w.conv, w.live, w.waiting)
@@ -201,8 +207,8 @@ def AgreeOn (ls : Array Loc) (w w' : Warp) : Prop := ∀ l ∈ ls, w.get l = w'.
 
 /-- The sizes of the register files: every warp of a launch has the same, and no instruction
 changes them (`applyWrites_shape`). -/
-def shape (w : Warp) : Nat × Nat × Nat × Nat × Nat :=
-  (w.r.size, w.ur.size, w.p.size, w.up.size, w.b.size)
+def shape (w : Warp) : Nat × Nat × Nat × Nat × Nat × Nat :=
+  (w.r.size, w.ur.size, w.p.size, w.up.size, w.b.size, w.rpc.size)
 
 end Warp
 
@@ -277,7 +283,7 @@ namespace Warp
 sets one at issue sets it here). -/
 def blank (w : Warp) : Warp :=
   { w with r := #[], ur := #[], p := #[], up := #[], b := Array.replicate 16 0, printf := #[],
-           barResult := 0, printing := 0 }
+           barResult := 0, rpc := #[], printing := 0 }
 
 theorem blank_congr {w w' : Warp} (h : w.ctrl = w'.ctrl) : w.blank = w'.blank := by
   cases w; cases w'

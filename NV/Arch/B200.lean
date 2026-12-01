@@ -51,7 +51,8 @@ def tcgen05Ops : List OpRule :=
      asHopper "NOP" "PMTRIG",
      asHopper "UBLKCP" "UGETNEXTWORKID",
      asHopper "REDUX" "CREDUX",
-     asHopper "FMNMX" "FMNMX3"]
+     asHopper "FMNMX" "FMNMX3",
+     asHopper "MOV" "RPCMOV"]
 
 /-- Each fixed-latency opcode's latency cap on `sm_100a`. -/
 private def encoded : List (String × Nat) := [

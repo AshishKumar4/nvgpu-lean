@@ -288,6 +288,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `UGETNEXTWORKID` | uniform, every 1 | inferred | engine | `analogy`  |  |
 | `CREDUX` | lsu, every 8, latency 13 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 16 results per clock per SM |  |
 | `FMNMX3` | alu, every 2, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 64 results per clock per SM |  |
+| `RPCMOV` | alu, every 2, latency 4 | inferred | engine | `fixtures`  |  |
 
 ## Memory (cycles)
 

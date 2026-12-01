@@ -159,6 +159,17 @@ def decodeInt (d : Dec) : Option Run :=
         wr64 (x.o 0) l (← match x.o 1 with | .imm b => some b | o => src64 x.env x.v l o))
     else
     some (res fun x l => do wr (x.o 0) l (← x.s l 1))
+  | "RPCMOV" =>
+    -- `RPCMOV.32 Rpc.LO, Ra` and `RPCMOV.32 Rd, Rpc.LO` (`.HI` the other half): a register to or
+    -- from the lane's return-address register, where sm_100a code also keeps a value while it
+    -- needs the register for something else (`RPCMOV.32 Rpc.LO, R2` … `RPCMOV.32 R2, Rpc.LO`).
+    let half : Operand → Option Bool := fun
+      | .name "Rpc.LO" => some false | .name "Rpc.HI" => some true | _ => none
+    if !i.hasMod "32" then some d.fault else
+    match half (d.o 0), half (d.o 1) with
+    | some hi, none => some (res fun x l => do pure [.rpc hi (lane32 l) (← x.s l 1)])
+    | none, some hi => some (res fun x l => wr (x.o 0) l (x.v.get (.rpc hi) l))
+    | _, _ => some d.fault
   | "IMAD" =>
     let signed := !i.hasMod "U32"
     if i.hasMod "WIDE" then
@@ -1158,10 +1169,15 @@ def decodeFloat (d : Dec) : Option Run :=
         if dst == .f64 then wr64 (x.o 0) l v.toUInt64 else wr (x.o 0) l v.toUInt32
     | _ => none
   | "F2FP" =>
-    -- `F2FP[.RELU].{BF16|F16}.F32.PACK_AB Rd, Ra, Rb`: Ra converted to the high half, Rb to the low
-    -- (PTX `cvt.rn.f16x2.f32 d, a, b`); `F2FP.F16.{E4M3|E5M2}.UNPACK_B Rd, Ra[.H1]`: the two 8-bit
-    -- values of Ra's selected half widened to a binary16 pair.
+    -- `F2FP[.SATFINITE][.RELU].{BF16|F16|E4M3|E5M2|E2M1}.F32.PACK_AB[_MERGE_C] Rd, Ra, Rb[, Rc]`:
+    -- Ra converted to the upper lane, Rb to the lower, each lane the format's width (16, 8 or 4
+    -- bits; PTX `cvt.rn{.satfinite}{.relu}.{f16x2,bf16x2,e4m3x2,e5m2x2,e2m1x2}.f32 d, a, b`);
+    -- `_MERGE_C`: Rc's low bits above the pair, as `F2IP` places its c (tests/diff/f8cvt.ptx and
+    -- fp4cvt.ptx).
+    -- `F2FP.F16.{E4M3|E5M2}.UNPACK_B Rd, Ra[.H1]`: the two 8-bit values of Ra's selected half
+    -- widened to a binary16 pair.
     let relu := i.hasMod "RELU"
+    let satfinite := i.hasMod "SATFINITE"
     -- sm_80 prints the formats only when not the defaults: `F2FP.PACK_AB` is f16 from f32,
     -- `F2FP.BF16.PACK_AB` bf16 from f32.
     let fmts : List NV.Num.Format := match (i.mods.filterMap Float.format).toList with
@@ -1176,12 +1192,16 @@ def decodeFloat (d : Dec) : Option Run :=
       some <| d.res d.uniform fun x l => do
         wr (x.o 0) l (NV.Num.cvt .f32 .tf32 (if i.hasMod "RZ" then .rz else .rn) { relu } (← fs x l 1)).toUInt32
     | [dst, .f32] =>
-      if !i.hasMod "PACK_AB" then none else
+      let merge := i.hasMod "PACK_AB_MERGE_C"
+      if !(i.hasMod "PACK_AB" || merge) then none else
+      let w := if dst == .e2m1 then 4 else if dst.width ≤ 8 then 8 else 16
       some <| d.res d.uniform fun x l => do
-        let c (n : Nat) : Option Nat := (fs x l n).map (NV.Num.cvt .f32 dst .rn { relu })
-        wr (x.o 0) l (packed (← c 1) (← c 2))
+        let c (n : Nat) : Option Nat := (fs x l n).map fun v =>
+          NV.Num.cvt .f32 dst .rn { relu, satfinite } v % 2 ^ w
+        let above ← if merge then (x.s l 3).map (·.toNat) else pure 0
+        wr (x.o 0) l ((above * 2 ^ (2 * w) + (← c 1) * 2 ^ w + (← c 2)) % 2 ^ 32).toUInt32
     | [.f16, src8] =>
-      if !i.hasMod "UNPACK_B" then none else
+      if !i.hasMod "UNPACK_B" || src8.width != 8 then none else
       some <| d.res d.uniform fun x l => do
         let v ← x.s l 1
         let (_, h) := Float.halves (x.o 1) v
@@ -1560,28 +1580,47 @@ def decodeMem (d : Dec) : Option Run :=
        else if i.hasMod "SM" then some .cta else none) else none
   let sem := if strong.isSome then Sem.relaxed else .weak
   let scope := strong.getD .thread
-  -- `LDG.E.ENL2.256 Rhi, Rlo, [a]` and `STG.E.ENL2.256 [a], Rlo, Rhi` (sm_100a, PTX `.v8.b32`):
-  -- 32 bytes a lane in two register quads, bytes 0–15 in the load's second operand and the
-  -- store's first. The request is 64 pieces of 16 bytes, each lane's two
-  -- in order (the memory model's widths stop at 16 bytes), so its words are lane-major as ever.
+  -- `LDG.E.ENL2.256 Rhi, Rlo, [a][, mask]` and `STG.E.ENL2.256 [a], Rlo, Rhi` (sm_100a, PTX
+  -- `.v8.b32`): 32 bytes a lane in two register quads, bytes 0–15 in the load's second operand and
+  -- the store's first. The request is 16-byte pieces, each lane's in order (the memory model's
+  -- widths stop at 16 bytes), so its words are lane-major as ever. A load's immediate mask (bit k
+  -- word k; all eight without one) leaves the other words unread and their registers unwritten:
+  -- ptxas gives them to others, the high quad's last to the low quad's first
+  -- (`LDG.E.ENL2.256.CONSTANT R2, R4, desc[UR4][R2.64], 0x3f`: R4–R7 words 0–3, R2–R3 words 4–5;
+  -- tests/diff/v8mask.ptx).
   let enl2 := i.hasMod "ENL2"
-  let halves (a : Operand) (on : UInt32) (w' : View) : Array (Option UInt64) :=
-    (addrs false a on w').flatMap fun x => #[x, x.map (· + 16)]
+  let enl2Mask : Option Nat :=
+    if i.operands.size ≤ 3 then some 0xff else match d.o 3 with
+      | .imm m => some (m.toNat % 256)
+      | _ => none
+  let halves (lo hi : Bool) (a : Operand) (on : UInt32) (w' : View) : Array (Option UInt64) :=
+    (addrs false a on w').flatMap fun x =>
+      (if lo then #[x] else #[]) ++ (if hi then #[x.map (· + 16)] else #[])
   match i.opcode with
   | "LDG" =>
     if enl2 then
-      if bytes != 32 || !isAddr (d.o 2) || !isReg (d.o 0) || !isReg (d.o 1) then some d.fault else
+      -- A mask that is not an immediate, or selects nothing, is refused.
+      let mask := enl2Mask.getD 0
+      if bytes != 32 || !isAddr (d.o 2) || !isReg (d.o 0) || !isReg (d.o 1) || mask == 0 then
+        some d.fault else
+      let lo := mask % 16 != 0
+      let hi := mask / 16 != 0
+      -- Words a lane's pieces bring: 4 for each half requested.
+      let per := (if lo then 4 else 0) + (if hi then 4 else 0)
       let a := wideE false (d.o 2)
       let req (on : UInt32) (w' : View) : Req :=
-        { space := .global, op := .ld, bytes := 16, sem, scope, addrs := halves a on w' }
-      let quad (o : Operand) (from_ : Nat) (on : UInt32) (resp : Resp) : List Write :=
+        { space := .global, op := .ld, bytes := 16, sem, scope, addrs := halves lo hi a on w' }
+      -- Register `j` of the quad holding words `from_`…`from_ + 3`, at `off` in a lane's words.
+      let quad (o : Operand) (from_ off : Nat) (on : UInt32) (resp : Resp) : List Write :=
         match o with
         | .reg ⟨.r, 255⟩ _ => []
-        | .reg ⟨.r, r⟩ _ => (List.range 4).map fun j =>
-            .lanes (r + j) on ((Array.range 32).map fun l => resp[l * 8 + from_ + j]!)
+        | .reg ⟨.r, r⟩ _ => (List.range 4).filterMap fun j =>
+            if (mask >>> (from_ + j)) % 2 == 0 then none else
+            some (.lanes (r + j) on ((Array.range 32).map fun l => resp[l * per + off + j]!))
         | _ => []
       some <| d.run fun x =>
-        .mem (req x.on) (x.fin x.w) fun resp => quad (d.o 1) 0 x.on resp ++ quad (d.o 0) 4 x.on resp
+        .mem (req x.on) (x.fin x.w) fun resp =>
+          quad (d.o 1) 0 0 x.on resp ++ quad (d.o 0) 4 (if lo then 4 else 0) x.on resp
     else
     let a := wideE false (d.o 1)
     if !isAddr (d.o 1) || !isReg (d.o 0) then some d.fault else
@@ -1591,10 +1630,12 @@ def decodeMem (d : Dec) : Option Run :=
       .mem (req x.on) (x.fin x.w) (load (d.o 0) n extend x.on)
   | "STG" =>
     if enl2 then
-      if bytes != 32 || !isAddr (d.o 0) || !isReg (d.o 1) || !isReg (d.o 2) then some d.fault else
+      -- A store's mask is not modelled: one leaving words out is refused.
+      if bytes != 32 || !isAddr (d.o 0) || !isReg (d.o 1) || !isReg (d.o 2) || enl2Mask != some 0xff then
+        some d.fault else
       let a := wideE false (d.o 0)
       let req (on : UInt32) (w' : View) : Req :=
-        { space := .global, op := .st, bytes := 16, sem, scope, addrs := halves a on w',
+        { space := .global, op := .st, bytes := 16, sem, scope, addrs := halves true true a on w',
           data := data [d.o 1, d.o 2] 4 on w' }
       some <| d.run fun x => .mem (req x.on) (x.fin x.w) fun _ => []
     else
@@ -1858,6 +1899,13 @@ theorem wbLocal (op : Op) : op.WbLocal := fun _ w _ => op.fp.effect_wbLocal w _
 
 end Op
 
+/-- A barrier operand of `BAR` held in a register (operand `n`: 0 the barrier, 1 the thread count): the
+barrier in bits 0–3, the count in bits 16–27. Where both are registers ptxas packs them into one,
+`(count << 16) | (id & 0xf)`, and names it twice (`BAR.RED.AND.DEFER_BLOCKING R3, R3, P0`,
+`BAR.SYNC.DEFER_BLOCKING R13, R13`; tests/diff/barwg.ptx). -/
+def barField (n : Nat) (v : UInt32) : Nat :=
+  if n == 0 then v.toNat % 16 else (v.toNat >>> 16) % 4096
+
 /-- The general semantics of instruction index `pc` of `k`, its form resolved once. -/
 def decodeGeneral (k : Kernel) (pc : Nat) : Op :=
   match k.code[pc]? with
@@ -1880,7 +1928,7 @@ def decodeGeneral (k : Kernel) (pc : Nat) : Op :=
           let l := Exec.lowLane x.on
           let val (n : Nat) : Option Nat := match x.o n with
             | .imm b => some b.toNat
-            | _ => (x.s l n).map (·.toNat)
+            | _ => (x.s l n).map (barField n)
           match val 0, (if i.operands.size > 1 then (val 1).map some else some none) with
           | some id, some count =>
             if id ≥ 16 then .fault s!"{x.bad}: barrier {id}" else
@@ -1889,23 +1937,31 @@ def decodeGeneral (k : Kernel) (pc : Nat) : Op :=
       else if i.hasMod "RED" then
         -- `BAR.RED.{POPC,AND,OR}.DEFER_BLOCKING id[, count], Pc` (PTX `bar.red`): a barrier whose
         -- answer, over the participating threads' Pc, `B2R.RESULT` reads. Modelled as blocking at the barrier: what `DEFER_BLOCKING` lets the warp do
-        -- before `B2R` is not documented.
+        -- before `B2R` is not documented. The barrier and the thread count are immediates or
+        -- registers (Mosaic GPU's warpgroup barrier, `bar.red.or.pred p, idx, 128, q`), whose value
+        -- the executing threads share, as `BAR.SYNC`'s: the lowest executing lane's is taken.
         let op : Option BarRedOp :=
           if i.hasMod "POPC" then some .popc else if i.hasMod "AND" then some .and
           else if i.hasMod "OR" then some .or else none
         let n := i.operands.size
-        match op, d.o 0, (if n == 3 then some (d.o 1) else none) with
-        | some op, .imm id, cnt =>
-          let count := match cnt with | some (.imm c) => some (some c.toNat) | none => some none | _ => none
-          match count with
-          | some count =>
-            ⟨d.run fun x =>
+        match op with
+        | some op =>
+          if n != 2 && n != 3 then ⟨d.fault, fp, footprint_setsB i⟩ else
+          ⟨d.run fun x =>
+            if x.on == 0 then .next (x.fin x.w) else
+            let lo := Exec.lowLane x.on
+            let val (k : Nat) : Option Nat := match x.o k with
+              | .imm b => some b.toNat
+              | _ => (x.s lo k).map (barField k)
+            match val 0, (if n == 3 then (val 1).map some else some none) with
+            | some id, some count =>
+              if id ≥ 16 then .fault s!"{x.bad}: barrier {id}" else
               let contrib := (Array.range 32).map fun l =>
                 if Warp.laneOn x.on l && (x.p l (n - 1)).getD false then (1 : UInt32) else 0
-              .collect (.barRed id.toNat count op) x.on contrib (x.fin x.w)
-                fun resp => [.bar (resp[0]?.getD 0)], fp, footprint_setsB i⟩
-          | none => ⟨d.fault, fp, footprint_setsB i⟩
-        | _, _, _ => ⟨d.fault, fp, footprint_setsB i⟩
+              .collect (.barRed id count op) x.on contrib (x.fin x.w)
+                fun resp => [.bar (resp[0]?.getD 0)]
+            | _, _ => .fault x.bad, fp, footprint_setsB i⟩
+        | none => ⟨d.fault, fp, footprint_setsB i⟩
       else ⟨d.fault, fp, footprint_setsB i⟩
     | _ =>
       match decodeInt d <|> decodeCtrl d <|> decodeMem d <|> decodeFloat d <|> decodeMma d <|>

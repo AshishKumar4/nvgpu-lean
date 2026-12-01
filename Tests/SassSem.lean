@@ -505,6 +505,25 @@ def boundUnderRun (name : String) (k : Kernel) (stop : Nat) (want : Nat → Nat)
       out := out ++ [s!"{name}: the chain bound ({bound} cycles) exceeds the run ({c.cycles})"]
   return out
 
+/-- `out[2t] = t + 0x200`, `out[2t + 1] = t + 0x100`: each lane keeps `t + 0x100` in `Rpc.LO` and
+`t + 0x200` in `Rpc.HI` (`RPCMOV`), clears the register it came through, and reads both back,
+with the stall counts sm_100a code gives them (6 after a write, 12 after a read). -/
+def rpcMoves : Kernel :=
+  { name := "rpcmov", sm := 100, regs := 8, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "IADD3" #[] #[r 2, r 0, .imm 0x100, .reg Reg.RZ] (ctrl 4 none 0b01),
+    ins 0x30 "RPCMOV" #["32"] #[.name "Rpc.LO", r 2] (ctrl 6),
+    ins 0x40 "IADD3" #[] #[r 2, r 0, .imm 0x200, .reg Reg.RZ] (ctrl 4),
+    ins 0x50 "RPCMOV" #["32"] #[.name "Rpc.HI", r 2] (ctrl 6),
+    ins 0x60 "MOV" #[] #[r 2, .reg Reg.RZ] (ctrl 4),
+    ins 0x70 "RPCMOV" #["32"] #[r 3, .name "Rpc.LO"] (ctrl 12),
+    ins 0x80 "RPCMOV" #["32"] #[r 2, .name "Rpc.HI"] (ctrl 12),
+    ins 0x90 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 8, r 4] (ctrl 4 none 0b10),
+    ins 0xa0 "STG" #["E"] #[gaddr 4, r 2] (ctrl 1),
+    ins 0xb0 "STG" #["E"] #[.mem (some ⟨.r, 4⟩) true none (some ⟨.ur, 4⟩) 4, r 3] (ctrl 1),
+    ins 0xc0 "EXIT" #[] #[] (ctrl 5)] }
+
 /-- A kernel that stores each thread's index and then spins forever (a branch to itself): a run
 capped by `Kernels.runWith`'s cycle limit has the stores but not an end. -/
 def storesThenSpins : Kernel :=
@@ -555,6 +574,11 @@ def checkTiming : IO (List String) := do
   | .ok _ => out := out ++ ["a kernel that stores then spins: its capped run was taken as a result"]
   | .error e => if !((e.splitOn "stopped at cycle").length > 1) then
       out := out ++ [s!"a kernel that stores then spins: {e}"]
+  match ← run rpcMoves 1 n [Array.replicate (2 * n) 0] with
+  | .error e => out := out ++ [s!"RPCMOV: {e}"]
+  | .ok bs =>
+    let want := (List.range (2 * n)).map fun k => (k, if k % 2 == 0 then k / 2 + 0x200 else k / 2 + 0x100)
+    out := out ++ compare "RPCMOV" bs[0]! want
   match ← run exitPred 1 n [Array.replicate n 0] with
   | .error e => out := out ++ [s!"EXIT with a predicate operand: {e}"]
   | .ok bs =>

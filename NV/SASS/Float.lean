@@ -70,7 +70,7 @@ def cmpOp : String → Option (Option CmpOp)
 /-- A float format named by a conversion modifier. -/
 def format : String → Option Format
   | "F32" => some .f32 | "F64" => some .f64 | "F16" => some .f16 | "BF16" => some .bf16
-  | "TF32" => some .tf32 | "E4M3" => some .e4m3 | "E5M2" => some .e5m2
+  | "TF32" => some .tf32 | "E4M3" => some .e4m3 | "E5M2" => some .e5m2 | "E2M1" => some .e2m1
   | _ => none
 
 /-- An integer type named by a conversion modifier: signed and width. -/

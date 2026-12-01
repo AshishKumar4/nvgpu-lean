@@ -11,6 +11,8 @@ diff-clusterid
 diff-cparrive
 diff-cpmask
 diff-f32x2
+diff-f8cvt
+diff-fp4cvt
 diff-gaps
 diff-gather4
 diff-hsetp2bf
@@ -35,6 +37,7 @@ diff-tmamc
 diff-tmared
 diff-tmreplace
 diff-v8
+diff-v8mask
 diff-vatom
 diff-vmnmx
 diff-wgmma

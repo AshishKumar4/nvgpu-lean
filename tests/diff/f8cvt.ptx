@@ -1,0 +1,42 @@
+// Floats to FP8 pairs (`cvt.rn.satfinite{.relu}.{e4m3x2,e5m2x2}.f32 d, a, b`: a in the upper byte),
+// compared word by word between the PTX interpreter and the SASS simulator (Tests/SassDiff.lean).
+// in[8t + k] = f_k; out[4t + j]:
+//   0 four e4m3: the pairs (f1, f0) and (f3, f2) packed into one word, (f1, f0) the low half
+//   1 four e5m2 of f4..f7 likewise   2 one e4m3 pair (f5, f6), .relu   3 one e5m2 pair (f0, f7), .relu
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry f8cvt(.param .u64 out, .param .u64 in)
+{
+  .reg .b16 h<4>;
+  .reg .b32 r<4>, t;
+  .reg .f32 f<8>;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 32;
+  add.s64 x, x, rd;
+  ld.global.v4.f32 {f0, f1, f2, f3}, [x];
+  ld.global.v4.f32 {f4, f5, f6, f7}, [x+16];
+  mul.wide.u32 rd, t, 16;
+  add.s64 o, o, rd;
+  cvt.rn.satfinite.e4m3x2.f32 h0, f1, f0;
+  cvt.rn.satfinite.e4m3x2.f32 h1, f3, f2;
+  mov.b32 r0, {h0, h1};
+  st.global.b32 [o], r0;
+  cvt.rn.satfinite.e5m2x2.f32 h2, f5, f4;
+  cvt.rn.satfinite.e5m2x2.f32 h3, f7, f6;
+  mov.b32 r1, {h2, h3};
+  st.global.b32 [o+4], r1;
+  cvt.rn.satfinite.relu.e4m3x2.f32 h0, f5, f6;
+  cvt.u32.u16 r2, h0;
+  st.global.b32 [o+8], r2;
+  cvt.rn.satfinite.relu.e5m2x2.f32 h1, f0, f7;
+  cvt.u32.u16 r3, h1;
+  st.global.b32 [o+12], r3;
+  ret;
+}

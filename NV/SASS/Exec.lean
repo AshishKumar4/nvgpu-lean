@@ -264,6 +264,8 @@ inductive Write where
   | log (entries : Array (UInt64 × ByteArray))
   /-- The barrier reduction's answer. -/
   | bar (v : UInt32)
+  /-- A half of a lane's return-address register (`RPCMOV`). -/
+  | rpc (hi : Bool) (lane : Fin 32) (v : UInt32)
   deriving Inhabited
 
 /-- Register `reg` for the lanes of `on` from `vals` (lane `l` from `vals[l]`), in place. -/
@@ -288,6 +290,7 @@ def Write.apply (w : Warp) : Write → Warp
   | .printf f a => { w with printf := w.printf.push (f, a) }
   | .log es => { w with printf := es }
   | .bar v => { w with barResult := v }
+  | .rpc hi l v => { w with rpc := w.rpc.set! ((if hi then 32 else 0) + l.val) v }
 
 def applyWrites (ws : List Write) (w : Warp) : Warp := ws.foldl Write.apply w
 

@@ -13,7 +13,7 @@ namespace NV.Core
 open NV.SASS
 
 /-- Locations, numbered: vector registers, uniform registers, predicates, uniform predicates,
-convergence barriers, the `printf` log, the barrier-reduction answer. -/
+convergence barriers, the `printf` log, the barrier-reduction answer, the return-address halves. -/
 def _root_.NV.SASS.Loc.index : Loc → Nat
   | .r n => n % 256
   | .ur n => 256 + n % 256
@@ -22,8 +22,9 @@ def _root_.NV.SASS.Loc.index : Loc → Nat
   | .b n => 528 + n % 16
   | .log => 544
   | .bar => 545
+  | .rpc hi => if hi then 547 else 546
 
-def locCount : Nat := 546
+def locCount : Nat := 548
 
 /-- For each location: how many pending entries, the lanes they cover, the latest cycle a
 pending write lands, the instruction that registered it last, and whether the pending write is an

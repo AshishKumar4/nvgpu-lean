@@ -284,6 +284,10 @@ def cases : List Case := [
   { file := "tests/diff/v8.ptx", kernel := "v8", threads := 64, per := 16,
     bufs := [Array.replicate (64 * 16) 0, inputs edges32 (64 * 16)],
     forms := ["LDG.E.ENL2.256.CONSTANT", "LDG.E.ENL2.256", "STG.E.ENL2.256"], formTargets := ["sm_100a"] },
+  -- 256-bit loads of which some words go unused: masked, their registers given to others.
+  { file := "tests/diff/v8mask.ptx", kernel := "v8mask", threads := 64, per := 11,
+    bufs := [Array.replicate (64 * 11) 0, inputs edges32 (64 * 16)],
+    forms := ["LDG.E.ENL2.256.CONSTANT", "LDG.E.ENL2.256"], formTargets := ["sm_100a"] },
   -- Masked bulk stores (sm_100a): only the bytes each mask selects, as one 16-byte pattern.
   { file := "tests/diff/cpmask.ptx", kernel := "cpmask", threads := 64,
     bufs := [Array.replicate 80 0xdeadbeef, inputs edges32 64],
@@ -525,6 +529,25 @@ def cases : List Case := [
     bufs := [Array.replicate (8 * 64) 0, inputs #[0, 0xffffffff, 7, 0xf0000001] 64],
     forms := ["BAR.RED.POPC", "BAR.RED.AND", "BAR.RED.OR", "B2R.RESULT", "REDUX"],
     formTargets := ["sm_80", "sm_90a", "sm_120a"] },
+  -- Each warpgroup's barrier named by a register (and, for the AND and a `bar.sync`, its thread
+  -- count too): the first warpgroup's OR holds, the second's (no word past 0xf0000000) does not,
+  -- and the first's AND fails on its one zero.
+  { file := "tests/diff/barwg.ptx", kernel := "barwg", threads := 256, per := 3,
+    bufs := [Array.replicate (3 * 256) 0, (List.range 256).toArray.map fun t =>
+      let w := (words 31 256)[t]!
+      if t == 5 then 0 else if t ≥ 128 then w &&& 0x7fffffff else w ||| (if t == 9 then 0xf8000000 else 0)],
+    forms := ["BAR.RED.OR", "BAR.RED.POPC", "BAR.RED.AND", "BAR.SYNC"], formTargets := ["sm_90a", "sm_100a"] },
+  -- Floats to FP8 and FP4 pairs: on sm_100a ptxas packs each pair above an earlier one
+  -- (`F2FP…PACK_AB_MERGE_C`).
+  { file := "tests/diff/f8cvt.ptx", kernel := "f8cvt", threads := 64, per := 4,
+    bufs := [Array.replicate (4 * 64) 0, inputs edges32 (8 * 64)],
+    forms := ["F2FP.SATFINITE.E4M3.F32.PACK_AB_MERGE_C", "F2FP.SATFINITE.E5M2.F32.PACK_AB_MERGE_C"],
+    formTargets := ["sm_100a"],
+    skipOn := [("sm_80", "cvt to e4m3x2 and e5m2x2 needs sm_89")] },
+  { file := "tests/diff/fp4cvt.ptx", kernel := "fp4cvt", threads := 64, per := 3,
+    bufs := [Array.replicate (3 * 64) 0, inputs edges32 (8 * 64)],
+    forms := ["F2FP.SATFINITE.E2M1.F32.PACK_AB_MERGE_C"], formTargets := ["sm_100a"],
+    skipOn := [("sm_80", "cvt to e2m1x2 needs sm_100a"), ("sm_90a", "cvt to e2m1x2 needs sm_100a")] },
   { file := "tests/diff/int64.ptx", kernel := "int64", threads := 64, per := 14,
     bufs := [Array.replicate (14 * 64) 0,
       inputs #[0, 0x80000000, 0xffffffff, 0x7fffffff, 1, 0, 0xffffffff, 0xffffffff] (4 * 64)],

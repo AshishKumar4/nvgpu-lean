@@ -1,0 +1,44 @@
+// Floats to FP4 pairs (`cvt.rn.satfinite{.relu}.e2m1x2.f32 d, a, b`: a in the upper four bits of
+// the byte d), compared word by word between the PTX interpreter and the SASS simulator
+// (Tests/SassDiff.lean); sm_100a and later. in[8t + k] = f_k; out[3t + j]:
+//   0 eight e2m1: the pairs (f1, f0), (f3, f2), (f5, f4), (f7, f6) packed into one word, (f1, f0)
+//     the low byte (XLA's float-to-f4e2m1fn conversion, packed as NVFP4 operands are)
+//   1 one pair (f2, f5), .relu   2 two pairs (f6, f1) and (f4, f3) packed into 16 bits
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry fp4cvt(.param .u64 out, .param .u64 in)
+{
+  .reg .b8 q<4>;
+  .reg .b16 h;
+  .reg .b32 r<3>, t;
+  .reg .f32 f<8>;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 32;
+  add.s64 x, x, rd;
+  ld.global.v4.f32 {f0, f1, f2, f3}, [x];
+  ld.global.v4.f32 {f4, f5, f6, f7}, [x+16];
+  mul.wide.u32 rd, t, 12;
+  add.s64 o, o, rd;
+  cvt.rn.satfinite.e2m1x2.f32 q0, f1, f0;
+  cvt.rn.satfinite.e2m1x2.f32 q1, f3, f2;
+  cvt.rn.satfinite.e2m1x2.f32 q2, f5, f4;
+  cvt.rn.satfinite.e2m1x2.f32 q3, f7, f6;
+  mov.b32 r0, {q0, q1, q2, q3};
+  st.global.b32 [o], r0;
+  cvt.rn.satfinite.relu.e2m1x2.f32 q0, f2, f5;
+  cvt.u32.u8 r1, q0;
+  st.global.b32 [o+4], r1;
+  cvt.rn.satfinite.e2m1x2.f32 q1, f6, f1;
+  cvt.rn.satfinite.e2m1x2.f32 q2, f4, f3;
+  mov.b16 h, {q1, q2};
+  cvt.u32.u16 r2, h;
+  st.global.b32 [o+8], r2;
+  ret;
+}
