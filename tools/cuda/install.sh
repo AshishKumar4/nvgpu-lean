@@ -38,6 +38,8 @@ rm -rf "$tmp/x/nvidia/cu13/.metadata"
 cp -R "$tmp/x/nvidia/cu13/." "$dest/"
 # nvml.h wherever its wheel keeps it.
 find "$tmp/x" -name nvml.h -exec cp {} "$dest/include/" \;
+# nvcc.profile links from lib64 (the toolkit's layout); the wheels put the runtime's libraries in lib.
+[ -e "$dest/lib64" ] || ln -s lib "$dest/lib64"
 chmod -R a+rX "$dest"
 find "$dest/bin" "$dest/nvvm/bin" -type f -exec chmod a+x {} +
 "$dest/bin/ptxas" --version | tail -1

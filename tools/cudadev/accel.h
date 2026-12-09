@@ -191,11 +191,20 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
       return 0;
     }
     snprintf(log, sizeof log, "%s/build.log", sdir);
-    // rt.cuh, which main.cu includes for its types, includes the special-function tables.
+    // rt.cuh, which main.cu includes for its types, includes the special-function tables. The harness
+    // links the host's libcuda where it runs (NVGPU_LEAN_ACCEL_LIBRARY_PATH), not this library: a
+    // toolkit from wheels has no driver stub to link against.
+    const char *hostLib = getenv("NVGPU_LEAN_ACCEL_LIBRARY_PATH");
+    char libFlag[600] = "";
+    for (const char *p = hostLib; p && *p;) {  // a library path: directories separated by ':'
+      size_t n = strcspn(p, ":"), at = strlen(libFlag);
+      if (n > 0 && at + n + 6 < sizeof libFlag) snprintf(libFlag + at, sizeof libFlag - at, " -L'%.*s'", (int)n, p);
+      p += n + (p[n] == ':');
+    }
     snprintf(cmd, sizeof cmd,
              "{ cp '%s/mufu_tables.cuh' '%s/' 2>/dev/null || python3 '%s/lift.py' --tables '%s/mufu_tables.cuh'; } && "
-             "'%s' -std=c++17 -arch=%s %s -I'%s' -I'%s' -o '%s.tmp' '%s/main.cu' -lcuda -lrt && mv '%s.tmp' '%s'",
-             lift, sdir, lift, sdir, nvcc, accelArch(), flags, sdir, lift, bin, lift, bin, bin);
+             "'%s' -std=c++17 -arch=%s %s %s -I'%s' -I'%s' -o '%s.tmp' '%s/main.cu' -lcuda -lrt && mv '%s.tmp' '%s'",
+             lift, sdir, lift, sdir, nvcc, accelArch(), flags, libFlag, sdir, lift, bin, lift, bin, bin);
     if (!accelRun("building the accelerated mode's harness", cmd, log)) return 0;
   }
   return 1;
