@@ -169,6 +169,14 @@ theorem wordBytes_leNat {bs : List UInt8} (h : bs.length = 4) :
     refine ⟨?_, ?_, ?_, ?_⟩ <;> apply UInt8.toNat_inj.1 <;>
       simp only [Nat.toUInt8, UInt8.toNat_ofNat'] <;> omega
 
+/-- `2 ^ (8 * i)`, a byte's place value in a word, for a byte index `i` below 4 (`byteScale_mod`). -/
+def byteScale (i : Nat) : Nat := #[1, 256, 65536, 16777216][i]!
+
+theorem byteScale_eq : ∀ i, i < 4 → byteScale i = 2 ^ (8 * i) := by decide
+
+theorem byteScale_mod (k : Nat) : byteScale (k % 4) = 2 ^ (8 * (k % 4)) :=
+  byteScale_eq _ (Nat.mod_lt _ (by decide))
+
 /-! ## The events of one lane -/
 
 /-- One event of a lane's access: a read or a write of `size` bytes at offset `off`. -/
@@ -251,13 +259,13 @@ def atomNew (lane : Nat) (old : List UInt8) : Option (List UInt8) :=
 
 /-- Bytes `off` to `off + size` of `storeBytes lane` (`storeSlice_eq`), each read off its operand
 word: a piece's bytes without the lane's whole byte list (a 16-byte store's four pieces built it
-four times). -/
+four times), each byte's place value a table's (`byteScale`), not a power computed per byte. -/
 def storeSlice (lane off size : Nat) : List UInt8 :=
   let ws := r.operands lane
   let len := min r.bytes (4 * ws.length)
   (List.range (min size (len - off))).map fun j =>
     let k := off + j
-    (ws[k / 4]!.toNat / 2 ^ (8 * (k % 4))).toUInt8
+    (ws[k / 4]!.toNat / byteScale (k % 4)).toUInt8
 
 /-- The value piece `p` of lane `lane` writes, given the bytes the lane's reads returned. -/
 def written (lane : Nat) (p : Piece) (read : List UInt8) : Option (List UInt8) :=
@@ -301,7 +309,7 @@ theorem storeSlice_eq (lane off size : Nat) :
   apply List.ext_getElem
   · simp [storeSlice, storeBytes, length_toBytes]
   · intro j h₁ h₂
-    simp only [storeSlice, List.getElem_map, List.getElem_range]
+    simp only [storeSlice, byteScale_mod, List.getElem_map, List.getElem_range]
     simp only [storeBytes, List.extract_eq_take_drop, List.getElem_take, List.getElem_drop]
     rw [getElem_toBytes]
     congr 3

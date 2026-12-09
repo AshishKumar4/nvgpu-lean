@@ -142,6 +142,8 @@ def elem (img : Std.HashMap Nat (Array UInt32)) (bits a : Nat) : Nat :=
   let ws := img.getD (a / 16 * 16) #[0, 0, 0, 0]
   let off := a % 16
   let word := (ws[off / 4]?.getD 0).toNat
-  if bits == 32 then word else (word >>> (8 * (off % 4))) % 2 ^ bits
+  -- `1 <<< bits` is `2 ^ bits` without the power's general multiplication (a hot path: every operand
+  -- element a warpgroup MMA reads).
+  if bits == 32 then word else (word >>> (8 * (off % 4))) % (1 <<< bits)
 
 end NV.Async.Wgmma

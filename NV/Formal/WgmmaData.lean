@@ -52,7 +52,7 @@ theorem elem_image {img : Std.HashMap Nat (Array UInt32)} {a : Nat} {ws : Array 
     (h : img[a / 16 * 16]? = some ws) (bits : Nat) :
     elem img bits a = (if bits == 32 then (ws[a % 16 / 4]?.getD 0).toNat
       else ((ws[a % 16 / 4]?.getD 0).toNat >>> (8 * (a % 16 % 4))) % 2 ^ bits) := by
-  simp [elem, Std.HashMap.getD_eq_getD_getElem?, h]
+  simp [elem, Std.HashMap.getD_eq_getD_getElem?, h, Nat.shiftLeft_eq]
 
 /-- One step of `chunks`. -/
 def chunkStep (st : Std.HashSet Nat × Array Nat) (a : Nat) : Std.HashSet Nat × Array Nat :=
