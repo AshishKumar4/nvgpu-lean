@@ -126,9 +126,16 @@ static int accelCubin(const char *name, const char *dir, unsigned threads, char 
     note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
     return 0;
   }
+  // The lifted kernel's own compile: NVVM's optimizer off unless NVGPU_LEAN_ACCEL_OPTIMIZE=1. A lifted
+  // kernel is large generated code a run compiles once and a test-sized launch runs briefly: on an
+  // A100, NVVM's -O0 compiled one in 2.4 s against 22 s at its default, the results bit-identical
+  // either way (-fmad=false, -ftz=false and the lifter's own rounding fix every operation).
+  const char *optimize = getenv("NVGPU_LEAN_ACCEL_OPTIMIZE");
+  const char *opt = optimize && strcmp(optimize, "0") != 0 ? "" : "-Xcicc -O0";
   char path[700];
   uint64_t h = fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull);
   h = fnv(&threads, sizeof threads, h);
+  h = fnv(opt, strlen(opt), h);
   snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
   h = accelSources(lift, fnvFile(path, h));
   char kdir[600];
@@ -146,9 +153,9 @@ static int accelCubin(const char *name, const char *dir, unsigned threads, char 
   snprintf(cmd, sizeof cmd,
            "{ cp '%s/mufu_tables.cuh' '%s/' 2>/dev/null || python3 '%s/lift.py' --tables '%s/mufu_tables.cuh'; } && "
            "python3 '%s/lift.py' --threads %u '%s/kernel.jsonl' > '%s/lifted.cu' && "
-           "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s -cubin -I'%s' -I'%s' -o '%s.tmp' '%s/lifted.cu' && "
+           "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -cubin -I'%s' -I'%s' -o '%s.tmp' '%s/lifted.cu' && "
            "mv '%s.tmp' '%s'",
-           lift, kdir, lift, kdir, lift, threads, dir, kdir, nvcc, accelArch(), flags, kdir, lift, cubin, kdir,
+           lift, kdir, lift, kdir, lift, threads, dir, kdir, nvcc, accelArch(), opt, flags, kdir, lift, cubin, kdir,
            cubin, cubin);
   char what[400];
   snprintf(what, sizeof what, "lifting and compiling kernel %s", name);
