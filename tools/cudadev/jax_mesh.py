@@ -4,7 +4,6 @@ before JAX's CUDA backend starts, and a runner for any program.
 The runner refuses (exit 2) to run on other devices than the mesh's, as where JAX_PLATFORMS=cpu is
 inherited (a job's GPU-free prepare sets it), and says on stderr which it runs on.
 """
-import ctypes
 import os
 import runpy
 import sys
@@ -18,34 +17,17 @@ def devices_named() -> int:
 
 
 def setup():
-    """Import JAX for the emulated devices, before its backend starts; return the jax module."""
-    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-    os.environ.setdefault("JAX_PLATFORMS", "cuda")
-    # The device has no profiler (CUPTI), whose version JAX's CUDA plugin checks at start.
-    os.environ.setdefault("JAX_SKIP_CUDA_CONSTRAINTS_CHECK", "1")
-    # No autotuning: it times kernels with XLA's delay kernel, which spins on host memory (jax_check.py).
-    flags = os.environ.get("XLA_FLAGS", "")
-    if "xla_gpu_autotune_level" not in flags:
-        flags += " --xla_gpu_autotune_level=0"
-    # The devices run one kernel at a time between them, so a device can reach a collective minutes
-    # after its peers: XLA's rendezvous would end the program after 40 seconds (8 x B200 did).
-    for timeout in ("xla_gpu_first_collective_call_terminate_timeout_seconds",
-                    "xla_gpu_first_collective_call_warn_stuck_timeout_seconds",
-                    "xla_gpu_executable_terminate_timeout", "xla_gpu_executable_warn_stuck_timeout"):
-        if timeout not in flags:
-            flags += f" --{timeout}=86400"
-    os.environ["XLA_FLAGS"] = flags.strip()
-    import jax
-
-    # The driver's state file stands for the device nodes JAX looks for (jax_check.py says why).
+    """Import JAX for the emulated devices, before its backend starts; return the jax module (what a
+    bundle's sitecustomize.py does for any process under its env.sh, emulated_jax.install, done explicitly)."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from jax_check import emulated_device_visible
+    import emulated_jax
 
-    emulated_device_visible()
-    # The emulated NCCL (nccl.c), loaded before the backend starts: XLA's dlopen("libnccl.so.2")
-    # then finds it loaded. Local, as XLA loads its libraries: the Lean runtime under it stays out
-    # of the global namespace.
-    ctypes.CDLL("libnccl.so.2")
+    os.environ.setdefault("JAX_PLATFORMS", "cuda")
+    emulated_jax.defaults()
+    import jax
+    from jax._src import hardware_utils
+
+    emulated_jax.ready(hardware_utils)
     return jax
 
 

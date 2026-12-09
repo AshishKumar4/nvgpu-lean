@@ -10,7 +10,12 @@ libraries and frameworks built on it load them where they would load NVIDIA's, a
     LD_LIBRARY_PATH=.lake/build/cudadev NVGPU_LEAN_GPU=h100 ./my_cuda_program
     LD_LIBRARY_PATH=.lake/build/cudadev NVGPU_LEAN_GPU=h100 python tools/cudadev/jax_check.py run out.npz
     sh tools/cudadev/bundle.sh nvgpu-lean.tar.gz   # all of it relocatable, for machines without this repository:
-    tar xzf nvgpu-lean.tar.gz && . nvgpu-lean/env.sh && python nvgpu-lean/python/jax_mesh.py PROGRAM.py
+    tar xzf nvgpu-lean.tar.gz && . nvgpu-lean/env.sh && python PROGRAM.py   # or python -m pytest ...
+
+Under a bundle's `env.sh` every Python process's JAX starts its CUDA backend on the emulated GPUs as
+on a machine's own (`python/sitecustomize.py`, `emulated_jax.py`: the environment's defaults, the driver's state file
+standing for the device node JAX looks for, the emulated NCCL loaded first), so a program or a test
+suite runs on them unchanged.
 
 | variable | meaning |
 |---|---|

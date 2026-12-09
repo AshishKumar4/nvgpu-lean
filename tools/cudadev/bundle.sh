@@ -5,7 +5,7 @@
 # and env.sh, which points a shell at them:
 #   sh tools/cudadev/bundle.sh OUT.tar.gz          # CUDA: the toolkit (default /usr/local/cuda)
 #   tar xzf OUT.tar.gz && . nvgpu-lean/env.sh       # NVGPU_LEAN_GPU defaults to h100x2
-#   python nvgpu-lean/python/jax_mesh.py PROGRAM.py
+#   python PROGRAM.py                              # JAX sees the emulated GPUs (python/sitecustomize.py)
 # The libraries need the glibc of the machine that built them, or a newer one.
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -33,7 +33,8 @@ cp -L "$cuda/bin/ptxas" "$cuda/bin/cuobjdump" "$cuda/bin/nvdisasm" "$b/cuda/bin/
 old=$(sh "$root/tools/cudadev/cuobjdump.sh" 12.8 "$stage/fetch"); new=$(sh "$root/tools/cudadev/cuobjdump.sh" 13.5 "$stage/fetch")
 mkdir -p "$b/cuobjdump-12.8" "$b/cuobjdump-13.5"
 cp "$old" "$b/cuobjdump-12.8/"; cp "$new" "$b/cuobjdump-13.5/"
-cp "$root/tools/cudadev/jax_mesh.py" "$root/tools/cudadev/jax_check.py" "$root/tools/cudadev/emulator.py" "$b/python/"
+cp "$root/tools/cudadev/jax_mesh.py" "$root/tools/cudadev/jax_check.py" "$root/tools/cudadev/emulator.py" \
+  "$root/tools/cudadev/emulated_jax.py" "$root/tools/cudadev/sitecustomize.py" "$b/python/"
 cat > "$b/env.sh" <<'ENV'
 # The emulated device from this directory: `. nvgpu-lean/env.sh` (bash, sh, zsh).
 here=$(cd "$(dirname "${BASH_SOURCE:-${ZSH_ARGZERO:-$0}}")" 2>/dev/null && pwd)

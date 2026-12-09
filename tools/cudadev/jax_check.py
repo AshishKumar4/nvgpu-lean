@@ -30,19 +30,13 @@ import numpy as np  # noqa: E402
 
 
 def emulated_device_visible():
-    """JAX initializes its CUDA backend only where an NVIDIA device node exists (`/dev/nvidia0`,
-    `/dev/nvidiactl`: jax._src.hardware_utils). The emulated device has none; its driver's state
-    file (`/dev/shm/nvgpu-lean-$UID`, tools/cudadev/state.h), which the driver writes when it is
-    initialized (here, before JAX's backend starts), stands for one. Nothing changes on a machine
-    with a GPU."""
-    import ctypes
-
+    """JAX's CUDA backend started on the emulated device, which has no device node for JAX to find
+    (emulated_jax.ready, which a bundle's env.sh runs in every process)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from emulated_jax import ready
     from jax._src import hardware_utils
 
-    state = f"/dev/shm/nvgpu-lean-{os.getuid()}"
-    if not os.path.exists(state) and not hardware_utils.has_visible_nvidia_gpu():
-        ctypes.CDLL("libcuda.so.1").cuInit(0)
-    hardware_utils._NVIDIA_GPU_DEVICES.append(state)
+    ready(hardware_utils)
 
 
 def inputs(seed, *shapes, dtype=np.float32, scale=1.0):
