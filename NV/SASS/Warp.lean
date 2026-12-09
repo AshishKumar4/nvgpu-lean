@@ -180,10 +180,19 @@ def isB : Loc → Bool
   | .b _ => true
   | _ => false
 
-/-- Registers `g`, `g+1`, …, `g+k-1`; nothing for a sink (`RZ` as a pair reads zeros). -/
+/-- The registers of `g`'s file below its sink: `R0`–`R254`, `UR0`–`UR254`, `P0`–`P6`, `UP0`–`UP6`,
+`B0`–`B15`. -/
+def inFile (g : Reg) : Bool :=
+  g.idx < match g.file with | .r | .ur => 255 | .p | .up => 7 | .b => 16
+
+/-- Registers `g`, `g+1`, …, `g+k-1` that are in its file; nothing for a sink (`RZ` as a pair reads
+zeros). A run past the file's last register (a conservative footprint's four from `R253`) names
+none of the registers that do not exist. -/
 def span (g : Reg) (k : Nat) : Array Loc :=
   if g.isSink then #[] else
-  (Array.range k).filterMap fun j => ofReg { g with idx := g.idx + j }
+  (Array.range k).filterMap fun j =>
+    let r := { g with idx := g.idx + j }
+    if inFile r then ofReg r else none
 
 end Loc
 

@@ -68,6 +68,9 @@ structure Launch where
   /-- Print every issued instruction (cycle, SM, CTA, warp, pc, opcode) to standard error, to find
 where a run goes wrong. -/
   trace : Bool := false
+  /-- With `trace`, only this SM's issues: one SM of a full-chip launch in detail, without the
+  text of every other SM's. -/
+  traceSm : Option Nat := none
   /-- Print each warp of CTA 0's registers (per register, its 32 lanes in hex) to standard error
   when it issues the instruction at this byte offset, to inspect values mid-kernel. -/
   dumpAt : Option Nat := none
@@ -93,6 +96,10 @@ where a run goes wrong. -/
   index, the cycle it was placed at and its last warp's exit): what a launch's per-CTA work costs,
   for scheduling the same CTAs over a larger grid. -/
   spans : Bool := false
+  /-- Every this many milliseconds of wall time (0: never), a line to standard error, `KERNEL: cycle
+  C, D of N CTAs done`: how far a long launch has come. Only where the quanta run on worker threads
+  (`runOnIO`), which have a clock. -/
+  progressMs : Nat := 0
   /-- Where the kernel's code sits in device memory: each module's code image in its own 16 MB slot
   (named by `Kernel.module`), its kernels in file order (`Kernel.codeOffset`), so prefetching runs
   across kernel boundaries as on silicon and modules don't alias in a `Machine`'s caches. -/
@@ -1290,7 +1297,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             dbgTrace (s!"dump cycle {t} warp {s.env.ctx.warp} pc {ins.pc} (registers before it)\n" ++ "\n".intercalate rows) fun _ => s
           else s
         | none => s
-      s := if l.trace then
+      s := if l.trace && l.traceSm.all (· == si) then
           dbgTrace (s!"issue cycle {t} SM {si} CTA {ctaLinear s.env.ctx} warp {s.env.ctx.warp} pc {ins.pc} " ++
             s!"{ins.opcode}{ins.mods.toList} after {repr held}") fun _ => s
         else s
@@ -1942,8 +1949,14 @@ private structure Pool (m : Type → Type) (σ : Type) where
   start : Kit → Array Worker → m σ
   /-- One command per worker; their reports, in worker order. -/
   round : σ → Array Cmd → m (σ × Array (Except String Rep))
+  /-- Wall-clock milliseconds, for `Launch.progressMs`; none where there is no clock. -/
+  clock : m (Option Nat)
+  /-- A line to standard error. -/
+  say : String → m Unit
 
 private def inlinePool : Pool Id (Kit × Array Worker) where
+  clock := none
+  say _ := ()
   start kit ws := (kit, ws)
   round := fun (kit, ws) cmds => Id.run do
     let mut ws := ws
@@ -1983,6 +1996,8 @@ private def workerLoop (kit : Kit) (w0 : Worker) (box : Box) (wake0 : IO.Promise
       if cmd.finish then return
 
 private def threadPool : Pool IO (Array Handle) where
+  clock := do return some (← IO.monoMsNow)
+  say s := IO.eprintln s
   start kit ws := ws.mapM fun w => do
     let wake ← IO.Promise.new
     let reply ← IO.Promise.new
@@ -2117,14 +2132,15 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       code := #[], last := Array.replicate smsps none }
   let quantum := mem.quantum
   -- The kernel's first `codeLaunchBytes` are in every SM's last instruction cache when its CTAs
-  -- start, and its entry line and the prefetcher's window after it in every one: they are fetched
-  -- during the launch.
+  -- start, and its entry line and the prefetcher's window after it, or its first
+  -- `codeLaunchNearBytes` if more, in every one: they are fetched during the launch.
   let entry := l.codeBase / lineBytes
   let launched := min (p.frontEnd.codeLaunchBytes.value / lineBytes) (codeLines - entry)
+  let near := max (prefetch + 1) (p.frontEnd.codeLaunchNearBytes.value / lineBytes)
   let warm (levels : Array CodeLevel) : Array CodeLevel :=
     let levels := (List.range' entry launched).foldl
       (fun lv line => lv.modify (lv.size - 1) (·.touch line machine.clock)) levels
-    (List.range' entry (min (prefetch + 1) (codeLines - entry))).foldl
+    (List.range' entry (min near (codeLines - entry))).foldl
       (fun lv line => lv.map (·.touch line machine.clock)) levels
   let run0 : St := { sms := #[], mem := default, memWbs := {}, wbs := {}, printfOut := #[],
                      asyncU := AsyncUnit.init nSms smsps, outs := #[], doneCtas := 0, c := {}, t := 0,
@@ -2180,8 +2196,15 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let ctaBytes := k.sharedReserved + k.sharedBytes + l.dynShared
   -- The cycle the launch was stopped at (`Launch.untilCycle`), if it was.
   let mut stopped : Option Nat := none
+  -- When the last progress line was written (`Launch.progressMs`).
+  let mut noted ← if l.progressMs > 0 then pool.clock else pure none
   -- Each pass is one quantum; the bound only guards a defect.
   for _ in [0:4000000000] do
+    if let some last := noted then
+      if let some now := (← pool.clock) then
+        if now ≥ last + l.progressMs then
+          pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done"
+          noted := some now
     -- Dispatch breadth first: each CTA to the SM with the fewest resident CTAs, lowest index among
     -- equals, so a small grid gets an SM per CTA (inferred: the hardware spreads CTAs over SMs
     -- rather than filling one). A cluster's CTAs are

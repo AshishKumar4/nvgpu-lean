@@ -116,9 +116,9 @@ static uint64_t accelSources(const char *lift, uint64_t h) {
   return h;
 }
 
-// The lifted kernel's cubin for this launch's kernel (`dir`'s kernel.jsonl) and block size: `cubin`
-// set to it, lifting and compiling it on first use.
-static int accelCubin(const char *dir, unsigned threads, char *cubin, size_t cubinSize) {
+// The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
+// `cubin` set to it, lifting and compiling it on first use.
+static int accelCubin(const char *name, const char *dir, unsigned threads, char *cubin, size_t cubinSize) {
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
@@ -150,7 +150,9 @@ static int accelCubin(const char *dir, unsigned threads, char *cubin, size_t cub
            "mv '%s.tmp' '%s'",
            lift, kdir, lift, kdir, lift, threads, dir, kdir, nvcc, accelArch(), flags, kdir, lift, cubin, kdir,
            cubin, cubin);
-  return accelRun("lifting and compiling the kernel", cmd, log);
+  char what[400];
+  snprintf(what, sizeof what, "lifting and compiling kernel %s", name);
+  return accelRun(what, cmd, log);
 }
 
 // The harness (tools/lift/main.cu's `lift-run --serve`), one process for every launch: its
@@ -623,7 +625,7 @@ static int accelPrepareKernel(Op *o) {
   CUdeviceptr lo, hi, mlo, mhi;
   if (!accelHarness(sdir, sizeof sdir, bin, sizeof bin)) return 0;
   if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi)) return 0;
-  int ok = accelCubin(dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
+  int ok = accelCubin(o->f->name, dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
   if (ok) accelRemove(dir);
   return ok;
 }
@@ -646,7 +648,10 @@ static CUresult accelKernel(Op *o) {
     ResSeg *sg = &res.seg[gcur][0], *sm = &res.seg[gcur][1];
     if (!resMove(0, 0, sg->size / RES_PAGE, 1) || !resMove(1, 0, sm->size / RES_PAGE, 1)) goto done;
     tp[2] = accelNow();
-    if (!accelCubin(dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) goto done;
+    if (!accelCubin(f->name, dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+      accelLiftFailed = 1;
+      goto done;
+    }
     tp[3] = accelNow();
     char req[1600];
     snprintf(req, sizeof req, "run %s %s %d %d", bin, dir, 2 * gcur, 2 * gcur + 1);
@@ -667,7 +672,10 @@ static CUresult accelKernel(Op *o) {
   snprintf(path, sizeof path, "%s/module.bin", dir);
   if (!spill(path, lean_sarray_cptr(m), mhi - mlo)) goto done;
   tp[2] = accelNow();
-  if (!accelCubin(dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) goto done;
+  if (!accelCubin(f->name, dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+    accelLiftFailed = 1;
+    goto done;
+  }
   tp[3] = accelNow();
   char req[1600];
   snprintf(req, sizeof req, "%s %s", bin, dir);

@@ -113,7 +113,7 @@ def loadCode (m : MemSys) (lines : List Nat) : MemSys :=
 /-- The shared memory of CTA `cta` on `sm`. -/
 def sharedOf (m : MemSys) (sm cta : Nat) : Store := m.sms[sm]!.shared[cta]!
 
-def counters (m : MemSys) : Counters := m.sms.foldl (fun k s => k.add s.counters) m.l2.counters
+def counters (m : MemSys) : Counters := m.sms.foldl (fun k s => k.add s.counters) m.l2.countersNow
 
 /-- CTA `cta` starts on `sm` as rank `rank` of cluster `cluster`, with `bytes` of shared memory. -/
 def addCta (m : MemSys) (sm cta cluster rank bytes : Nat) (init : Array (Nat × UInt32) := #[])

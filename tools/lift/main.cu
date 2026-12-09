@@ -190,6 +190,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   }
   CK(arena.alloc(&dShared, sharedBytes * ctas));
   CK(arena.alloc(&dConst, const0.size() + 256));
+  // The bank's tail zero: a tensor map read from the parameter block's last bytes reads zeros past
+  // them, as the simulator's (`Core.stageGlobal`).
+  CK(cudaMemset(dConst + const0.size(), 0, 256));
   CK(arena.alloc(&dFault, 4));
   CK(cudaMemcpy(dConst, const0.data(), const0.size(), cudaMemcpyHostToDevice));
 
@@ -213,6 +216,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     ctx.hiDelta = (int64_t)((uint64_t)dModule - ctx.hiBase);
   }
   ctx.paramBase = k.paramBase; ctx.paramBytes = k.paramBytes;
+  // An export without the block's address (older) reads none there.
+  ctx.paramAddr = meta.count("paramAddr") ? meta["paramAddr"][0] : 0;
+  ctx.paramSpan = meta.count("paramAddr") ? (uint64_t)k.paramBytes + 128 : 0;
   ctx.clusterSize = csize; ctx.fault = dFault;
   ctx.cx = cx; ctx.cy = cy; ctx.cz = cz; ctx.gx = grid.x; ctx.gy = grid.y;
   // A cluster's CTAs wait on each other (its barrier, its peers' shared memory): the whole grid is

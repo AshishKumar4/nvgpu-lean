@@ -41,6 +41,9 @@ def kernelLines (k : Kernel) : Array String :=
   #[s!"\{\"kernel\":{jstr k.name},\"sm\":{k.sm},\"regs\":{k.regs},\"sharedBytes\":{k.sharedBytes}," ++
     s!"\"sharedReserved\":{k.sharedReserved},\"localBytes\":{k.localBytes},\"paramBase\":{k.paramBase}," ++
     s!"\"paramBytes\":{k.paramBytes},\"cluster\":[{cx},{cy},{cz}],\"instructions\":{k.code.size}," ++
+    -- The kernel's place in its module's code: a relocatable module's return addresses (`RET.ABS`)
+    -- and `LEPC`'s are code addresses, this plus the offset in the kernel.
+    s!"\"codeOffset\":{k.codeOffset}," ++
     -- The kernel's own constant banks (bank 0 is the launch's), as words.
     s!"\"banks\":\{{",".intercalate (k.banks.toList.filter (·.1 != 0) |>.map fun (b, ws) =>
       s!"\"{b}\":[{",".intercalate (ws.toList.map toString)}]")}}}"] ++

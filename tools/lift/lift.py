@@ -388,10 +388,16 @@ def f_bra(i):
     return split(i, [pred(o) for o in i["ops"] if is_pred(o)], f"goto {lab};")
 
 
-# Calls: the return address (the call's next instruction, relative to the function) is in a
-# register beforehand; `RET.REL.NODEC Ra base` goes to base + Ra. The return sites are the
-# instructions after each call (RET_SITES, set by `main`).
+# Calls: the return address (the call's next instruction) is in a register beforehand;
+# `RET.REL.NODEC Ra base` goes to base + Ra, Ra relative to the function. In a relocatable module
+# a device function of its own section is called by `CALL.ABS.NOINC target` and returns by
+# `RET.ABS Ra offset` to the code address in Ra (its caller's, loaded under relocations): the
+# simulator's parse places the callee after the kernel (`Read.withCallees`), so the call is a jump
+# in the kernel, and a code address is the kernel's place in the module's code (CODE_OFFSET, the
+# export's `codeOffset`) plus the offset in it. The return sites are the instructions after each
+# call (RET_SITES, set by `main`).
 RET_SITES = set()
+CODE_OFFSET = 0
 
 
 @form("CALL")
@@ -402,20 +408,19 @@ def f_call(i):
         # `vprintf`, the device runtime's), which the lifted kernel does not make: the launch faults
         # when a thread reaches one (the assertion paths that hold them seldom run).
         return split(i, [], "{ atomicOr(&FAULT, 128u); LIFT_EXIT }")
-    if t["k"] != "target" or "REL" not in i["mods"]:
+    if t["k"] != "target" or not ({"REL", "ABS"} & set(i["mods"])):
         raise Lift("CALL form")
     return split(i, [], f"goto L_{t['pc']:x};")
 
 
 @form("LEPC")
 def f_lepc(i):
-    # `LEPC Rd[, target]`: a code address, which only an external call (`CALL.ABS`, not lifted)
-    # takes as its return address. The module's code offset is not known here: the offset within
-    # the kernel.
+    # `LEPC Rd[, target]`: a code address (the kernel's place in the module's code plus the
+    # target's offset, or its own), which a call takes as its return address (`RET.ABS`'s).
     o = i["ops"]
     t = o[1] if len(o) > 1 else None
     pc = t["pc"] if t and t["k"] == "target" else (t["v"] if t and t["k"] == "imm" else i["pc"])
-    return wr64(o[0], f"{pc:#x}ull")
+    return wr64(o[0], f"{CODE_OFFSET + pc:#x}ull")
 
 
 @form("RET")
@@ -424,8 +429,11 @@ def f_ret(i):
     if len(ops) != 2 or ops[1]["k"] != "target":
         raise Lift("RET form")
     cases = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(RET_SITES))
+    # `RET.ABS`: Ra holds a code address, the kernel's place in the module's code plus the site's
+    # offset (below 2^32: its low word is the offset's).
+    to = f"({val(ops[0])} - {CODE_OFFSET:#x}u)" if "ABS" in i["mods"] else val(ops[0])
     # Lanes returning to different sites go apart.
-    return split(i, [], f"{{ const uint32_t _t = {ops[1]['pc']:#x}u + {val(ops[0])}; act = __match_any_sync(act, _t); "
+    return split(i, [], f"{{ const uint32_t _t = {ops[1]['pc']:#x}u + {to}; act = __match_any_sync(act, _t); "
                         f"switch (_t) {{ {cases} default: __trap(); }} }}")
 
 
@@ -503,14 +511,40 @@ def f_setmaxreg(i):
     return ""
 
 
+def bar_field(o, k):
+    """A `BAR` operand, the barrier (k 0) or the thread count (k 1): an immediate as it is, a register's
+    bits 0-3 or 16-27 (`Sem.barField`: where both are registers ptxas packs them into one, named twice)."""
+    if o["k"] == "imm":
+        return val(o)
+    return f"({val(o)} & 0xfu)" if k == 0 else f"(({val(o)} >> 16) & 0xfffu)"
+
+
 @form("BAR")
 def f_bar(i):
     ops = i["ops"]
-    bid = val(ops[0])
+    bid = bar_field(ops[0], 0)
     if "ARV" in i["mods"]:
         if len(ops) < 2:
             raise Lift("BAR.ARV without a thread count")
-        return f'asm volatile("barrier.arrive %0, %1;" :: "r"({bid}), "r"({val(ops[1])}) : "memory");'
+        return f'asm volatile("barrier.arrive %0, %1;" :: "r"({bid}), "r"({bar_field(ops[1], 1)}) : "memory");'
+    if "RED" in i["mods"]:
+        # `BAR.RED.{POPC,AND,OR}[.DEFER_BLOCKING] id[, count], Pc` (`NV.SASS.Sem`): `barrier.red`
+        # over the participating threads' Pc, its answer (a count, or 1/0) to `B2R.RESULT`; the
+        # warp's live lanes made one again after it, as `BAR.SYNC`'s.
+        red = next((m for m in ("POPC", "AND", "OR") if m in i["mods"]), None)
+        if red is None or len(ops) not in (2, 3):
+            raise Lift("BAR.RED form")
+        args = [f'"r"((uint32_t)({pred(ops[-1])}))', f'"r"({bid})']
+        cnt = ""
+        if len(ops) == 3:
+            args.append(f'"r"({bar_field(ops[1], 1)})')
+            cnt = ", %3"
+        if red == "POPC":
+            asm = f"{{ .reg .pred _p; setp.ne.u32 _p, %1, 0; barrier.red.popc.u32 %0, %2{cnt}, _p; }}"
+        else:
+            asm = (f"{{ .reg .pred _p, _q; setp.ne.u32 _p, %1, 0; barrier.red.{red.lower()}.pred _q, %2{cnt}, _p; "
+                   f"selp.u32 %0, 1, 0, _q; }}")
+        return f'asm volatile("{asm}" : "=r"(barResult) : {", ".join(args)} : "memory"); __syncwarp(LIVE);'
     if "SYNC" not in i["mods"]:
         raise Lift("BAR form")
     # `barrier.sync`, not `bar.sync` (which is `.aligned`): a lifted warp may arrive with its lanes
@@ -519,8 +553,20 @@ def f_bar(i):
     # election) see every lane, as the kernel's do.
     sync = "__syncwarp(LIVE);"
     if len(ops) > 1:
-        return f'asm volatile("barrier.sync %0, %1;" :: "r"({bid}), "r"({val(ops[1])}) : "memory"); {sync}'
+        return f'asm volatile("barrier.sync %0, %1;" :: "r"({bid}), "r"({bar_field(ops[1], 1)}) : "memory"); {sync}'
     return f'asm volatile("barrier.sync %0;" :: "r"({bid}) : "memory"); {sync}'
+
+
+@form("B2R")
+def f_b2r(i):
+    # `B2R.RESULT Rd[, Pd]`: the last `BAR.RED`'s answer, Pd whether it is nonzero (`NV.SASS.Sem`).
+    ops = i["ops"]
+    if "RESULT" not in i["mods"]:
+        raise Lift("B2R form")
+    s = wr(ops[0], "barResult")
+    if len(ops) > 1:
+        s += " " + wrP(ops[1], "(barResult != 0u)")
+    return s
 
 
 @form("MOV", "UMOV")
@@ -563,6 +609,19 @@ def f_ldc(i):
     ops = i["ops"]
     if "64" in i["mods"]:
         return wr64(ops[0], f"U64({val(ops[1])}, {hi(ops[1])})")
+    if "128" in i["mods"]:
+        # Four words into four registers (`Sem`'s `.128`: CUDA 13 emits `LDCU.128` on sm_100, an XLA fusion's
+        # parameters among them). All four read before any is written: the destination may be the base.
+        o, d = ops[1], ops[0]
+        if o["k"] != "c":
+            raise Lift("LDC.128 of a non-constant")
+        if d["k"] != "reg" or d["r"]["f"] not in ("r", "ur"):
+            raise Lift("LDC.128 destination")
+        if d["r"]["i"] == 255:
+            return "/* LDC.128 into RZ */"
+        words = [cword(o, 4 * j) for j in range(4)]
+        dst = [wr({**d, "r": {**d["r"], "i": d["r"]["i"] + j}}, f"_c{j}") for j in range(4)]
+        return "{ " + " ".join(f"uint32_t _c{j} = {w};" for j, w in enumerate(words)) + " " + " ".join(dst) + " }"
     narrow = {"U8": (8, False), "S8": (8, True), "U16": (16, False), "S16": (16, True)}
     if len(i["mods"]) == 1 and i["mods"][0] in narrow and ops[1]["k"] == "c":
         # A byte or half from the word holding it, zero- or sign-extended (`Sem`'s `narrow`).
@@ -668,15 +727,19 @@ def f_lea(i):
         if n >= 1:
             s.append(wrP(ops[1], "(_t >> 32) != 0"))
         return " ".join(s) + " }"
+    # `.X`: the carry in, the operand after the shift (`NV.SASS.Sem`'s LEA).
+    cin = ""
     if "X" in mods:
-        raise Lift("LEA.X")
+        if len(ops) <= 4 + n:
+            raise Lift("LEA.X without a carry in")
+        cin = f" + ({pred(ops[4 + n])} ? 1ull : 0ull)"
     # `-a` is negated after the shift (`Exec.srcN`): a shifted 0 carries out.
     a = ops[1 + n]
     neg = (a["k"] == "reg" and a["neg"] and not a["not"]) or a["k"] == "neg"
     shifted = f"(uint64_t)(uint32_t)(_k >= 64u ? 0ull : ({valN(a)} << _k))"
     if neg:
         shifted = f"(({shifted}) == 0ull ? 0x100000000ull : ({shifted}))"
-    s = [f"{{ uint32_t _k = {val(ops[3 + n])}; uint64_t _t = {shifted} + {valN(ops[2 + n])};",
+    s = [f"{{ uint32_t _k = {val(ops[3 + n])}; uint64_t _t = {shifted} + {valN(ops[2 + n])}{cin};",
          wr(ops[0], "(uint32_t)_t")]
     if n >= 1:
         s.append(wrP(ops[1], "(_t >> 32) != 0"))
@@ -872,7 +935,8 @@ def f_fadd(i):
 @form("FADD2", "FMUL2", "FFMA2")
 def f_float2(i):
     # Two binary32 lanes to the pair at the destination (`NV.SASS.Sem`): a `.F32x2` source is its
-    # pair (`.LO_HI` swapped), a `.F32` one a register for both.
+    # pair (`.LO_HI` swapped), a `.F32` one a register for both, as an immediate is (its binary32);
+    # `-R`/`|R|` flip/clear each lane's sign.
     mods = i["mods"]
     rnd = [m for m in mods if m in ROUND]
     extra = [m for m in mods if m not in ROUND and m != "FTZ"]
@@ -882,15 +946,23 @@ def f_float2(i):
     ftz = "FTZ" in mods
     o = i["ops"]
     def lanes(x):
-        if x["k"] != "reg" or x["abs"] or x["neg"]:
+        if x["k"] == "imm":
+            v = f"{x['v'] & 0xffffffff:#x}u"
+            return (v, v)
+        if x["k"] != "reg":
             raise Lift(f"{i['op']} source")
         sfx = x.get("sfx", [])
         lo, hi = rname(x["r"]), rhi(x["r"])
         if "F32x2" in sfx:
-            return (hi, lo) if "LO_HI" in sfx else (lo, hi)
-        if "F32" in sfx:
-            return (lo, lo)
-        raise Lift(f"{i['op']} source")
+            pair = (hi, lo) if "LO_HI" in sfx else (lo, hi)
+        elif "F32" in sfx:
+            pair = (lo, lo)
+        else:
+            raise Lift(f"{i['op']} source")
+        def sign(v):
+            v = f"({v} & 0x7fffffffu)" if x["abs"] else v
+            return f"({v} ^ 0x80000000u)" if x["neg"] else v
+        return tuple(sign(v) for v in pair)
     n = 3 if i["op"] == "FFMA2" else 2
     name = {"FADD2": "fadd", "FMUL2": "fmul", "FFMA2": "fmaf"}[i["op"]]
     srcs = [lanes(x) for x in o[1:1 + n]]
@@ -901,32 +973,38 @@ def f_float2(i):
     return wr64(o[0], f"{lane(0)} | ({lane(1)} << 32)")
 
 
+def dsrc(x):
+    """A binary64 source: a register pair (|x|, -x), an immediate, or a constant pair (`Float.src64`),
+    `-c[…]` with its sign flipped."""
+    if x["k"] == "reg":
+        v = f"__hiloint2double((int){rhi(x['r'])}, (int){rname(x['r'])})"
+        if x["abs"]:
+            v = f"fabs({v})"
+        if x["neg"]:
+            v = f"(-{v})"
+        return v
+    if x["k"] == "imm":
+        return f"__longlong_as_double({x['v']:#x}ll)"
+    if x["k"] == "c":
+        return f"__hiloint2double((int){cword(x, 4)}, (int){cword(x, 0)})"
+    if x["k"] == "neg" and x["o"]["k"] == "c":
+        return f"(-__hiloint2double((int){cword(x['o'], 4)}, (int){cword(x['o'], 0)}))"
+    raise Lift("binary64 source")
+
+
 @form("DADD", "DMUL", "DFMA")
 def f_dfloat(i):
-    # Binary64 register pairs, round to nearest even only.
-    if i["mods"]:
-        raise Lift(f"{i['op']} modifiers {i['mods']}")
+    # Binary64 register pairs, rounded as the instruction's mode says (`.RN` when none; the binary64
+    # slow paths use `.RP`/`.RM`/`.RZ`).
+    mods = i["mods"]
+    if len(mods) > 1 or any(m not in ROUND for m in mods):
+        raise Lift(f"{i['op']} modifiers {mods}")
+    r = ROUND[mods[0]] if mods else "rn"
     o = i["ops"]
-    def d(x):
-        if x["k"] == "reg":
-            v = f"__hiloint2double((int){rhi(x['r'])}, (int){rname(x['r'])})"
-            if x["abs"]:
-                v = f"fabs({v})"
-            if x["neg"]:
-                v = f"(-{v})"
-            return v
-        if x["k"] == "imm":
-            return f"__longlong_as_double({x['v']:#x}ll)"
-        # A constant pair (`Float.src64`), `-c[…]` with its sign flipped.
-        if x["k"] == "c":
-            return f"__hiloint2double((int){cword(x, 4)}, (int){cword(x, 0)})"
-        if x["k"] == "neg" and x["o"]["k"] == "c":
-            return f"(-__hiloint2double((int){cword(x['o'], 4)}, (int){cword(x['o'], 0)}))"
-        raise Lift("binary64 source")
     if i["op"] == "DFMA":
-        e = f"__fma_rn({d(o[1])}, {d(o[2])}, {d(o[3])})"
+        e = f"__fma_{r}({dsrc(o[1])}, {dsrc(o[2])}, {dsrc(o[3])})"
     else:
-        e = f"__d{i['op'][1:].lower()}_rn({d(o[1])}, {d(o[2])})"
+        e = f"__d{i['op'][1:].lower()}_{r}({dsrc(o[1])}, {dsrc(o[2])})"
     return wr64(o[0], f"(uint64_t)__double_as_longlong({e})")
 
 
@@ -963,6 +1041,24 @@ def f_fmnmx(i):
     return f"{{ const uint32_t _x = {x}, _y = {y}; {wr(o[0], e)} }}"
 
 
+@form("FMNMX3")
+def f_fmnmx3(i):
+    # `FMNMX3[.FTZ][.NAN] Rd, a, b, c, P` (sm_100a, `NV.SASS.Sem`): FMNMX of a and b, then of that
+    # and c, the minimum when P holds.
+    nan = "NAN" in i["mods"]
+    ftz = plain_float(i, ("FTZ", "NAN"))
+    o = i["ops"]
+    fl = (lambda x: f"flush32({x})") if ftz == "true" else (lambda x: x)
+    def two(x, y):
+        e = (f"(_p ? __float_as_uint(fminf(__uint_as_float({x}), __uint_as_float({y})))"
+             f" : __float_as_uint(fmaxf(__uint_as_float({x}), __uint_as_float({y}))))")
+        if nan:
+            e = f"((({x} & 0x7fffffffu) > 0x7f800000u || ({y} & 0x7fffffffu) > 0x7f800000u) ? 0x7fffffffu : {e})"
+        return e
+    return (f"{{ const bool _p = {pred(o[4])}; const uint32_t _x = {fl(fsrc(o[1]))}, _y = {fl(fsrc(o[2]))},"
+            f" _z = {fl(fsrc(o[3]))}; const uint32_t _w = {two('_x', '_y')}; {wr(o[0], two('_w', '_z'))} }}")
+
+
 @form("FSEL")
 def f_fsel(i):
     o = i["ops"]
@@ -971,7 +1067,8 @@ def f_fsel(i):
 
 @form("MUFU")
 def f_mufu(i):
-    fn = {"EX2": "mufuEx2", "RCP": "mufuRcp", "RSQ": "mufuRsq", "LG2": "mufuLg2", "SQRT": "mufuSqrt"}.get(i["mods"][0] if i["mods"] else "")
+    fn = {"EX2": "mufuEx2", "RCP": "mufuRcp", "RSQ": "mufuRsq", "LG2": "mufuLg2", "SQRT": "mufuSqrt",
+          "RCP64H": "mufuRcp64h", "RSQ64H": "mufuRsq64h"}.get(i["mods"][0] if i["mods"] else "")
     if fn is None or len(i["mods"]) != 1:
         raise Lift(f"MUFU {i['mods']}")
     o = i["ops"]
@@ -994,12 +1091,21 @@ def f_f2fp(i):
     return wr(o[0], f"(((uint32_t){cv.format(fsrc(o[1]))} << 16) | (uint32_t){cv.format(fsrc(o[2]))})")
 
 
-@form("P2R")
+@form("P2R", "UP2UR")
 def f_p2r(i):
-    # `P2R Rd, PR, Ra, mask`: Rd = (Ra & ~mask) | (P0-P6 as bits & mask).
-    o = i["ops"]
-    bits = " | ".join(f"(p[{b}] ? {1 << b}u : 0u)" for b in range(7))
-    return wr(o[0], f"(({val(o[2])} & ~{val(o[3])}) | (({bits}) & {val(o[3])}))")
+    # `P2R Rd, PR, Ra, mask`: Rd = (Ra & ~mask) | (P0-P6 as bits & mask); `UP2UR URd, UPR, URa, mask`
+    # (sm_100a): the uniform predicates UP0-UP6. `.B1`-`.B3` place the predicates and the mask in that byte
+    # of Rd instead (`Sem`'s "P2R" | "UP2UR").
+    o, mods = i["ops"], i["mods"]
+    shifts = {"B1": 8, "B2": 16, "B3": 24}
+    unknown = [m for m in mods if m not in shifts]
+    if unknown or len(mods) > 1:
+        raise Lift(f"{i['op']} {mods}")
+    sh = shifts[mods[0]] if mods else 0
+    flag = (lambda b: f"UP({b})") if i["op"] == "UP2UR" else (lambda b: f"p[{b}]")
+    bits = " | ".join(f"({flag(b)} ? {1 << b}u : 0u)" for b in range(7))
+    mask = f"({val(o[3])} << {sh})"
+    return wr(o[0], f"(({val(o[2])} & ~{mask}) | ((({bits}) << {sh}) & {mask}))")
 
 
 @form("R2P")
@@ -1138,6 +1244,26 @@ def f_fsetp(i):
             + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
+@form("DSETP")
+def f_dsetp(i):
+    # `DSETP.cmp.bop Pd, Pq, a, b, Pc`: FSETP's on binary64 (no flushing). `DSETP.MIN|MAX.AND Pd, Pq,
+    # a, b, PT` (`min`/`max.f64` before sm_100, `NV.SASS.Sem`): Pd selects a (a NaN loses to a number,
+    # -0 is below +0), Pq whether both are NaN.
+    ops, mods = i["ops"], i["mods"]
+    head = f"double _a = {dsrc(ops[2])}, _b = {dsrc(ops[3])}; bool _na = isnan(_a), _nb = isnan(_b);"
+    if mods[:1] in (["MIN"], ["MAX"]):
+        mx = mods[0] == "MAX"
+        # As the simulator: on a tie (±0 against ∓0, or equal), max picks a unless a is -0, min picks
+        # a only when it is -0.
+        pick = (f"(_nb ? true : _na ? false : _a == _b ? {'!signbit(_a)' if mx else 'signbit(_a)'} : "
+                f"_a {'>' if mx else '<'} _b)")
+        return f"{{ {head} " + wrP(ops[0], pick) + " " + wrP(ops[1], "(_na && _nb)") + " }"
+    c, bop = mods[0], next(m for m in mods if m in BOP)
+    o = BOP[bop]
+    return (f"{{ {head} bool _u = _na || _nb; bool _r = {FCMP[c]}, _c = {pred(ops[4])}; "
+            + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
+
+
 @form("I2FP")
 def f_i2fp(i):
     # `I2FP.F32.{S32|U32}[.RZ|.RM|.RP]`: as `I2F`.
@@ -1205,6 +1331,15 @@ def f_f2f(i):
         raise Lift(f"F2F {mods}")
     dst, srcf = fmts
     width = {"F64": 64, "F32": 32, "F16": 16, "BF16": 16}
+    o = i["ops"]
+    if srcf == "BF16" and dst in ("F32", "F64") and not [m for m in mods if m in RND_F or m == "FTZ"]:
+        # Widened from bfloat16 (the low half), exactly; a NaN gives the wider format's canonical NaN
+        # (`NV.Num.cvt`: a NaN crosses formats keeping its payload between binary32 and binary64 only).
+        h = f"({val(o[1])} & 0xffffu)"
+        if dst == "F32":
+            return wr(o[0], f"((({h} & 0x7fffu) > 0x7f80u) ? 0x7fffffffu : ({h} << 16))")
+        return wr64(o[0], f"((({h} & 0x7fffu) > 0x7f80u) ? 0x7fffffffffffffffull : "
+                          f"(uint64_t)__double_as_longlong((double)__uint_as_float({h} << 16)))")
     if dst == srcf or ("BF16" in fmts and (fmts != ["BF16", "F32"] or "FTZ" in mods)):
         raise Lift(f"F2F {mods}")
     rnd = "" if width[dst] > width[srcf] else "." + next((RND_F[m] for m in mods if m in RND_F), "rn")
@@ -1275,6 +1410,20 @@ def f_viaddmnmx(i):
     return wr(ops[0], f"(uint32_t)({pred(ops[4])} ? min({s}, {c}) : max({s}, {c}))")
 
 
+@form("VIMNMX3")
+def f_vimnmx3(i):
+    # `VIMNMX3[.U32] Rd, a, b, c, P` (`NV.SASS.Sem`): the minimum of the three when P holds, else
+    # the maximum, pairwise as `VIMNMX`: of u and v, u when P equals u < v (so v on a tie).
+    ops, mods = i["ops"], i["mods"]
+    if [m for m in mods if m not in ("U32", "S32")]:
+        raise Lift(f"VIMNMX3 {mods}")
+    lt = (lambda u, v: f"({u} < {v})") if "U32" in mods else (lambda u, v: f"((int32_t){u} < (int32_t){v})")
+    first = f"((_m == {lt('_a', '_b')}) ? _a : _b)"
+    last = f"((_m == {lt('_x', '_c')}) ? _x : _c)"
+    return (f"{{ const uint32_t _a = {val(ops[1])}, _b = {val(ops[2])}, _c = {val(ops[3])}; const bool _m = {pred(ops[4])};"
+            f" const uint32_t _x = {first}; {wr(ops[0], last)} }}")
+
+
 @form("VIMNMX", "IMNMX")
 def f_vimnmx(i):
     # `[V]IMNMX[.U32] Rd, a, b, P` (`IMNMX` before sm_90) and sm_100a's `VIMNMX[.U32] Rd, PT, PT,
@@ -1339,9 +1488,10 @@ def f_flo(i):
     return wr(o[0], e)
 
 
-@form("REDUX")
+@form("REDUX", "CREDUX")
 def f_redux(i):
-    # `REDUX[.op][.S32] URd, Ra`: over the executing lanes (no operation named: AND).
+    # `REDUX[.op][.S32] URd, Ra`: over the executing lanes (no operation named: AND); `CREDUX`,
+    # sm_100a's form of the minimum and maximum, alike (`NV.SASS.Sem`).
     mods = i["mods"]
     s32 = "S32" in mods
     op = next((m for m in mods if m in ("SUM", "AND", "OR", "XOR", "MIN", "MAX")), "AND")
@@ -1431,8 +1581,29 @@ def f_stl(i):
 
 @form("LDG")
 def f_ldg(i):
-    n, s = width(i["mods"])
-    return f"{{ uint8_t* _p = G({addr(i['ops'][1])}); {load_regs(i['ops'][0], n, s, '_p')} }}"
+    mods, ops = i["mods"], i["ops"]
+    if "ENL2" in mods:
+        # `LDG.E.ENL2.256 Rhi, Rlo, [a][, mask]` (`NV.SASS.Sem`): 32 bytes a lane, words 0-3 into Rlo's
+        # quad and 4-7 into Rhi's; an immediate mask (bit k word k; all eight without one) leaves the
+        # other words' registers unwritten.
+        if "256" not in mods or len(ops) < 3:
+            raise Lift(f"LDG {mods}")
+        if len(ops) > 3 and ops[3]["k"] != "imm":
+            raise Lift("LDG.ENL2 mask")
+        mask = (ops[3]["v"] & 0xff) if len(ops) > 3 else 0xff
+        if mask == 0 or any(o["k"] != "reg" or o["r"]["f"] != "r" for o in ops[:2]):
+            raise Lift("LDG.ENL2 operands")
+        words = []
+        for quad, base in ((ops[1], 0), (ops[0], 4)):
+            r = quad["r"]["i"]
+            if r == 255:
+                continue
+            words += [(r + j, base + j) for j in range(4) if (mask >> (base + j)) & 1]
+        loads = " ".join(f"const uint32_t _v{w} = ((const volatile uint32_t*)_p)[{w}];" for _, w in words)
+        stores = " ".join(f"r[{r}] = _v{w};" for r, w in words)
+        return f"{{ uint8_t* _p = G({addr(ops[2])}); {loads} {stores} }}"
+    n, s = width(mods)
+    return f"{{ uint8_t* _p = G({addr(ops[1])}); {load_regs(ops[0], n, s, '_p')} }}"
 
 
 @form("LD")
@@ -1539,6 +1710,32 @@ def f_hmma(i):
             f"const uint32_t _c[4] = {{{', '.join(reg(o[3], j) for j in range(4))}}}; uint32_t _d[4]; "
             f"hmma<{k}, {aw}, {bw}>(ctx, mmaModel(SM, {str(t == 'TF32').lower()}), {w}, {codec}, {man}, "
             f"_a, _b, _c, _d, lane, __EXEC__); {out} }}")
+
+
+@form("DMMA")
+def f_dmma(i):
+    # `DMMA.{884|8x8x4} Rd, Ra, Rb, Rc`: `mma.sync.m8n8k4` of binary64 (`Sem.decodeMma`, its PTX
+    # fragments in order: A[g][t] a pair at Ra, B[t][g] at Rb, C[g][2t], C[g][2t+1] at Rc, for lane
+    # 4g + t). Each element `((c + a0 b0) + a1 b1) + ...` by fused multiply-adds in order
+    # (`NV.Num.dotF64`), A's row and B's column gathered by shuffles from the lanes holding them.
+    mods = i["mods"]
+    if mods not in (["884"], ["8x8x4"]):
+        raise Lift(f"DMMA {'.'.join(mods)}")
+    o = i["ops"]
+    if len(o) < 4 or any(x["k"] != "reg" or x["r"]["f"] != "r" for x in o[:4]):
+        raise Lift("DMMA operands")
+    pair = lambda x, j: ("0.0" if x["r"]["i"] == 255 else
+                         f"__hiloint2double((int)r[{x['r']['i'] + j + 1}], (int)r[{x['r']['i'] + j}])")
+    rd = o[0]["r"]["i"]
+    out = "" if rd == 255 else (f"r[{rd}] = (uint32_t)_e0; r[{rd + 1}] = (uint32_t)(_e0 >> 32); "
+                                f"r[{rd + 2}] = (uint32_t)_e1; r[{rd + 3}] = (uint32_t)(_e1 >> 32);")
+    return (f"{{ const double _a = {pair(o[1], 0)}, _b = {pair(o[2], 0)}; double _d0 = {pair(o[3], 0)}, "
+            f"_d1 = {pair(o[3], 2)}; const uint32_t _g = lane >> 2, _t = lane & 3u; "
+            f"for (uint32_t _k = 0; _k < 4u; ++_k) {{ const double _ak = __shfl_sync(__EXEC__, _a, (int)(_g * 4u + _k)); "
+            f"_d0 = __fma_rn(_ak, __shfl_sync(__EXEC__, _b, (int)(2u * _t * 4u + _k)), _d0); "
+            f"_d1 = __fma_rn(_ak, __shfl_sync(__EXEC__, _b, (int)((2u * _t + 1u) * 4u + _k)), _d1); }} "
+            f"const uint64_t _e0 = (uint64_t)__double_as_longlong(_d0), _e1 = (uint64_t)__double_as_longlong(_d1); "
+            f"{out} }}")
 
 
 @form("IMMA")
@@ -1859,8 +2056,9 @@ def emit(i):
 def main():
     lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
     meta, prog = lines[0], lines[1:]
-    global HAS_BREAK
+    global HAS_BREAK, CODE_OFFSET
     HAS_BREAK = any(i["op"] == "BREAK" for i in prog)
+    CODE_OFFSET = meta.get("codeOffset", 0)
     BANKS.update({int(b): ws for b, ws in meta.get("banks", {}).items()})
     RET_SITES.update(i["pc"] + 16 for i in prog if i["op"] == "CALL")
     targets = {o["pc"] for i in prog for o in i["ops"] if o["k"] == "target"} | RET_SITES

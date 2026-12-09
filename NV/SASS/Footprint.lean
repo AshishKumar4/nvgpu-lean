@@ -250,6 +250,12 @@ def formFootprint (i : Instr) : Footprint :=
       { reads := rd (rest 1), writes := dst (o 0) (if has "128" then 4 else if has "64" then 2 else 1) }
     | "IADD" => simple 2 (fun _ => 2)
     | "DADD" | "DMUL" | "DFMA" => simple 2 (fun _ => 2)
+    -- `FHADD Rd, a, b` / `FHFMA Rd, a, b, c` (sm_100a): one register each, the narrow operands
+    -- their low halves (`NV.SASS.Sem`).
+    | "FHADD" | "FHFMA" => simple
+    -- `UGETNEXTWORKID [URa], [URb]`: the response and mbarrier addresses, a register each
+    -- (`AsyncSem.getNextWorkId`).
+    | "GETNEXTWORKID" => { reads := rd (List.range nOps) }
     -- A `.F32x2` source is a register pair, a `.F32` one a register.
     | "FADD2" | "FMUL2" | "FFMA2" => simple 2 fun n => match o n with
       | .reg _ m => if m.suffix.contains "F32x2" then 2 else 1

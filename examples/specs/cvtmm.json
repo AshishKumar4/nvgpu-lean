@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/cvtmm.ptx", "function": "cvtmm", "grid": [1], "block": [64],
+  "buffers": [
+    { "name": "out", "bytes": 2048 },
+    { "name": "in", "bytes": 768, "init": { "gen": "uniform", "dtype": "f32", "lo": -1000, "hi": 1000, "seed": 15 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

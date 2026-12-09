@@ -250,6 +250,16 @@ def checkLeaNeg : IO (List String) := do
       if w.getR 2 0 != sum.toUInt32 || w.getP 0 0 != carry then
         failures := failures ++ [s!"LEA -{a} << 3 + {b}: {w.getR 2 0} carry {w.getP 0 0}, expected {sum} carry {carry}"]
     | _ => failures := failures ++ ["LEA: expected a register effect"]
+  -- `LEA.X R2, R1, R3, 3, P1`: the carry in P1 added (`tests/diff/leax.ptx`'s high halves).
+  for (a, b, cin, sum) in [(1, 2, false, 10), (1, 2, true, 11), (0x20000000, 0xffffffff, true, 0)] do
+    let instr := ins 0 "LEA" #["X"] #[r 2, r 1, r 3, .imm 3, .reg ⟨.p, 1⟩] (ctrl 4)
+    let warp := (((Warp.init 4 32).setR 1 0 (UInt32.ofNat a)).setR 3 0 (UInt32.ofNat b)).setP 1 0 cin
+    match (decodeGeneral { name := "lea-x", regs := 4, code := #[instr] } 0).run env warp fullMask with
+    | .reg s wb =>
+      let w := wb s
+      if w.getR 2 0 != UInt32.ofNat sum then
+        failures := failures ++ [s!"LEA.X {a} << 3 + {b} + {cin}: {w.getR 2 0}, expected {sum}"]
+    | _ => failures := failures ++ ["LEA.X: expected a register effect"]
   return failures
 
 /-- `out[t] = tab[t % 8]`: a relocatable module's code reading its own `.global` table, whose

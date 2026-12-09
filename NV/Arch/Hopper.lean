@@ -103,6 +103,11 @@ def frontEnd : FrontEndParams where
   codeLaunchBytes := inferred 65536 "meas-gh200" ""
     ""
     (some "GH200")
+  codeLaunchNearBytes := inferred 0 "meas-gh200" ""
+    "none past the entry line and the prefetcher's window: the GH200's icache rows fit without"
+    (some "GH200")
+  codeDramReads := inferred 0 "meas-gh200" ""
+    "no limit but the prefetcher's window" (some "GH200")
   codeSharedLinesPerKCycle := inferred 890 "meas-gh200" ""
     ""
     (some "GH200")

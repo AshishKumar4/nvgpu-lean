@@ -357,6 +357,24 @@ static CUresult devSet(CUdeviceptr dst, uint8_t v, size_t n) {
   return r;
 }
 
+// NVGPU_LEAN_FILL=BYTE (0xA5, 165): every new device allocation starts as that byte, not zeros. A
+// program run twice, its fills 0 and another byte, its device-to-host copies logged
+// (NVGPU_LEAN_D2H_LOG): a byte it read back as each run's fill is one no kernel or copy wrote (the
+// unwritten check, README). Managed and host-mapped memory is not filled.
+static int fillByte(void) {
+  static int v = -2;
+  if (v == -2) {
+    const char *e = getenv("NVGPU_LEAN_FILL");
+    v = e && *e ? (int)(strtol(e, NULL, 0) & 0xFF) : 0;
+  }
+  return v;
+}
+
+// `r`, an allocation's result, with [p, p + n) filled (`fillByte`) where it succeeded.
+static CUresult filled(CUresult r, CUdeviceptr p, size_t n) {
+  return r == CUDA_SUCCESS && fillByte() ? devSet(p, (uint8_t)fillByte(), n) : r;
+}
+
 static uint64_t devCycles(void) {
   pthread_mutex_lock(&lock);
   uint64_t c = initialized ? nvgpu_device_cycles(lend()) : 0;
@@ -798,7 +816,8 @@ static CUresult freeRange(CUdeviceptr p, int reserved) {
 
 CUresult CUDAAPI cuMemAlloc(CUdeviceptr *p, size_t bytes) {
   NEED_INIT();
-  return allocRange(p, bytes, ALLOC_ALIGN, 0);
+  CUresult r = allocRange(p, bytes, ALLOC_ALIGN, 0);
+  return r == CUDA_SUCCESS ? filled(r, *p, bytes) : r;
 }
 
 CUresult CUDAAPI cuMemAllocPitch(CUdeviceptr *p, size_t *pitch, size_t width, size_t height,
@@ -806,7 +825,8 @@ CUresult CUDAAPI cuMemAllocPitch(CUdeviceptr *p, size_t *pitch, size_t width, si
   NEED_INIT();
   (void)elem;
   *pitch = (width + 511) & ~(size_t)511;
-  return allocRange(p, *pitch * height, ALLOC_ALIGN, 0);
+  CUresult r = allocRange(p, *pitch * height, ALLOC_ALIGN, 0);
+  return r == CUDA_SUCCESS ? filled(r, *p, *pitch * height) : r;
 }
 
 #include "managed.h"
@@ -1101,7 +1121,8 @@ CUresult CUDAAPI cuMemRelease(CUmemGenericAllocationHandle h) {
 CUresult CUDAAPI cuMemMap(CUdeviceptr p, size_t size, size_t offset, CUmemGenericAllocationHandle h,
                           unsigned long long flags) {
   (void)offset; (void)h; (void)flags;
-  return isDevice(p) && isDevice(p + size - 1) ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  // Physical memory mapped is new memory: filled (`fillByte`) as an allocation is.
+  return isDevice(p) && isDevice(p + size - 1) ? filled(CUDA_SUCCESS, p, size) : CUDA_ERROR_INVALID_VALUE;
 }
 CUresult CUDAAPI cuMemUnmap(CUdeviceptr p, size_t size) {
   pthread_mutex_lock(&lock);

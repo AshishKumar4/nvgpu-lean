@@ -105,7 +105,8 @@ def sections (p : Params) : List (String × List Row) :=
   let ⟨banks, readPortsPerBank, operandReadCycles, reuseEntriesPerBank, reuseSlotsPerEntry⟩ :=
     regFile
   let ⟨instBytes, fetchPerCycle, instBufferEntries, codeCaches, codePrefetchLines, codeLaunchBytes,
-    codeSharedLinesPerKCycle, takenBranchCycles, forwardBranchCycles, indirectMissCycles, stallZeroInterlocks,
+    codeLaunchNearBytes, codeDramReads, codeSharedLinesPerKCycle, takenBranchCycles, forwardBranchCycles,
+    indirectMissCycles, stallZeroInterlocks,
     constCacheBytes, constLineBytes, constMissCycles, constMissSwitchCycles, constSharedLinesPerKCycle,
     rotateCtaWarps⟩ := frontEnd
   let ⟨sectorBytes, lineBytes, l1SmemBytes, smemBanks, smemBankBytes, smemLatency, l1HitLatency,
@@ -118,7 +119,7 @@ def sections (p : Params) : List (String × List Row) :=
   let ⟨fmaPerCycle16, fmaPerCycle8, fmaPerCycleTF32, fmaPerCycleF64, wgmmaLatency, wgmmaLatencyRS,
     mmaSyncLatency, wgmmaOperandDataPermille, wgmmaIssueSharePermille, wgmmaQueueCycles, wgmmaWaitCycles,
     wgmmaPipeSharePermille,
-    tcgen05Latency, tmemLatency⟩ := tensor
+    tcgen05Latency, tmemLatency, tcgen05MinCycles⟩ := tensor
   let ⟨mbarrierLatency, clusterMbarrierLatency, clusterBarrierCycles, namedBarrierLatency, barArriveCycles, barSync,
     fenceProxyAsync,
     fenceAcqRelCta, fenceAcqRelGpu, fenceScGpu, fenceAcqRelSys, fenceCycles, fenceDrainCycles,
@@ -150,6 +151,8 @@ def sections (p : Params) : List (String × List Row) :=
      row "frontEnd.codeCaches" codeCaches showPairs,
      rowN "frontEnd.codePrefetchLines" codePrefetchLines,
      rowN "frontEnd.codeLaunchBytes" codeLaunchBytes,
+     rowN "frontEnd.codeLaunchNearBytes" codeLaunchNearBytes,
+     rowN "frontEnd.codeDramReads" codeDramReads,
      rowN "frontEnd.codeSharedLinesPerKCycle" codeSharedLinesPerKCycle,
      rowN "frontEnd.takenBranchCycles" takenBranchCycles,
      rowN "frontEnd.forwardBranchCycles" forwardBranchCycles,
@@ -207,7 +210,8 @@ def sections (p : Params) : List (String × List Row) :=
      rowN "tensor.wgmmaWaitCycles" wgmmaWaitCycles,
      rowN "tensor.wgmmaPipeSharePermille" wgmmaPipeSharePermille,
      rowN "tensor.tcgen05Latency" tcgen05Latency,
-     rowN "tensor.tmemLatency" tmemLatency]),
+     rowN "tensor.tmemLatency" tmemLatency,
+     rowN "tensor.tcgen05MinCycles" tcgen05MinCycles]),
    ("Synchronization (cycles unless the name says otherwise)",
     [rowN "sync.mbarrierLatency" mbarrierLatency,
      rowN "sync.clusterMbarrierLatency" clusterMbarrierLatency,

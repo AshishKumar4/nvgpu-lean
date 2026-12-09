@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/dmma884.ptx", "function": "dmma884", "grid": [1], "block": [32],
+  "buffers": [
+    { "name": "out", "bytes": 512 },
+    { "name": "in", "bytes": 1024, "init": { "gen": "uniform", "dtype": "f64", "lo": -64, "hi": 64, "scale": -4, "seed": 11 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

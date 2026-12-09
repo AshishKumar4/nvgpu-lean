@@ -7,6 +7,8 @@ for gpu in h200 h100 h100-pcie h100-nvl a100-40 a100-80 rtxpro6000 b200 b300; do
   for f in examples/specs/axpy.json examples/specs/reduce.json examples/specs/reduce_grid.json; do lake exe sim "$f" --gpu "$gpu"; done
 done
 for gpu in h100 h100-pcie h100-nvl; do lake exe sim examples/specs/gemm_tma_wgmma.json --gpu "$gpu"; done
+# A `__grid_constant__` parameter read through its address (`cvta.param`), on each constant-bank layout.
+for gpu in a100-40 h100 b200; do lake exe sim examples/specs/param_ref.json --gpu "$gpu"; done
 lake exe sim examples/specs/wgmma_kinds.json --gpu h100
 lake exe sim examples/specs/wgmma_kinds.json --gpu h100 --functional
 for gpu in h200 h100 h100-pcie h100-nvl rtxpro6000; do

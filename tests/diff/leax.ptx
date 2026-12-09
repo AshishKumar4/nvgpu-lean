@@ -1,0 +1,60 @@
+// 64-bit shift-and-adds written in 32-bit halves with a carry chain, the high half's carry-in from
+// the low half's add (add.cc / addc): ptxas may fold a shift and its add into LEA and the high
+// half's into LEA.X, whose carry-in the simulator must add (XLA's binary64 reference kernels on
+// sm_100a carry plain LEA.X). Compared between the PTX interpreter and the SASS simulator
+// (Tests/SassDiff.lean). Lane t reads a (a0, a1) and b (b0, b1) from in[4t..4t+3] and writes
+// four results of two words to out[8t..8t+7]: (a << 3) + b, (a << 5) + b, (a << 1) + b + b, and
+// a three-word (a << 2) + b + (b << 2) carry chain's low two words.
+.version 9.0
+.target sm_80
+.address_size 64
+
+.visible .entry leax(.param .u64 out, .param .u64 in)
+{
+  .reg .b32 t, a0, a1, b0, b1, s0, s1, r0, r1, u0, u1;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 16;
+  add.s64 x, x, rd;
+  ld.global.u32 a0, [x];
+  ld.global.u32 a1, [x+4];
+  ld.global.u32 b0, [x+8];
+  ld.global.u32 b1, [x+12];
+  mul.wide.u32 rd, t, 32;
+  add.s64 o, o, rd;
+  shl.b32 s0, a0, 3;
+  add.cc.u32 r0, s0, b0;
+  shl.b32 s1, a1, 3;
+  addc.u32 r1, s1, b1;
+  st.global.u32 [o], r0;
+  st.global.u32 [o+4], r1;
+  shl.b32 s0, a0, 5;
+  add.cc.u32 r0, s0, b0;
+  shl.b32 s1, a1, 5;
+  addc.u32 r1, s1, b1;
+  st.global.u32 [o+8], r0;
+  st.global.u32 [o+12], r1;
+  shl.b32 s0, a0, 1;
+  add.cc.u32 r0, s0, b0;
+  shl.b32 s1, a1, 1;
+  addc.cc.u32 r1, s1, b1;
+  add.cc.u32 r0, r0, b0;
+  addc.u32 r1, r1, b1;
+  st.global.u32 [o+16], r0;
+  st.global.u32 [o+20], r1;
+  shl.b32 s0, a0, 2;
+  add.cc.u32 r0, s0, b0;
+  shl.b32 s1, a1, 2;
+  addc.cc.u32 r1, s1, b1;
+  shl.b32 u0, b0, 2;
+  add.cc.u32 r0, r0, u0;
+  shl.b32 u1, b1, 2;
+  addc.u32 r1, r1, u1;
+  st.global.u32 [o+24], r0;
+  st.global.u32 [o+28], r1;
+  ret;
+}

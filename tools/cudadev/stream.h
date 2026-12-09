@@ -120,6 +120,7 @@ static CUresult captureOp(CUstream s, Op *o);  // graph.h
 static CUresult runExec(Op *o);              // graph.h
 static CUresult accelKernel(Op *o);          // accel.h
 static CUresult accelChecked(Op *o);         // accel.h
+static int accelLiftFailed;                  // accel.h: the last accelerated launch's kernel was not lifted
 static const char *accelArch(void);          // accel.h
 static int accelTimeOf(const Op *o, uint64_t *cycles);    // accel.h
 static void accelTimeKeep(const Op *o, uint64_t cycles);  // accel.h
@@ -248,12 +249,23 @@ static CUresult runKernel(Op *o) {
     note("%s: no time kept for this launch's shape, and NVGPU_LEAN_ACCEL_NOSIM forbids simulating it", o->f->name);
     r = CUDA_ERROR_LAUNCH_FAILED;
   }
-  if (r != CUDA_SUCCESS)
-    ;
-  else if (!simulated) {
+  if (r == CUDA_SUCCESS && !simulated) {
+    accelLiftFailed = 0;
     r = getenv("NVGPU_LEAN_ACCEL_CHECK") ? accelChecked(o) : accelKernel(o);
     if (r == CUDA_SUCCESS && timed) G.lean = nvgpu_device_wait(G.lean, c0 + cycles);
-  } else if (accelArch() && !preparing && !accelHostAll(0))
+    // A kernel the lifter cannot take (its lift failed, `accelLiftFailed`) is the simulator's instead,
+    // as a launch it runs in an accelerated program is, so the program goes on (a test's binary64
+    // reference kernels, receipt nvgpu-a10-dewb200-attention-r10); NVGPU_LEAN_ACCEL_STRICT=1 fails it.
+    const char *strict = getenv("NVGPU_LEAN_ACCEL_STRICT");
+    if (r != CUDA_SUCCESS && accelLiftFailed && !(strict && strcmp(strict, "0") != 0)) {
+      note("%s: not lifted; the simulator runs it", o->f->name);
+      r = CUDA_SUCCESS;
+      simulated = 1;
+    }
+  }
+  if (r != CUDA_SUCCESS || !simulated)
+    ;
+  else if (accelArch() && !preparing && !accelHostAll(0))
     r = CUDA_ERROR_LAUNCH_FAILED;
   else if (ngpus > 1) {
     // A mesh: the kernel may reach a peer's memory, so it runs over every device's.
@@ -284,7 +296,11 @@ static CUresult runKernel(Op *o) {
   }
   if (r == CUDA_SUCCESS && simulated && accelArch()) {
     if (!functional) accelTimeKeep(o, nvgpu_device_cycles(lend()) - c0);
-    if (preparing ? !accelPrepareKernel(o) : !accelHostAll(1)) r = CUDA_ERROR_LAUNCH_FAILED;
+    // Preparing, the launch is the simulator's: a kernel that cannot be lifted is noted
+    // (`accelCubin`) and left out of the cache, and the program goes on as the simulator ran it
+    // (its own checks hold or fail on the simulator's results); its accelerated run fails that launch.
+    if (preparing) accelPrepareKernel(o);
+    else if (!accelHostAll(1)) r = CUDA_ERROR_LAUNCH_FAILED;
   }
   if (r == CUDA_SUCCESS && managedList) {
     int gm2 = gcur;
@@ -314,13 +330,38 @@ static CUresult runKernel(Op *o) {
 
 static int onDevice(uintptr_t p) { return isDevice((CUdeviceptr)p); }
 
+// NVGPU_LEAN_D2H_LOG=FILE: each device-to-host copy's bytes appended to FILE as they land, a record a
+// copy (a line `d2h ADDRESS BYTES`, then the bytes), for the unwritten check (`fillByte`: two runs,
+// two fills; a byte read back as each run's fill is one nothing wrote).
+static void logD2H(uintptr_t src, const void *b, size_t n) {
+  static pthread_mutex_t held = PTHREAD_MUTEX_INITIALIZER;
+  static FILE *f;
+  static int opened;
+  pthread_mutex_lock(&held);
+  if (!opened) {
+    opened = 1;
+    const char *path = getenv("NVGPU_LEAN_D2H_LOG");
+    if (path && *path) f = fopen(path, "ab");
+  }
+  if (f) {
+    fprintf(f, "d2h %#llx %zu\n", (unsigned long long)src, n);
+    fwrite(b, 1, n, f);
+    fflush(f);
+  }
+  pthread_mutex_unlock(&held);
+}
+
 // One contiguous run of bytes, by where each side is.
 static CUresult copyBytes(uintptr_t dst, uintptr_t src, size_t n) {
   if (n == 0) return CUDA_SUCCESS;
   int dd = onDevice(dst), sd = onDevice(src);
   if (dd && sd) return devCopy(dst, src, n);
   if (dd) return devWrite(dst, (const void *)src, n);
-  if (sd) return devRead((void *)dst, src, n);
+  if (sd) {
+    CUresult r = devRead((void *)dst, src, n);
+    if (r == CUDA_SUCCESS) logD2H(src, (const void *)dst, n);
+    return r;
+  }
   memmove((void *)dst, (const void *)src, n);
   return CUDA_SUCCESS;
 }
@@ -1019,7 +1060,9 @@ CUresult CUDAAPI cuMemAllocAsync(CUdeviceptr *p, size_t n, CUstream s) {
   int capturing = !isLegacy(s) && s->capture;
   CUresult r = capturing ? captureAlloc(s, p, n) : CUDA_SUCCESS;
   pthread_mutex_unlock(&workLock);
-  return capturing ? r : allocRange(p, n, ALLOC_ALIGN, 0);
+  if (capturing) return r;
+  r = allocRange(p, n, ALLOC_ALIGN, 0);
+  return r == CUDA_SUCCESS ? filled(r, *p, n) : r;
 }
 CUresult CUDAAPI cuMemAllocFromPoolAsync(CUdeviceptr *p, size_t n, CUmemoryPool pool, CUstream s) {
   (void)pool;

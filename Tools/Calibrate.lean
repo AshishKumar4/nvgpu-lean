@@ -203,6 +203,14 @@ def pipes3Cases : List Case :=
    ("k_OP_F2IP", "j", 0x3fc00000)].zipIdx.flatMap fun ((stem, ty, seed), i) =>
     opbench stem ty seed (2 + 3 * i) "measurements/gh200/out/pipes3.txt" "gh200" "gh200/bench/pipes3"
 
+/-- `b200/bench/pairs.cu` on the B200 (`measurements/b200/out/pairs.txt`, three lines an opcode): the
+latency and issue rate, as `pipes.cu` measures them, of sm_100a's paired binary32 instructions FFMA2,
+FADD2 and FMUL2, their seed a register pair (`y`). -/
+def b200PairsCases : List Case :=
+  [("k_OP_FFMA2", 0x3f8003473f800347), ("k_OP_FADD2", 0x3f8003473f800347),
+   ("k_OP_FMUL2", 0x3f8003473f800347)].zipIdx.flatMap fun ((stem, seed), i) =>
+    opbench stem "y" seed (1 + 3 * i) "measurements/b200/out/pairs.txt" "b200" "b200/bench/pairs"
+
 /-- One warp's global store rate (`stores.cu`), measured on `part` at `out`'s lines 1–4: one lane
 and 32, 8 bytes and 4 per lane, cycles per store. -/
 def storeCases (part dir : String) : List Case :=
@@ -374,11 +382,48 @@ def b200Cases : List Case :=
   ([(64, 1), (128, 3), (256, 5)].flatMap fun (n, l) =>
     [b200Word "b200/bench/tcgen05" l s!"mma_lat_{n}" s!"_Z3mmaILi{n}EEvPm" 1 128 [r] 0 "tcgen05",
      b200Word "b200/bench/tcgen05" (l + 1) s!"mma_rate_{n}" s!"_Z3mmaILi{n}EEvPm" 1 128 [r] 1 "tcgen05"]) ++
-  ([("alloc", 7), ("dealloc", 8), ("ld_lat_x1", 9), ("ld_lat_x8", 10), ("st_lat_x1", 11), ("st_lat_x8", 12)].zipIdx.map
-    fun ((key, l), i) => b200Word "b200/bench/tcgen05" l key "_Z5movesPmPj" 1 32 [r, g] i "tcgen05")
+  ([("alloc", 7), ("dealloc", 8), ("ld_lat_x1", 9), ("ld_lat_x8", 10), ("st_lat_x1", 11), ("st_lat_x8", 12),
+    ("ld_chain_x1", 13)].zipIdx.map
+    fun ((key, l), i) => b200Word "b200/bench/tcgen05" l key "_Z5movesPmPj" 1 32 [r, g] i "tcgen05") ++
+  -- A group of 16 MMAs of M x N x 16, its commit, the wait and a tcgen05.ld 16x256b.x4 (median of
+  -- 16), and the rate at that shape: the chain a GDN recurrence runs between products and arithmetic;
+  -- its operands interleaved (lines 14-19) and in the 128-byte swizzle (20-25).
+  ([(64, 64, 14), (128, 64, 16), (128, 128, 18)].flatMap fun (m, n, l) =>
+    [(0, ""), (1, "sw128_")].flatMap fun (sw, tag) =>
+      let k := s!"_Z5groupILi{m}ELi{n}ELi{sw}EEvPmPj"
+      [b200Word "b200/bench/tcgen05" (l + 6 * sw) s!"group_lat_{tag}{m}_{n}" k 1 128 [r, g] 0 "tcgen05",
+       b200Word "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"])
 where
   r := resultBase.toNat
   g := flagBase.toNat
+
+/-- `icache.cu`'s cold passes on the B200 (`measurements/b200/out/icache.txt`, mode solo), run as
+the bench runs them: the kernel once (its module loaded, its code into L2), 132 CTAs of
+`run<4096, 7>` (256 KB of other code) displacing the SMs' caches, then the kernel again, whose
+first pass is the cold one. `src=hbm`: the bench flushes the L2 before and after the displacement,
+so the measured run finds the L2 empty and its code comes from DRAM (a fresh machine would not do:
+a module's first launch loads its code through the L2, `MemSys.loadCode`). Cycles of the first pass. -/
+def b200IcacheColdCases : List Case :=
+  ([1, 2, 4, 8, 16, 32, 64, 128, 256].zipIdx).flatMap fun (kb, i) =>
+    [("hbm", 1 + 6 * i), ("l2", 2 + 6 * i)].map fun (src, line) =>
+      { out := s!"measurements/b200/out/icache.txt:{line}", key := "cold", bench := "icache", part := "b200"
+        run := fun p ks => do
+          let call (k : Kernel) (grid threads : Nat) (args : List Nat) (g : Store) : Launch := Id.run do
+            let mut params := ByteArray.mk (Array.replicate k.paramBytes 0)
+            for ((off, sz), v) in k.params.toList.zip args do
+              for (j, byte) in (List.range sz).zip (le v sz) do params := params.set! (off + j) byte
+            return { kernel := k, grid := (grid, 1, 1), block := (threads, 1, 1), params, global := g }
+          let k ← kernel ks s!"_Z3runILi{16 * kb}ELi1EEvPfPyffiPK6float4m"
+          let d ← kernel ks "_Z3runILi4096ELi7EEvPfPyffiPK6float4m"
+          let g := flagBase.toNat
+          let args (t : Nat) := [g, t, 0x3f800000, 0x3f7fbe77, 0, g + 64, 0]
+          let st := Store.empty resultBase 8192
+          let (m, r) ← runOn p (Machine.fresh p) (call k 1 64 (args resultBase.toNat) st)
+          let (m, r) ← runOn p m (call d 132 32 (args (resultBase.toNat + 32)) r.global)
+          let m := if src == "hbm" then { m with l2 := (Machine.fresh p).l2 } else m
+          let (_, r) ← runOn p m (call k 1 64 (args resultBase.toNat) r.global)
+          let ws := r.global.read resultBase 16
+          return Float.ofNat (ws[0]!.toNat + (ws[1]!.toNat <<< 32)) }
 
 /-- `wgmma.cu` on the GH200 (`measurements/gh200/out/wgmma.txt`, lines 2–19): wgmma SS
 m64nNk16 bf16 back to back, 512 commits of four, from one or two warpgroups, alone and beside a
@@ -1161,6 +1206,55 @@ def wgl2latCases : List Case :=
           let i := if key == "p5" then 8192 / 20 else if key == "p50" then 8192 / 2 else 19 * 8192 / 20
           return Float.ofNat lat[i]! }
 
+/-- `l2part.cu`'s classification, its host's: the SMs near the L2 partition SM 0 is near, from SM 0's
+timed view of every line (`lat0`), each SM's of its own `lines` (`lat`; SM `k`'s `j`-th line is
+`j * ids + k`, the kernel's stride over `ids` ids) and the SMs' ids. A view's load is far when it is 60
+cycles past the view's 10th percentile (an SM's distance from the L2 shifts all its loads, a far partition
+only some). With copies (SM 0 finds under an eighth of the lines far) an SM of its partition finds under a
+quarter of its own far; without, it agrees with SM 0's view of them on three quarters or more. -/
+def l2partSame (lat0 lat sms : Array Nat) (lines ids : Nat) : Nat :=
+  let gap := 60
+  let present := sms.filter (· < ids)
+  let base (vs : Array Nat) : Nat := (vs.qsort (· < ·))[vs.size / 10]!
+  let view (v : Array Nat) (k : Nat) : Array Nat := (Array.range lines).map fun j => v[j * ids + k]!
+  let ref := present.flatMap (view lat0)
+  let base0 := base ref
+  let copies := 8 * (ref.filter (· > base0 + gap)).size < ref.size
+  (present.filter fun k =>
+    let own := view lat k
+    let b := base own
+    let far (j : Nat) : Bool := own[j]! > b + gap
+    let far0 (j : Nat) : Bool := (view lat0 k)[j]! > base0 + gap
+    if copies then 4 * ((List.range lines).filter far).length < lines
+    else 4 * ((List.range lines).filter fun j => far j == far0 j).length ≥ 3 * lines).size
+
+/-- `l2part.cu` on the H100 and the A100 (`measurements/{h100,a100-sxm4-40gb}/out/l2part.txt`, the
+second output line): the SMs near the L2 partition SM 0 is near. The engine runs the bench's kernel
+over the part's SM ids at 32 lines an SM (the bench's 128), in one launch from a cold L2 (the bench's
+flush), and classifies as the host does (`l2partSame`). The A100's measured 64 is the engine's by its
+first-half-of-the-GPCs rule, though its SM ids interleave the partitions (`Config.nearPartitions`). -/
+def l2partCases : List Case :=
+  [("h100", "h100"), ("a100-sxm4-40gb", "a100-40")].map fun (dir, part) =>
+    { out := s!"measurements/{dir}/out/l2part.txt:2", key := "same", bench := "l2part", part,
+      tolerance := 0.02
+      run := fun p ks => do
+       let k ← kernel ks "l2part_probe"
+       let n := p.sms.value
+       let lines := 32
+       let buf := resultBase.toNat
+       let lat0 := buf + 128 * n * lines
+       let lat := lat0 + 4 * n * lines
+       let ids := lat + 4 * n * lines
+       let flag := ids + 4 * n
+       let mut params := ByteArray.mk (Array.replicate k.paramBytes 0)
+       for ((off, sz), v) in k.params.toList.zip [buf, lat0, lat, ids, flag, lines, n] do
+         for (j, byte) in (List.range sz).zip (le v sz) do params := params.set! (off + j) byte
+       let r ← run p { kernel := k, grid := (n, 1, 1), block := (32, 1, 1), params,
+                       dynShared := p.smemPerCtaMax.value - 1024,
+                       global := Store.empty resultBase (flag + 64 - buf) }
+       let words (at_ count : Nat) : Array Nat := (r.global.read at_.toUInt64 (4 * count)).map (·.toNat)
+       return (l2partSame (words lat0 (n * lines)) (words lat (n * lines)) (words ids n) lines n).toFloat }
+
 /-- `sync.cu` on the GH200 (`measurements/gh200/out/sync.txt`): an unhinted `try_wait` on a
 barrier that never completes (line 6), and a waiter's resume after an arrival 0 to 20,000 cycles
 late (lines 7–11; past the 1941-cycle limit its next `try_wait` is waiting). -/
@@ -1172,7 +1266,7 @@ def tryWaitCases : List Case :=
         (file := "sync.txt") (dir := "gh200") with clockMHz := some gh200ClockMHz })
 
 def cases : List Case :=
-  b200Cases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
+  b200Cases ++ b200IcacheColdCases ++ b200PairsCases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
   tmaStoreGridCases ++ l2bwCases ++
   opbench "k_OP_FFMA" "f" 0x3f800347 36 ++ opbench "k_OP_FADD" "f" 0x3f800347 39 ++
   opbench "k_OP_IMAD" "j" 3 42 ++ opbench "k_OP_IADD" "j" 3 45 ++

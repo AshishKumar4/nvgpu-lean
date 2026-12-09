@@ -136,6 +136,12 @@ structure L2Mem where
   chanQ : Std.HashMap (Nat × Nat) (Std.Queue Nat) := {}
   chanTurn : Array (Std.Queue Nat) := #[]
   chanArmed : Array Bool := #[]
+  /-- Per SM, the cycles its code lines reading from DRAM arrive (`Config.codeDramReads`). -/
+  codeDram : Std.HashMap Nat (Array Nat) := {}
+  /-- Per slice, the read, write and atomic sectors it served (`Counters.l2SliceMaxSectors`). -/
+  sliceSectors : Array Nat := #[]
+  /-- Per GPC, the bytes its link carried back to its SMs (`Counters.gpcLinkMaxBytes`). -/
+  gpcBytes : Std.HashMap Nat Nat := {}
   deriving Inhabited
 
 namespace L2Mem
@@ -149,7 +155,12 @@ def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
   { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {},
     l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Tags.empty c.l2Sets c.l2Ways),
     l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
-    chanArmed := Array.replicate c.channels false }
+    chanArmed := Array.replicate c.channels false, sliceSectors := Array.replicate c.slices 0 }
+
+/-- The counters, the busiest slice's sectors and the busiest GPC link's bytes among them. -/
+def countersNow (m : L2Mem) : Counters :=
+  { m.counters with l2SliceMaxSectors := m.sliceSectors.foldl max 0,
+                    gpcLinkMaxBytes := m.gpcBytes.fold (fun b _ v => max b v) 0 }
 
 /-- CTA `cta` of `sm` starts with `bytes` of shared memory. -/
 def addCta (m : L2Mem) (sm cta bytes : Nat) (init : Array (Nat × UInt32) := #[]) : L2Mem :=
@@ -379,7 +390,8 @@ private def copyStage (m : L2Mem) (t id cs : Nat) : Except String L2Mem := do
   if present == y.x.sectors then
     m := { m with l2 := m.l2.modify cs (·.touch y.x.line),
                   counters := { m.counters with l2HitSectors := m.counters.l2HitSectors + n,
-                                                l2ReadSectors := m.counters.l2ReadSectors + n } }
+                                                l2ReadSectors := m.counters.l2ReadSectors + n },
+                  sliceSectors := m.sliceSectors.modify cs (· + n) }
     m ← m.performLanes id
     return m.push sLast (.ret id)
   let (_, last, m') := m.take .farOut sLast y.x.bytes
@@ -411,18 +423,19 @@ private def sliceStage (m : L2Mem) (t id : Nat) : Except String L2Mem := do
   let mut ready := sLast
   match x.req.op with
   | .st =>
-    m := { m with counters := { m.counters with l2WriteSectors := m.counters.l2WriteSectors + n } }
+    m := { m with counters := { m.counters with l2WriteSectors := m.counters.l2WriteSectors + n },
+                  sliceSectors := m.sliceSectors.modify x.slice (· + n) }
     m := (m.fillL2 sLast x.slice x.line x.sectors true).dropCopies x
   | _ =>
     let miss := x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors
     -- Sectors on their way: arriving at `pready`, or with a read still queued for its channel.
     let queued := pready == queuedFill
     if x.sectors &&& pmask != 0 && !queued then ready := max ready pready
-    m := { m with counters :=
-      let k := { m.counters with l2HitSectors := m.counters.l2HitSectors + (n - popcount miss),
-                                 l2MissSectors := m.counters.l2MissSectors + popcount miss }
-      if x.req.op == .ld then { k with l2ReadSectors := k.l2ReadSectors + n }
-      else { k with l2AtomSectors := k.l2AtomSectors + n } }
+    let k := { m.counters with l2HitSectors := m.counters.l2HitSectors + (n - popcount miss),
+                               l2MissSectors := m.counters.l2MissSectors + popcount miss }
+    let k := if x.req.op == .ld then { k with l2ReadSectors := k.l2ReadSectors + n }
+      else { k with l2AtomSectors := k.l2AtomSectors + n }
+    m := { m with counters := k, sliceSectors := m.sliceSectors.modify x.slice (· + n) }
     let write := x.req.op != .ld
     m := m.fillL2 sLast x.slice x.line x.sectors write
     let ev : L2Ev := if write then .atom id else .ret id
@@ -437,7 +450,16 @@ private def sliceStage (m : L2Mem) (t id : Nat) : Except String L2Mem := do
       return match m.dramOf.get? (x.slice, x.line) with
         | some q => { m with dram := m.dram.modify q fun d => { d with mask := d.mask ||| miss,
                                                                        waiters := d.waiters.push (ready, ev) } }
-        | none => m.queueRead sLast y.sm x.slice x.line miss (if queued then 0 else pready) (ready, ev)
+        | none =>
+          let after := if queued then 0 else pready
+          -- A code line from DRAM (`Config.codeDramReads`): with that many of the SM's already
+          -- reading, it is read once the first of them arrives, a DRAM read's time after it.
+          if !x.code || c.codeDramReads == 0 then m.queueRead sLast y.sm x.slice x.line miss after (ready, ev) else
+          let reading := ((m.codeDram.get? y.sm).getD #[]).filter (· > sLast)
+          let after := if reading.size < c.codeDramReads then after else
+            max after (reading.foldl min (reading[0]!) + c.dramExtra)
+          let m := { m with codeDram := m.codeDram.insert y.sm (reading.push (max after (sLast + c.dramExtra))) }
+          m.queueRead sLast y.sm x.slice x.line miss after (ready, ev)
     if x.sectors &&& pmask != 0 && queued then
       if let some q := m.dramOf.get? (x.slice, x.line) then
         return { m with dram := m.dram.modify q fun d => { d with waiters := d.waiters.push (ready, ev) } }
@@ -476,7 +498,7 @@ private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
   if bytes > 0 && c.gpcLink.units > 0 then
     if let some g := c.gpcOf[y.sm]? then
       let (_, l, m') := m.take (.gpc g) last bytes
-      m := m'
+      m := { m' with gpcBytes := m'.gpcBytes.insert g ((m'.gpcBytes.getD g 0) + bytes) }
       last := l
   let answer := last + c.back[if y.crosses then 1 else 0]!
   -- A read forwarded from its copy slice leaves the line there on its way back, and the reads

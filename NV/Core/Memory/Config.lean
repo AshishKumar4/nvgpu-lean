@@ -71,6 +71,9 @@ structure Config where
   out : Array Nat
   back : Array Nat
   dramExtra : Nat
+  /-- Code lines an SM has reading from DRAM at once (`FrontEndParams.codeDramReads`; 0: no
+  limit). -/
+  codeDramReads : Nat := 0
   slices : Nat
   partitions : Nat
   /-- Reads of a line homed in the far partition leave a copy in the reader's partition, which
@@ -123,7 +126,8 @@ def carveout (sizesKB : List Nat) (demand : Nat) : Nat :=
   | c :: cs => cs.foldl min c
 
 /-- Per SM, its L2 partition. SMs are numbered GPC by GPC, and the first half of the GPCs reach
-partition 0 directly (inferred; a100-whitepaper p. 35). -/
+partition 0 directly (inferred; a100-whitepaper p. 35). On the A100 the count holds (l2part.txt: 64 of
+108 SMs near SM 0's partition, the rule's 64) but not the order: its SM ids interleave the two. -/
 def nearPartitions (gpcSMs : List Nat) (partitions : Nat) : Array Nat := Id.run do
   let g := max gpcSMs.length 1
   let mut out := #[]
@@ -180,6 +184,7 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     out := #[(near - h) / 2, (far - h) / 2]
     back := #[near - h - (near - h) / 2, far - h - (far - h) / 2]
     dramExtra
+    codeDramReads := p.frontEnd.codeDramReads.value
     slices
     partitions := max m.l2Partitions.value 1
     farCopies := m.l2FarCopiesNear.value
@@ -248,6 +253,13 @@ structure Counters where
   l2MissSectors : Nat := 0
   /-- Sectors of requests that crossed the link between the L2 partitions (`lts__t_sectors_srcunit_ltcfabric`). -/
   l2FarSectors : Nat := 0
+  /-- The busiest slice's read, write and atomic sectors (no single Nsight Compute metric): with
+  the slices' count, how evenly the run's load fell on them (the SMs' split between the partitions,
+  whose slices serve their own SMs' reads, and the line hash's spread, `Map.spread`). -/
+  l2SliceMaxSectors : Nat := 0
+  /-- The busiest GPC link's bytes back from the L2 to its SMs (`L2Res.gpc`; no single Nsight
+  Compute metric). -/
+  gpcLinkMaxBytes : Nat := 0
   /-- `dram__bytes_read.sum` -/
   dramReadBytes : Nat := 0
   /-- `dram__bytes_write.sum` -/
@@ -279,6 +291,8 @@ def Counters.add (a b : Counters) : Counters where
   l2HitSectors := a.l2HitSectors + b.l2HitSectors
   l2MissSectors := a.l2MissSectors + b.l2MissSectors
   l2FarSectors := a.l2FarSectors + b.l2FarSectors
+  l2SliceMaxSectors := max a.l2SliceMaxSectors b.l2SliceMaxSectors
+  gpcLinkMaxBytes := max a.gpcLinkMaxBytes b.gpcLinkMaxBytes
   dramReadBytes := a.dramReadBytes + b.dramReadBytes
   dramWriteBytes := a.dramWriteBytes + b.dramWriteBytes
   dramTurns := a.dramTurns + b.dramTurns
@@ -355,6 +369,8 @@ structure LineReq where
   copy : Option Nat
   /-- Bytes it carries (store and atomic data). -/
   bytes : Nat
+  /-- A code line for the SM's instruction caches (`SmMem.issueCode`). -/
+  code : Bool := false
   deriving Inhabited
 
 /-- A cluster request's part for CTA `cta` of SM `to`, performed at that SM's data port. -/

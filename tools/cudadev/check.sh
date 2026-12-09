@@ -9,6 +9,9 @@ cuda=${CUDA:-/usr/local/cuda}
 lib=$(sh "$root/tools/cudadev/build.sh" | tail -1) || exit 1
 [ -f "$lib" ] || { echo "build failed"; exit 1; }
 dir=$(dirname "$lib")
+# Every program loads the emulated driver: a caller's LD_LIBRARY_PATH is searched before a
+# program's run path, and a Colab VM's names the machine's own driver.
+export LD_LIBRARY_PATH="$dir"
 cc -O2 -o "$dir/test" "$root/tools/cudadev/test.c" -pthread -I"$cuda/include" -L"$dir" -lcuda -Wl,-rpath,"$dir"
 nvmlh=$(ls "$cuda"/include/nvml.h "$cuda"/targets/*/include/nvml.h /usr/include/nvml.h 2>/dev/null | head -1)
 if [ -f "$dir/libnvidia-ml.so.1" ]; then
@@ -45,9 +48,23 @@ for gpu in h200 a100-80 b200 rtxpro6000; do
   fi
   t=$(case $gpu in a100*) echo sm_80 ;; b200) echo sm_100a ;; rtx*) echo sm_120a ;; *) echo sm_90a ;; esac)
   for p in vectoradd runtime; do
-    LD_LIBRARY_PATH="$dir" NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA=$cuda "$dir/$p-$t"
+    NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA=$cuda "$dir/$p-$t"
   done
 done
+# The unwritten check (README, NVGPU_LEAN_FILL): unwritten.cu run twice, fresh memory 0 and 0xA5,
+# its copies back logged: its first buffer's last 56 words (bytes 800 to 1024), and only they, found.
+"$cuda/bin/nvcc" -O2 -arch=sm_90a -c -o "$dir/unwritten.o" "$root/tools/cudadev/unwritten.cu"
+c++ -o "$dir/unwritten" "$dir/unwritten.o" "$rt" -Wl,-rpath,"$(dirname "$rt")" -ldl -lpthread
+for fill in 0 0xA5; do
+  rm -f "$dir/d2h-$fill"
+  NVGPU_LEAN_GPU=h200 NVGPU_LEAN_CUDA=$cuda NVGPU_LEAN_FILL=$fill \
+    NVGPU_LEAN_D2H_LOG="$dir/d2h-$fill" "$dir/unwritten"
+done
+if python3 "$root/tools/cudadev/unwritten.py" "$dir/d2h-0" "$dir/d2h-0xA5" > "$dir/unwritten.txt"; then
+  echo "the unwritten check found nothing in unwritten.cu"; exit 1
+fi
+grep -q "^unwritten: copy 0, 1024 bytes from .*: 224 bytes at \[800, 1024)$" "$dir/unwritten.txt" &&
+  ! grep -q "^unwritten: copy 1" "$dir/unwritten.txt" || { cat "$dir/unwritten.txt"; exit 1; }
 # A mesh: a kernel reaching a peer's memory, on two of one part and on two different parts.
 for gpu in h100x2 h100,h200; do
   NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA=$cuda "$dir/test" peer
@@ -61,7 +78,7 @@ NVGPU_LEAN_GPU=b200 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-ok "$dir/family.fat
 NVGPU_LEAN_GPU=rtxpro6000 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-refused "$dir/family.fatbin"
 # A program built for another architecture than the part's has no kernel for it: refused as the
 # driver refuses it.
-if LD_LIBRARY_PATH="$dir" NVGPU_LEAN_GPU=a100-80 NVGPU_LEAN_CUDA=$cuda "$dir/vectoradd-sm_90a" 2>/dev/null; then
+if NVGPU_LEAN_GPU=a100-80 NVGPU_LEAN_CUDA=$cuda "$dir/vectoradd-sm_90a" 2>/dev/null; then
   echo "an sm_90a program ran on an sm_80 part"; exit 1
 fi
 echo "device checks: ok"

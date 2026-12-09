@@ -480,6 +480,23 @@ def cases : List Case := [
     forms := ["IMMA.SP.16832.S8.S8", "IMMA.SP.16832.U8.S8.SAT", "IMMA.SP.16864.U8.U8",
       "IMMA.SP.16864.S4.U4", "IMMA.SP.168128.S4.S4.SAT"],
     formTargets := ["sm_80"] },
+  -- 64-bit shift-and-adds in 32-bit halves with carries (LEA and, where ptxas folds the high
+  -- half's, LEA.X).
+  { file := "tests/diff/leax.ptx", kernel := "leax", threads := 64, per := 8,
+    bufs := [Array.replicate (8 * 64) 0, inputs edges32 (4 * 64)] },
+  -- bfloat16 widened (F2F.F32.BF16, F2F.F64.BF16 on sm_100a) and binary32 minimum and maximum
+  -- chains (FMNMX3 where ptxas folds them): edge words, NaNs and signed zeros among them.
+  { file := "tests/diff/cvtmm.ptx", kernel := "cvtmm", threads := 64, per := 8,
+    bufs := [Array.replicate (8 * 64) 0, inputs edges32 (3 * 64)],
+    skipOn := [("sm_80", "cvt.f64.bf16 needs sm_90")] },
+  -- Warp minimum and maximum reductions (CREDUX on sm_100a), full and over the odd lanes.
+  { file := "tests/diff/reduxmm.ptx", kernel := "reduxmm", threads := 64, per := 4,
+    bufs := [Array.replicate (4 * 64) 0, inputs edges32 64] },
+  -- m8n8k4 binary64 (DMMA.884, sm_100's DMMA.8x8x4), as the sm_90 shapes below.
+  { file := "tests/diff/dmma884.ptx", kernel := "dmma884", threads := 32, per := 4,
+    bufs := [Array.replicate (4 * 32) 0, (inputs edges32 (8 * 32)).mapIdx fun j w =>
+      if j % 2 == 1 && w &&& 0x100 == 0 then (w &&& 0x800fffff) ||| 0x3fc00000 else w],
+    forms := ["DMMA.884"], formTargets := ["sm_80"] },
   -- The sm_90 binary64 shapes: doubles of moderate exponent (high words), edge values in some.
   { file := "tests/diff/mmaf64.ptx", kernel := "mmaf64", threads := 32, per := 24,
     bufs := [Array.replicate (24 * 32) 0, (inputs edges32 (32 * 32)).mapIdx fun j w =>

@@ -57,6 +57,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `frontEnd.codeCaches` | 24576: 10, 49152: 16, 147456: 16 | inferred (H200) | engine | `meas-h200`  |  |
 | `frontEnd.codePrefetchLines` | 6 | inferred (H200) | engine | `meas-h200`  |  |
 | `frontEnd.codeLaunchBytes` | 65536 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `frontEnd.codeLaunchNearBytes` | 0 | inferred (GH200) | engine | `meas-gh200`  | none past the entry line and the prefetcher's window: the GH200's icache rows fit without |
+| `frontEnd.codeDramReads` | 0 | inferred (GH200) | engine | `meas-gh200`  | no limit but the prefetcher's window |
 | `frontEnd.codeSharedLinesPerKCycle` | 890 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `frontEnd.takenBranchCycles` | 4 | inferred | engine | `meas-gh200`  |  |
 | `frontEnd.forwardBranchCycles` | 19 | measured | engine | `meas`  |  |
@@ -304,6 +306,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `tensor.wgmmaPipeSharePermille` | 0 | documented | engine | `ptx-isa-9.5` §9.7.15: wgmma needs sm_90a |  |
 | `tensor.tcgen05Latency` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
 | `tensor.tmemLatency` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
+| `tensor.tcgen05MinCycles` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
 
 ## Synchronization (cycles unless the name says otherwise)
 

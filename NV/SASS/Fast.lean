@@ -172,7 +172,8 @@ def int? (f : Form) : Option Run := do
       let sh ← v (if sx then 3 else 4)
       f.out32 u fun env w l => b env w l + shf true false true true (a env w l) (c env w l) (sh env w l)
     else
-      if nPreds i 1 > 0 then none
+      -- A carry out or (`.X`) a carry in: the semantics' (`NV.SASS.Sem`).
+      if nPreds i 1 > 0 || i.hasMod "X" then none
       let a ← v 1; let b ← v 2; let sh ← v 3
       f.out32 u fun env w l =>
         let k := sh env w l

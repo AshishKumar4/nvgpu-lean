@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/nw.ptx", "function": "min3", "grid": [1], "block": [64],
+  "buffers": [
+    { "name": "out", "bytes": 1024 },
+    { "name": "in", "bytes": 1024, "init": { "gen": "uniform", "dtype": "s32", "lo": -2000000000, "hi": 2000000000, "seed": 14 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

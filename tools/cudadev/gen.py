@@ -32,6 +32,8 @@ PARTS = [
     ("rtxpro6000", "NVIDIA RTX PRO 6000 Blackwell Server Edition", "sm_120a",
      "tools/cudadev/attributes/rtxpro6000.txt"),
     ("b200", "NVIDIA B200", "sm_100a", "tools/cudadev/attributes/b200.txt"),
+    # Inferred: the B200's capture with a B300 profile's own device record (attributes/b300.txt).
+    ("b300", "NVIDIA B300 SXM6 AC", "sm_103a", "tools/cudadev/attributes/b300.txt"),
 ]
 
 

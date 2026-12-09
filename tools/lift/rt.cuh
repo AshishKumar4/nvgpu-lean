@@ -33,6 +33,10 @@ struct Ctx {
   uint64_t hiBase;         // from here on (the emulated device's module data), + hiDelta instead
   int64_t hiDelta;
   uint32_t paramBase, paramBytes;
+  // The parameter block's address in device memory (`Core.paramAddrOf`), and the bytes from it that
+  // read the block: its own and the 128 past it, zero (`Core.stageGlobal`). A kernel that takes a
+  // `__grid_constant__` parameter's address (a tensor map's) reads the parameter there.
+  uint64_t paramAddr, paramSpan;
   uint32_t clusterRank, clusterBase;  // this CTA's rank, and the linear index of rank 0
   uint32_t clusterSize;
   uint32_t cx, cy, cz;     // the cluster's shape
@@ -58,6 +62,7 @@ __device__ __forceinline__ uint32_t ld32c(const Ctx& x, uint32_t off) { return *
 // end reads 0).
 #define CBANK(w, n, off) (((off) % 4u == 0u && (off) / 4u < (n)) ? (w)[(off) / 4u] : 0u)
 __device__ __forceinline__ uint8_t* gptr(const Ctx& x, uint64_t a) {
+  if (a - x.paramAddr < x.paramSpan) return (uint8_t*)(x.const0 + x.paramBase + (a - x.paramAddr));
   return (uint8_t*)(a + (uint64_t)(a >= x.hiBase ? x.hiDelta : x.globalDelta));
 }
 
@@ -344,6 +349,66 @@ __device__ inline uint32_t mufuRcp(uint32_t x) {
   uint32_t re = 127;
   if ((sum >> 56) == 0) { re = 126; sum = 2 * sum; }
   return mufuLdexp((neg ? 0x80000000u : 0u) | (re << 23) | mufuFrac(P, sum), 127 - (int)ef);
+}
+
+// `MUFU.RCP64H` (`NV.Num.Approx.rcp f64Hi`): the reciprocal of a binary64's high word (sign, exponent,
+// 20 fraction bits; the low word taken as zero), correctly rounded to that word, nearest even,
+// subnormals flushed in and out; a NaN gives the canonical 0x7fffffff. The quotient 2^43 / m of the
+// significand m in [2^20, 2^21) has 23 bits (24 at m = 2^20, the exact power), the last two and the
+// remainder the guard and sticky bits; no result overflows (1/x <= 2^1022) and none rounds up out of
+// the subnormal range, so a biased exponent below 1 is a flushed zero.
+__device__ inline uint32_t mufuRcp64h(uint32_t h) {
+  uint32_t s = h & 0x80000000u, e = (h >> 20) & 0x7ffu;
+  if (e == 0x7ffu) return (h & 0xfffffu) ? 0x7fffffffu : s;
+  if (e == 0u) return s | 0x7ff00000u;
+  uint64_t m = (1ull << 20) | (h & 0xfffffu);
+  uint64_t q = (1ull << 43) / m, rem = (1ull << 43) % m, r;
+  int re;
+  if (q >> 23) {
+    r = 1ull << 20;
+    re = 2046 - (int)e;
+  } else {
+    r = q >> 2;
+    re = 2045 - (int)e;
+    if (((q >> 1) & 1u) && ((q & 1u) || rem || (r & 1u))) r++;
+    if (r >> 21) { r >>= 1; re++; }
+  }
+  if (re <= 0) return s;
+  return s | ((uint32_t)re << 20) | (uint32_t)(r & 0xfffffu);
+}
+
+// `MUFU.RSQ64H` (`NV.Num.Approx.rsqrt f64Hi`): the reciprocal square root of a binary64's high word
+// (the low word taken as zero), correctly rounded to that word, nearest even, subnormal inputs
+// flushed. A NaN gives the canonical 0x7fffffff; +inf +0; a zero the infinity of its sign; any
+// other negative a NaN. With m the 21-bit significand and e its exponent made even (m doubled when
+// odd), 1/sqrt(m 2^e) = q 2^(-35 - e/2) for q = isqrt(2^70 / m), of 25 or 26 bits, rounded to 21 with
+// the bits below and whether q*q*m misses 2^70 exactly as sticky. No result over- or underflows.
+__device__ inline uint32_t mufuRsq64h(uint32_t h) {
+  const uint32_t s = h & 0x80000000u, e = (h >> 20) & 0x7ffu, f = h & 0xfffffu;
+  if (e == 0x7ffu) return f ? 0x7fffffffu : (s ? 0x7fffffffu : 0u);
+  if (e == 0u) return s | 0x7ff00000u;
+  if (s) return 0x7fffffffu;
+  uint64_t m = (1ull << 20) | f;
+  int ex = (int)e - 1043;
+  if (ex & 1) { m <<= 1; ex -= 1; }
+  // 2^70 = m quo + rem in 64-bit steps: 2^62 = m q1 + r1, then 2^8 r1 = m q2 + rem.
+  const uint64_t q1 = (1ull << 62) / m, r1 = (1ull << 62) % m;
+  const uint64_t quo = (q1 << 8) + ((r1 << 8) / m), rem = (r1 << 8) % m;
+  uint64_t q = (uint64_t)sqrt((double)quo);
+  while (q * q > quo) q--;
+  while ((q + 1) * (q + 1) <= quo) q++;
+  // q*q*m is 2^70 exactly when q*q is quo and the division left nothing.
+  const bool sticky = !(q * q == quo && rem == 0);
+  int bits = 64 - __clzll(q);
+  const int sh = bits - 21;
+  uint64_t r = q >> sh;
+  const uint64_t rest = q & ((1ull << sh) - 1);
+  const uint64_t half = 1ull << (sh - 1);
+  if (rest > half || (rest == half && (sticky || (r & 1u)))) r++;
+  if (r >> 21) { r >>= 1; bits++; }
+  // The value is r 2^(sh - 35 - ex/2), r of 21 bits: its exponent sh + 20 - 35 - ex/2, biased by 1023.
+  const int be = (bits - 21) + 20 - 35 - ex / 2 + 1023;
+  return ((uint32_t)be << 20) | (uint32_t)(r & 0xfffffu);
 }
 
 // `MUFU.RSQ` (MufuWord.rsqrt).
@@ -841,7 +906,8 @@ __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   return m;
 }
 
-// `paramMap?`: an offset within the parameter block names a parameter's map, else a global address.
+// `paramMap?`: an offset within the parameter block names a parameter's map, else an address in
+// device memory: the parameter block's own (`gptr`), or global memory.
 __device__ inline TensorMapView mapAt(const Ctx& x, uint64_t a) {
   const uint8_t* p = a + 128 <= x.paramBytes ? x.const0 + x.paramBase + a : gptr(x, a);
   TensorMapView m = decodeMap(p);
@@ -1815,12 +1881,14 @@ static __device__ __noinline__ void utcmma(const Ctx& x, uint64_t da, uint64_t d
   const bool typeBad = kind == 0 ? atype > 2 || btype != atype || dtype != 1 || f(3, 1)
                      : kind == 1 ? atype > 1 || btype > 1 || dtype != 1 || f(3, 1)
                                  : atype > 1 || btype > 1 || dtype != 2 || negA || negB;
-  // A in tensor memory: in D's lanes; not with `.ws` or a pair of M = 128.
+  // A in tensor memory: in D's lanes; not with `.ws` or a pair of M = 128. A shared-memory
+  // descriptor's version (bits 46-48, "fixed constant 0b001") may be 0, taken as 1, as the engine
+  // takes it (`Tcgen05.sdesc`, inferred): Mosaic GPU's descriptors (dew_gmm's) leave it 0.
   const bool aBad = aTmem != NONE && (ws || (pair && M == 128) || (aTmem >> 16) != (d >> 16));
   bool bad = wsBad || spBad || typeBad || aBad || (sparse && (kind != 0 || atype == 2)) || f(30, 2) ||
              (ws ? false : pair ? (M != 256 && M != 128) : (M != 64 && M != 128)) || N < 8 || N > 256 ||
-             (aTmem == NONE && (((da >> 61) & 1) || ((da >> 46) & 7) != 1)) || ((db >> 61) & 1) ||
-             ((db >> 46) & 7) != 1;
+             (aTmem == NONE && (((da >> 61) & 1) || ((da >> 46) & 7) > 1)) || ((db >> 61) & 1) ||
+             ((db >> 46) & 7) > 1;
   uint32_t dl = d >> 16, dc = d & 0xffffu;
   const uint32_t parts = (pair && M == 128) || (ws && M == 64) ? 2 : ws && M == 32 ? 4 : 1;
   if (bad || dc + N / parts > 512 || (M == 64 && !ws ? (dl != 0 && dl != 16) : dl != 0)) {
@@ -1926,6 +1994,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   ctx.tmem = ctx0.tmemAll + (uint64_t)cta * lift::TMEM_BYTES;                                    \
   uint32_t r[256], urf[64];                                                                      \
   uint32_t breg[16];                                                                             \
+  uint32_t barResult = 0; /* the last BAR.RED's answer, B2R.RESULT's */                          \
   uint8_t lmem[LIFT_LOCAL];                                                                      \
   bool p[8], upf[8];                                                                             \
   for (int _i = 0; _i < 256; ++_i) r[_i] = 0;                                                    \

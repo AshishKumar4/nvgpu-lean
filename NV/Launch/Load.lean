@@ -23,7 +23,8 @@ def tool (cmd : String) (args : Array String) : IO String := do
   return out.stdout
 
 /-- The `cuobjdump -sass` and `-elf` listings of a kernel source: `<code>.sass` and `<code>.elf`
-beside each other, or a `.cubin`, `.ptx` or `.cu` file (compiled for `target` into `work`). -/
+beside each other, or a `.cubin`, `.ptx` (with its `// ptxas-flags:`) or `.cu` file (compiled for
+`target` into `work`). -/
 def listing (dir : System.FilePath) (code : String) (work : System.FilePath) (target : String := "sm_90a") :
     IO (String × String) := do
   let path := dir / code
@@ -43,7 +44,11 @@ def listing (dir : System.FilePath) (code : String) (work : System.FilePath) (ta
         | none => text
       let ptx := work / (path.fileStem.getD "kernel" ++ ".ptx")
       IO.FS.writeFile ptx retargeted
-      discard <| tool "ptxas" #[s!"-arch={target}", "-m64", ptx.toString, "-o", out.toString]
+      -- Flags the source names in a `// ptxas-flags:` line, as the kernel tests take them (`-c`: a
+      -- relocatable module, its device functions called by absolute address).
+      let flags := ((text.splitOn "\n").findSome? (·.dropPrefix? "// ptxas-flags: ")).map
+        (fun r => (r.toString.splitOn " ").filter (!·.isEmpty)) |>.getD []
+      discard <| tool "ptxas" (#[s!"-arch={target}", "-m64"] ++ flags.toArray ++ #[ptx.toString, "-o", out.toString])
       pure out
     | some "cu" =>
       let out := work / (path.fileStem.getD "kernel" ++ ".cubin")
@@ -103,13 +108,14 @@ def exportLaunchFiles (p : Params) (dir : System.FilePath) (l : Core.Launch) (ex
   IO.FS.writeFile (dir / "meta.txt") <| "\n".intercalate (
     [s!"kernel {k.name}", s!"sm {k.sm}", s!"grid {gx} {gy} {gz}", s!"block {bx} {by_} {bz}",
      s!"cluster {cx} {cy} {cz}", s!"shared {k.sharedReserved + k.sharedBytes + l.dynShared}",
-     s!"reserved {k.sharedReserved}", s!"local {k.localBytes}", s!"regs {k.regFile}"] ++ extra ++
+     s!"reserved {k.sharedReserved}", s!"local {k.localBytes}", s!"regs {k.regFile}",
+     s!"paramAddr {(Core.paramAddrOf l).toNat}"] ++ extra ++
      inits) ++ "\n"
 
 /-- A launch as the accelerated mode's harness (`tools/lift`) loads it, into `dir`: `const0.bin`
 (constant bank 0 at launch, `constBank0`), `global.bin` (the global memory at launch, the parameter
 block and the module's data written), `meta.txt` (one `key value` per line: the kernel, its target, grid, block, cluster,
-shared and local sizes, the global store's base, and per cluster rank `sharedInit<rank>` the
+shared and local sizes, the parameter block's address, the global store's base, and per cluster rank `sharedInit<rank>` the
 words its reserved shared memory holds at launch, `Core.reservedInit`), and after the run
 `final.bin` (the global memory after it). -/
 def exportLaunch (p : Params) (dir : System.FilePath) (l : Core.Launch) : IO Core.Launch := do

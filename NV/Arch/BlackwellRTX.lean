@@ -120,11 +120,21 @@ private def analogues : List (String × String) :=
    ("UVIMNMX", "UIMNMX"), ("UP2UR", "ULOP3"),
    ("FADD2", "FADD"), ("FMUL2", "FMUL"), ("FFMA2", "FFMA"), ("FHADD", "FADD"), ("FHFMA", "FFMA")]
 
+/-- The paired binary32 instructions (PTX `add`, `mul` and `fma` on `.f32x2`): two results a lane.
+The best-practices guide gives Blackwell the binary32 rate of `sm_90a` and no other (128 results
+per clock per SM) and has no row for the pairs, so each holds its pipe twice as long as its
+one-result counterpart. -/
+private def pairs : List String := ["FADD2", "FMUL2", "FFMA2"]
+
 def added : Array OpRule :=
   (analogues.filterMap fun (new, old) => (Hopper.ops.find? (·.opcode == old)).map fun r =>
+    let t := { r.timing with kind := .inferred, note := "" }
     { r with opcode := new, mods := #[],
-             timing := { r.timing with kind := .inferred,
-                                       note := "" } }).toArray
+             timing := if !pairs.contains new then t else
+               { t with value := { t.value with interval := 2 * t.value.interval }
+                        source := { ref := "cuda-best-practices",
+                                    loc := "§12.1.1 Table 5, compute capabilities 10.0 to 12.1: 32-bit floating-point " ++
+                                      "add, multiply, multiply-add, 128 results per clock per SM, two a paired instruction's lane" } } }).toArray
 
 def ops : Array OpRule :=
   ((Hopper.ops.filter fun r => !hopperOnly r.opcode) ++ added).map retime

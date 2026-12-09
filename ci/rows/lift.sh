@@ -7,13 +7,26 @@ set -eu
 lake build sim
 out=$(mktemp -d)
 # The examples each part runs (the examples row's lists), and the special-function sweep.
+# Each export bounded (LIFT_CASE_MINUTES, default 10: the whole row, every export, its build and the lifting, ran
+# 16 minutes on 8 CPUs), so one that does not end fails the row at once with its name, not at the job's bound (an
+# A10 node's own nvcc built a tcgen05_pair whose simulation ran 8700 s, receipt nvgpu-a10-rows-unwritten-c97d842-r1).
 export_on() { # gpu spec...
   gpu=$1; shift
-  for n in "$@"; do lake exe sim "examples/specs/$n.json" --gpu "$gpu" --functional --export "$out/$gpu/$n"; done
+  for n in "$@"; do
+    timeout "$(( ${LIFT_CASE_MINUTES:-10} * 60 ))" lake exe sim "examples/specs/$n.json" --gpu "$gpu" --functional \
+      --export "$out/$gpu/$n" || { echo "lift: exporting $n on the $gpu failed or ran past ${LIFT_CASE_MINUTES:-10} minutes"; exit 1; }
+  done
 }
-export_on h100 axpy reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast
-export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford
-export_on b200 axpy reduce tcgen05_gemm tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4
+# f64divrel: a relocatable module (tests/diff/f64divrel.ptx), its division's slow path a device function called
+# by absolute address and returned from to a code address (`CALL.ABS.NOINC target`, `RET.ABS`), as a Mosaic
+# attention kernel's eight calls on the B200 (receipt nvgpu-a10-dewb200-attention-r9).
+# dmma884, f64ops, min3, v8mask, cvtmm and reduxmm (tests/diff): binary64 MMA (DMMA), the binary64 slow paths'
+# MUFU.RSQ64H, sm_100a's VIMNMX3, LDG.E.ENL2.256, F2F.F64.BF16, FMNMX3 and CREDUX, forms XLA's reference
+# kernels in Dew's B200 tests take; barred and barwg, the CTA barrier reductions (BAR.RED, B2R.RESULT), barwg's
+# barrier and count in one register (Mosaic GPU's warpgroup barrier).
+export_on h100 axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg
+export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred
+export_on b200 axpy reduce tcgen05_gemm tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8mask cvtmm reduxmm barred barwg
 sh tools/lift/check.sh --objects --arch sm_80,sm_90a "$out"
 # The harness itself, on the emulated H100 (tools/cudadev), over a real export (sim --export: axpy, its
 # parameter block past its buffers at the end of the image, padded as the engine stages it): its launch
@@ -52,6 +65,29 @@ cp "$d/final.good" "$d/final.txt"
 head -c -4 "$d/final.bin" > "$d/final.short" && mv "$d/final.short" "$d/final.bin"
 refused "a result 4 bytes short"
 echo "lift-run: axpy bit-exact on the emulated H100; another base and a short result refused"
+# A parameter read through its address in device memory (param_ref: `cvta.param`, then a generic
+# load). The emulated device's accelerated mode exports only its allocations, not the parameter
+# block the engine stages past them (`Core.paramAddrOf`); the harness reads the block from constant
+# bank 0 at meta.txt's paramAddr. So exported (the block cut from the image), the launch is
+# bit-exact; without paramAddr the load reads past the image and the launch fails.
+mkdir -p "$one/h100" && cp -r "$out/h100/param_ref" "$one/h100/"
+sh tools/lift/check.sh --objects --arch sm_90a "$one" > "$one/build2.txt" 2>&1 ||
+  { tail -5 "$one/build2.txt"; exit 1; }
+d=$(ls -d "$one"/h100/param_ref/*/ | head -1)
+pa=$(awk '$1 == "paramAddr" { print $2 }' "$d/meta.txt"); gb=$(awk '$1 == "globalBase" { print $2 }' "$d/meta.txt")
+[ -n "$pa" ] && [ "$pa" -gt "$gb" ] || { echo "param_ref: no parameter block past the image's base"; exit 1; }
+n=$((pa - gb))
+for f in global.bin final.bin; do head -c "$n" "$d/$f" > "$d/$f.cut" && mv "$d/$f.cut" "$d/$f"; done
+awk -v n="$n" '$1 == "globalSize" { print $1, n; next } { print }' "$d/meta.txt" > "$d/meta.cut" && mv "$d/meta.cut" "$d/meta.txt"
+awk -v n="$n" '$1 == "finalSize" { print $1, n; next } { print }' "$d/final.txt" > "$d/final.cut" && mv "$d/final.cut" "$d/final.txt"
+emu > "$one/param.txt" 2>&1 || true
+grep -q "BIT-EXACT" "$one/param.txt" ||
+  { echo "lift-run on the emulated H100: param_ref, its parameter block cut from the image, not bit-exact"; tail -5 "$one/param.txt"; exit 1; }
+grep -v "^paramAddr " "$d/meta.txt" > "$d/meta.cut" && mv "$d/meta.cut" "$d/meta.txt"
+if emu > "$one/param-none.txt" 2>&1 && grep -q "BIT-EXACT" "$one/param-none.txt"; then
+  echo "lift-run: param_ref bit-exact without the parameter block's address: it does not read the block there"; exit 1
+fi
+echo "lift-run: param_ref bit-exact with its parameter block cut from the image, read at its address; failed without it"
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
   tar czf "$ARMADA_ARTIFACTS/lift-exports.tgz" -C "$out" .

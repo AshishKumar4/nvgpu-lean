@@ -22,7 +22,8 @@ if [ "${1:-}" = "--one" ]; then
   rm -f "$d/failed"
   threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
   if ! python3 "$here/lift.py" --threads "$threads" "$d/kernel.jsonl" > "$d/lifted.cu" 2> "$d/lift.err"; then
-    echo "not lifted: $(tail -1 "$d/lift.err" | cut -c1-300)" > "$d/failed"; exit 0
+    # The forms the lifter refused (its error's first line), else its last line.
+    echo "not lifted: $( { grep -m1 'not lifted; forms' "$d/lift.err" || tail -1 "$d/lift.err"; } | cut -c1-300)" > "$d/failed"; exit 0
   fi
   for arch in "$@"; do
     # shellcheck disable=SC2086

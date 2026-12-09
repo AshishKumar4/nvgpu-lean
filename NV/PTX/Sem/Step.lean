@@ -463,6 +463,10 @@ def cvtFloat : X (Effect Thread) := do
     let sf ← if pi.args.size > scaleArg then rd e t pi scaleArg .b16 else pure 0x7F7F
     return (if flag .scaledN1Ue8m0 then sf &&& 0xFF else (sf >>> (8 * lane).toUInt64) &&& 0xFF).toNat
   let conv (fs fd : Format) (r : Rounding) (scaleArg lane : Nat) (x : Nat) : X Nat := do
+    -- bfloat16 to binary32 with no modifier is the word's upper half: ptxas emits a 16-bit shift
+    -- (`SHF.L.U32 Rd, Ra, 0x10, RZ` on sm_90a and sm_100a, tests/diff/cvtmm.ptx), so a NaN keeps
+    -- its sign and payload, which `NV.Num.cvt`'s canonical NaN does not.
+    if fs == .bf16 && fd == .f32 && !scaled && o == ({} : NV.Num.CvtOpts) then return (x % 2 ^ 16) * 2 ^ 16
     if !scaled then return NV.Num.cvt fs fd r o x
     return NV.Num.cvtScaled fs fd r o (← scaleOf scaleArg lane) (fd.width < fs.width)
       (flag .scaledN1Ue8m0) x
@@ -509,7 +513,10 @@ def cvtFloat : X (Effect Thread) := do
       let r ← match rnd? with
         | some r => pure r
         | none => if fd.width ≥ fs.width then pure .rn else throw "narrowing cvt needs a rounding modifier"
-      set1 pi t (NV.Num.cvt fs fd r o a).toUInt64 d
+      -- bfloat16 to binary32 with no modifier is the word's upper half, a NaN's bits kept (`conv`'s rule).
+      let v := if fs == .bf16 && fd == .f32 && o == ({} : NV.Num.CvtOpts) then (a % 2 ^ 16) * 2 ^ 16
+        else NV.Num.cvt fs fd r o a
+      set1 pi t v.toUInt64 d
   -- two (or four) scalars packed into a vector: `a` lands in the upper lane (§9.7.10.24)
   | some (fd, n), some (fs, 1) =>
     let some r := rnd? | throw "packing cvt needs a rounding modifier"

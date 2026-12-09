@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/barred.ptx", "function": "barred", "grid": [1], "block": [64],
+  "buffers": [
+    { "name": "out", "bytes": 2048 },
+    { "name": "in", "bytes": 256, "init": { "gen": "uniform", "dtype": "u32", "lo": 0, "hi": 4294967295, "seed": 16 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

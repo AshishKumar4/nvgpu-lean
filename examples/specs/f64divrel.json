@@ -1,0 +1,21 @@
+{ "code": "../../tests/diff/f64divrel.ptx", "function": "f64divrel", "grid": [1], "block": [256],
+  "buffers": [
+    { "name": "out", "bytes": 4096 },
+    { "name": "in", "bytes": 256, "writes": [
+      { "offset": 0, "hex": "0000000000000000" }, { "offset": 8, "hex": "0000000000000080" },
+      { "offset": 16, "hex": "0100000000000000" }, { "offset": 24, "hex": "ffffffffffff0f00" },
+      { "offset": 32, "hex": "0000000001000000" }, { "offset": 40, "hex": "0000000000001000" },
+      { "offset": 48, "hex": "000000000000701a" }, { "offset": 56, "hex": "000000000000f03f" },
+      { "offset": 64, "hex": "010000000000f03f" }, { "offset": 72, "hex": "0000000000000840" },
+      { "offset": 80, "hex": "0000000000007065" }, { "offset": 88, "hex": "ffffffffffffef7f" },
+      { "offset": 96, "hex": "000000000000e07f" }, { "offset": 104, "hex": "000000000000f07f" },
+      { "offset": 112, "hex": "000000000000f87f" }, { "offset": 120, "hex": "0000000000007081" },
+      { "offset": 128, "hex": "0000000000000000" }, { "offset": 136, "hex": "0000000000000080" },
+      { "offset": 144, "hex": "0100000000000000" }, { "offset": 152, "hex": "ffffffffffff0f00" },
+      { "offset": 160, "hex": "0000000001000000" }, { "offset": 168, "hex": "0000000000001000" },
+      { "offset": 176, "hex": "000000000000701a" }, { "offset": 184, "hex": "000000000000f03f" },
+      { "offset": 192, "hex": "ffffffffffffef3f" }, { "offset": 200, "hex": "00000000000008c0" },
+      { "offset": 208, "hex": "0000000000007065" }, { "offset": 216, "hex": "ffffffffffffef7f" },
+      { "offset": 224, "hex": "0000000000000800" }, { "offset": 232, "hex": "000000000000f07f" },
+      { "offset": 240, "hex": "000000000000f87f" }, { "offset": 248, "hex": "000000000000b03c" } ] } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

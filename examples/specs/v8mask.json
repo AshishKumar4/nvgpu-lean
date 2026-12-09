@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/v8mask.ptx", "function": "v8mask", "grid": [1], "block": [64],
+  "buffers": [
+    { "name": "out", "bytes": 2816 },
+    { "name": "in", "bytes": 4096, "init": { "gen": "uniform", "dtype": "u32", "lo": 0, "hi": 4000000000, "seed": 12 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

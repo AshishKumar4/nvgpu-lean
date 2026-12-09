@@ -57,6 +57,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `frontEnd.codeCaches` | 24576: 10, 49152: 25, 147456: 16 | inferred | engine | `meas`  |  |
 | `frontEnd.codePrefetchLines` | 6 | inferred | engine | `meas-h200`  |  |
 | `frontEnd.codeLaunchBytes` | 65536 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `frontEnd.codeLaunchNearBytes` | 4096 | inferred | engine | `meas` icache.txt:14, a 4 KB body cold from L2 as fast as warm |  |
+| `frontEnd.codeDramReads` | 3 | inferred | engine | `meas` icache.txt:43 and :49, code from DRAM past 64 KB |  |
 | `frontEnd.codeSharedLinesPerKCycle` | 890 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `frontEnd.takenBranchCycles` | 4 | inferred | engine | `meas-gh200`  |  |
 | `frontEnd.forwardBranchCycles` | 17 | inferred | engine | `meas-gh200`  |  |
@@ -269,9 +271,9 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `OMMA` | tensor, every 6, latency 16 | inferred | engine | `fixtures`  |  |
 | `UVIMNMX` | uniform, every 2, latency 4 | inferred | engine | `analogy`  |  |
 | `UP2UR` | uniform, every 2, latency 4 | inferred (H200) | engine | `meas-h200`  |  |
-| `FADD2` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
-| `FMUL2` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
-| `FFMA2` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
+| `FADD2` | fmalite, every 2, latency 4 | inferred | engine | `cuda-best-practices` §12.1.1 Table 5, compute capabilities 10.0 to 12.1: 32-bit floating-point add, multiply, multiply-add, 128 results per clock per SM, two a paired instruction's lane |  |
+| `FMUL2` | fmalite, every 2, latency 4 | inferred | engine | `cuda-best-practices` §12.1.1 Table 5, compute capabilities 10.0 to 12.1: 32-bit floating-point add, multiply, multiply-add, 128 results per clock per SM, two a paired instruction's lane |  |
+| `FFMA2` | fmalite, every 2, latency 4 | inferred | engine | `cuda-best-practices` §12.1.1 Table 5, compute capabilities 10.0 to 12.1: 32-bit floating-point add, multiply, multiply-add, 128 results per clock per SM, two a paired instruction's lane |  |
 | `FHADD` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
 | `FHFMA` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
 | `UTCHMMA` | gmma, every 1 | inferred (H800 PCIe) | engine | `luo2024` Tables VIII–X |  |
@@ -330,7 +332,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.gpcLinkBytesPerCycle` | 690 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.xbarWriteBytesPerCycle` | 32 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.xbarRedBytesPerCycle` | 25 | inferred (GH200) | engine | `meas-gh200`  |  |
-| `mem.l2RedF32BytesPerSec` | 6927000000000 | inferred (H200) | engine | `meas-h200`  |  |
+| `mem.l2RedF32BytesPerSec` | 4750100000000 | measured | engine | `meas` b200/out/red.txt: kind=f32 alone |  |
 | `mem.l2AtomicCycles` | 258 | measured | engine | `meas`  |  |
 | `mem.dsmemBytesPerCycle` | 16 | inferred (H800 PCIe) | engine | `luo2024` §IV-E, Fig. 8: SM-to-SM throughput peaks near 3.27 TB/s at cluster size 2 |  |
 | `mem.smemCarveoutsKB` | 0, 8, 16, 32, 64, 100, 132, 164, 196, 228 | inferred | engine | `cuda-guide` §5.1.3 Table 35, compute capability 9.0 |  |
@@ -360,6 +362,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `tensor.wgmmaPipeSharePermille` | 0 | documented | engine | `ptx-isa-9.5` §9.7.15: wgmma needs sm_90a |  |
 | `tensor.tcgen05Latency` | 214 | inferred | engine | `meas`  |  |
 | `tensor.tmemLatency` | 3 | inferred | engine | `meas`  |  |
+| `tensor.tcgen05MinCycles` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
 
 ## Synchronization (cycles unless the name says otherwise)
 

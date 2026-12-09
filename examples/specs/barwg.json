@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/barwg.ptx", "function": "barwg", "grid": [1], "block": [256],
+  "buffers": [
+    { "name": "out", "bytes": 3072 },
+    { "name": "in", "bytes": 1024, "init": { "gen": "uniform", "dtype": "u32", "lo": 0, "hi": 4294967295, "seed": 17 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

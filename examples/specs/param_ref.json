@@ -1,0 +1,4 @@
+{ "code": "param_ref.cu", "function": "param_ref", "grid": [1], "block": [32],
+  "buffers": [ { "name": "out", "bytes": 128 } ],
+  "params": [ { "ordinal": 0, "hex": "6400000065000000660000006700000068000000690000006a0000006b0000006c0000006d0000006e0000006f00000070000000710000007200000073000000" }, { "ordinal": 1, "ptr": "out" } ],
+  "expect": [ { "buffer": "out", "file": "param_ref.expected.bin" } ] }

@@ -43,8 +43,9 @@ def pipeRow (c : Counters) : String × Nat :=
   (s!"{name} pipe", v)
 
 /-- The run's work per resource (its counters) as the cycles that resource needs at its rate
-(`NV.Bounds.Part`): DRAM, the L2 slices, the busiest sub-partition's issue (one instruction a
-cycle), the busiest tensor core's multiply-adds and its operand reads from shared memory, and the
+(`NV.Bounds.Part`): DRAM, the L2 slices together and the busiest alone, the busiest GPC link
+from the L2, the busiest sub-partition's issue (one instruction a cycle), the busiest tensor core's
+multiply-adds and its operand reads from shared memory, and the
 busiest sub-partition pipe (its input port's cycles: `MUFU` on `xu`, say); the binding one is the
 largest. A run far above every term is
 bound by latency (its dependent chains), not by a resource. -/
@@ -52,9 +53,18 @@ def binding (p : Params) (c : Counters) : String := Id.run do
   let m := c.memory
   let dram := m.dramReadBytes + m.dramWriteBytes
   let l2 := (m.l2ReadSectors + m.l2WriteSectors + m.l2AtomSectors) * p.mem.sectorBytes.value
+  -- The busiest slice's sectors at one slice's rate: above the slices' share, an uneven load binds
+  -- before their sum does. Each partition's slices serve its own SMs' reads (far lines through
+  -- their copies), so SMs split unevenly between the partitions load one partition's slices more;
+  -- so do the line hash's uneven spread and one hot line. The busiest GPC link's bytes at one
+  -- link's rate likewise.
+  let slice := { (NV.Bounds.Part.l2 p).capacity with instances := 1 }
+  let gpc := { (NV.Bounds.Part.gpcIn p).capacity with instances := 1 }
   let rows : List (String × Nat) := [
     ("DRAM", (NV.Bounds.Part.dram p).capacity.minCycles dram),
     ("L2", (NV.Bounds.Part.l2 p).capacity.minCycles l2),
+    ("L2 busiest slice", slice.minCycles (m.l2SliceMaxSectors * p.mem.sectorBytes.value)),
+    ("busiest GPC link", gpc.minCycles m.gpcLinkMaxBytes),
     ("issue", c.issueMax),
     ("tensor", c.tensorBusyMax),
     ("tensor operands", c.memory.tensorPortMax),

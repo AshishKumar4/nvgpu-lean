@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <nvml.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #define CK(x) do { nvmlReturn_t r_ = (x); if (r_ != NVML_SUCCESS) { \
   fprintf(stderr, "%s: %s\n", #x, nvmlErrorString(r_)); return 1; } } while (0)
@@ -21,9 +22,15 @@ int main(void) {
   CK(nvmlDeviceGetMemoryInfo(d, &m));
   int major, minor;
   CK(nvmlDeviceGetCudaComputeCapability(d, &major, &minor));
-  unsigned np = 8;
-  nvmlProcessInfo_t ps[8];
+  // The processes using the emulated GPU are every one on the machine (a shared machine runs others):
+  // counted first, then listed, as NVML's callers do.
+  unsigned np = 0;
+  nvmlReturn_t pr = nvmlDeviceGetComputeRunningProcesses(d, &np, NULL);
+  if (pr != NVML_ERROR_INSUFFICIENT_SIZE) CK(pr);
+  nvmlProcessInfo_t *ps = calloc(np + 1, sizeof *ps);
+  np += 1;
   CK(nvmlDeviceGetComputeRunningProcesses(d, &np, ps));
+  free(ps);
   unsigned temp;
   nvmlReturn_t t = nvmlDeviceGetTemperature(d, NVML_TEMPERATURE_GPU, &temp);
   printf("%u device: %s, compute %d.%d, %llu of %llu MiB used, %u processes, temperature %s\n", n,

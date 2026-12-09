@@ -294,6 +294,7 @@ CUresult CUDAAPI cuGraphAddMemAllocNode(CUgraphNode *out, CUgraph g, const CUgra
   NEED_INIT();
   CUdeviceptr a;
   CUresult r = allocRange(&a, p->bytesize, ALLOC_ALIGN, 0);
+  if (r == CUDA_SUCCESS) r = filled(r, a, p->bytesize);
   if (r != CUDA_SUCCESS) return r;
   p->dptr = a;
   CUgraphNode n = newNode(g, CU_GRAPH_NODE_TYPE_MEM_ALLOC, newOp(OP_NOP), deps, nd);

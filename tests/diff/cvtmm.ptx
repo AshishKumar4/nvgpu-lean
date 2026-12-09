@@ -1,0 +1,48 @@
+// bfloat16 widened to binary32 and binary64 (sm_100a's F2F.F32.BF16 / F2F.F64.BF16) and chains of
+// two binary32 minimums or maximums (which ptxas may fold into FMNMX3 on sm_100a), compared between
+// the PTX interpreter and the SASS simulator (Tests/SassDiff.lean) and lifted
+// (examples/specs/cvtmm.json). Lane t reads words in[3t..3t+2] = a, b, c and writes out[8t..8t+7]:
+// 0 a's low half widened to binary32, 2-3 widened to binary64, 4 min(min(a, b), c),
+// 5 max(max(a, b), c), 6 max.NaN(max.NaN(a, b), c); 1 and 7 unwritten.
+.version 9.0
+.target sm_90
+.address_size 64
+
+.visible .entry cvtmm(.param .u64 out, .param .u64 in)
+{
+  .reg .b16 h;
+  .reg .b32 t, a, b, c;
+  .reg .f32 fa, fb, fc, f, g;
+  .reg .f64 d;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 12;
+  add.s64 x, x, rd;
+  ld.global.u32 a, [x];
+  ld.global.u32 b, [x+4];
+  ld.global.u32 c, [x+8];
+  mul.wide.u32 rd, t, 32;
+  add.s64 o, o, rd;
+  cvt.u16.u32 h, a;
+  cvt.f32.bf16 f, h;
+  st.global.f32 [o], f;
+  cvt.f64.bf16 d, h;
+  st.global.f64 [o+8], d;
+  mov.b32 fa, a;
+  mov.b32 fb, b;
+  mov.b32 fc, c;
+  min.f32 g, fa, fb;
+  min.f32 g, g, fc;
+  st.global.f32 [o+16], g;
+  max.f32 g, fa, fb;
+  max.f32 g, g, fc;
+  st.global.f32 [o+20], g;
+  max.NaN.f32 g, fa, fb;
+  max.NaN.f32 g, g, fc;
+  st.global.f32 [o+24], g;
+  ret;
+}

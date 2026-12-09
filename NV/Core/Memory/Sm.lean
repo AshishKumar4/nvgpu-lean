@@ -539,7 +539,8 @@ private def sendLine (m : SmMem) (t id : Nat) (g : LineAccess) (fills : Nat) (wa
   let copy := if home != near && c.farCopies && !write && busy m g.line g.sectors true == 0 then
     some (copySlice c g.line near) else none
   let x : LineReq := { key := { sm := m.sm, req := id }, txn := txn, req := req, line := g.line,
-                       sectors := g.sectors, lanes := g.lanes, slice := slice, copy := copy, bytes := bytes }
+                       sectors := g.sectors, lanes := g.lanes, slice := slice, copy := copy, bytes := bytes,
+                       code := r.code }
   return m.send last (.line x)
 
 /-- A line of the async unit's write (bulk or tensor store, reduction) at `t`: it passes the tag

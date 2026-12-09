@@ -211,6 +211,13 @@ structure FrontEndParams where
   /-- Bytes of a kernel's code, from its start, in the SM's last code cache when its CTAs start:
   fetched during the launch. -/
   codeLaunchBytes : Fact Nat
+  /-- Bytes of a kernel's code, from its start, in every one of the SM's code caches when its CTAs
+  start, as its entry line and the prefetcher's window after it are (`codePrefetchLines`, the
+  larger of the two): the head start the first instructions find. -/
+  codeLaunchNearBytes : Fact Nat
+  /-- Code lines an SM's fetches have reading from DRAM at once (lines the L2 lacks), the others
+  waiting for one to arrive; 0 leaves them to the prefetcher's window alone. -/
+  codeDramReads : Fact Nat
   /-- Lines a cycle, in thousandths, the last code cache serves its GPC's SMs together: what it
   refills of the cache before it is shared by the GPC's SMs. -/
   codeSharedLinesPerKCycle : Fact Nat
@@ -286,6 +293,10 @@ structure TensorParams where
     { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
   /-- `tcgen05.ld`/`tcgen05.st`: cycles from the request leaving the LSU to its data. -/
   tmemLatency : Fact Nat :=
+    { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
+  /-- `tcgen05.mma`: the fewest cycles the tensor core spends on one, whatever its shape (a small
+  one's multiply-adds alone would take fewer); 0 for none, or on a part without tensor memory. -/
+  tcgen05MinCycles : Fact Nat :=
     { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
   deriving Repr, Inhabited
 

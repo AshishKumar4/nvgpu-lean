@@ -127,7 +127,8 @@ def checkOne (k : Kernel) (op : Op) (env : Env) (pc : Nat) (g : Rng) : List Stri
   let (w, g) := randomWarp regs pc g
   let (noise, g) := randomWarp regs pc g
   let (x, g) := randomWarp regs (pc + 1) g
-  let (respW, g) := g.words (32 * 4)
+  -- A memory response: up to 8 words a lane (`LDG.ENL2.256`'s two 16-byte halves).
+  let (respW, g) := g.words (32 * 8)
   let (noise2, g) := randomWarp regs (pc + 1) g
   let fp := op.fp
   let w' := mixOutside fp.reads w noise
@@ -137,11 +138,16 @@ def checkOne (k : Kernel) (op : Op) (env : Env) (pc : Nat) (g : Rng) : List Stri
   -- footprint's reads: what it reads beyond them is then visible.
   -- The footprint's reads first: the compiled forms index the view by their position.
   -- Registers past the warp's file are not locations (a reading error, `decodeAt`).
-  let cand := op.fp.reads ++ (candidates (k.code[pc]!)).filter fun
-    | .r n => n < regs || n == 255 | .ur n => n < 255 | _ => true
+  let past : SASS.Loc → Bool
+    | .r n => n ≥ regs && n != 255 | .ur n => n ≥ 255 | _ => false
+  let at_ := s!"{k.name} pc {pc} {(k.code[pc]!).full}"
+  -- A footprint read past the register file names no location (`Warp.getR` would read past its
+  -- array, a panic the check then never sees): a violation of its own, the instruction named.
+  if (op.fp.reads.filter past).size > 0 then
+    ([s!"{at_}: footprint reads past the register file {repr (op.fp.reads.filter past).toList}"], g) else
+  let cand := op.fp.reads ++ (candidates (k.code[pc]!)).filter (!past ·)
   let e := (op.out env (View.of cand w) w.blank fullMask).plain cand w
   let e' := (op.out env (View.of cand w') w'.blank fullMask).plain cand w'
-  let at_ := s!"{k.name} pc {pc} {(k.code[pc]!).full}"
   let outside (what : String) (ls : Array SASS.Loc) (allowed : Array SASS.Loc) : List String :=
     let bad := ls.filter (!allowed.contains ·)
     if bad.isEmpty then [] else [s!"{at_}: {what} {repr bad.toList}"]

@@ -55,6 +55,23 @@ def create (name : String) (base bytes : UInt64) : IO Device := do
   let p := match (← IO.getEnv "NVGPU_LEAN_CLOCK").bind String.toNat? with
     | some m => { p with clockMHz := { p.clockMHz with value := m } }
     | none => p
+  -- `NVGPU_LEAN_TCGEN05_MIN` (part/gdnfit's sweep, not a public knob): `tensor.tcgen05MinCycles` for this
+  -- run, so one build tries several floors.
+  let p := match (← IO.getEnv "NVGPU_LEAN_TCGEN05_MIN").bind String.toNat? with
+    | some m => { p with tensor := { p.tensor with tcgen05MinCycles := { p.tensor.tcgen05MinCycles with value := m } } }
+    | none => p
+  -- `NVGPU_LEAN_TMEM_LATENCY` (the same sweep's): `tensor.tmemLatency`, a tensor-memory load's cycles to
+  -- its data, whose 3 comes from a B200 bench that timed nothing (ld_lat_x1).
+  let p := match (← IO.getEnv "NVGPU_LEAN_TMEM_LATENCY").bind String.toNat? with
+    | some m => { p with tensor := { p.tensor with tmemLatency := { p.tensor.tmemLatency with value := m } } }
+    | none => p
+  -- `NVGPU_LEAN_UTCHMMA_ISSUE` (the same sweep's): cycles a `UTCHMMA` holds its sub-partition's pipe, so one
+  -- warp's MMAs issue that far apart, on the warp's own chain (the floor's time is the tensor core's, which
+  -- the chain sees only in part); the B200's back-to-back M128 N64 MMAs run 54 cycles apart (mma_rate_64).
+  let p := match (← IO.getEnv "NVGPU_LEAN_UTCHMMA_ISSUE").bind String.toNat? with
+    | some c => { p with ops := p.ops.map fun r => if r.opcode != "UTCHMMA" then r else
+        { r with timing := { r.timing with value := { r.timing.value with interval := c } } } }
+    | none => p
   return { p, machine := Machine.fresh p, global := Store.empty base bytes.toNat }
 
 /-- Numbers about the part the driver reports (`cuDeviceGetAttribute`): 0 SMs, 1 the clock in
@@ -226,8 +243,10 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
     (functional : UInt8) : IO (Device × String) := do
   let some l := launchOf d k gx gy gz bx by_ bz cx cy cz smem params (functional != 0)
     | return (d, s!"no kernel {k}")
-  -- `NVGPU_LEAN_ISSUE_TRACE`: every issued instruction to standard error (`Launch.trace`).
-  let l := { l with trace := (← IO.getEnv "NVGPU_LEAN_ISSUE_TRACE").isSome }
+  -- `NVGPU_LEAN_ISSUE_TRACE`: every issued instruction to standard error (`Launch.trace`); with
+  -- `NVGPU_LEAN_ISSUE_TRACE_SM`, that SM's alone (`Launch.traceSm`).
+  let l := { l with trace := (← IO.getEnv "NVGPU_LEAN_ISSUE_TRACE").isSome,
+                    traceSm := (← IO.getEnv "NVGPU_LEAN_ISSUE_TRACE_SM").bind String.toNat? }
   -- `NVGPU_LEAN_SPANS`: each CTA's span to standard error as it finishes (`Launch.spans`).
   let l := { l with spans := (← IO.getEnv "NVGPU_LEAN_SPANS").isSome }
   -- `NVGPU_LEAN_RACES`: the race check (`Launch.races`); its races and the timed mode's hazards
@@ -240,7 +259,10 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
   let untilCycle := (← IO.getEnv "NVGPU_LEAN_UNTIL").bind String.toNat?
   -- `NVGPU_LEAN_REPORT` (or a stop): each launch's report to standard error, as `lake exe sim` prints it.
   let reported := (← IO.getEnv "NVGPU_LEAN_REPORT").isSome || untilCycle.isSome
-  let l := { l with races := checks, workers, untilCycle }
+  -- `NVGPU_LEAN_PROGRESS`: every that many seconds of a launch, the cycle it has reached and its CTAs
+  -- done to standard error (`Launch.progressMs`).
+  let progressMs := ((← IO.getEnv "NVGPU_LEAN_PROGRESS").bind String.toNat?).getD 0 * 1000
+  let l := { l with races := checks, workers, untilCycle, progressMs }
   let kernel := l.kernel
   -- `NVGPU_LEAN_LAUNCH_CACHE`: a launch whose result is recorded is not simulated (`Cache`); not
   -- with the trace, the spans or the race check, whose output a recorded result does not hold, nor

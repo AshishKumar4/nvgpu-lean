@@ -1,0 +1,31 @@
+// The binary64 mma.sync of m8n8k4 (DMMA.884 on sm_80 and sm_90, DMMA.8x8x4 on sm_100), compared
+// between the PTX interpreter and the SASS simulator (Tests/SassDiff.lean), and lifted
+// (examples/specs/dmma884.json). Lane t loads its A, B and two C doubles from in[4t..4t+3] and
+// stores its two D doubles to out[2t], out[2t + 1].
+.version 9.0
+.target sm_80
+.address_size 64
+
+.visible .entry dmma884(.param .u64 out, .param .u64 in)
+{
+  .reg .f64 a, b, c0, c1, d0, d1;
+  .reg .b32 t;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 32;
+  add.s64 x, x, rd;
+  ld.global.f64 a, [x];
+  ld.global.f64 b, [x+8];
+  ld.global.f64 c0, [x+16];
+  ld.global.f64 c1, [x+24];
+  mma.sync.aligned.m8n8k4.row.col.f64.f64.f64.f64 {d0, d1}, {a}, {b}, {c0, c1};
+  mul.wide.u32 rd, t, 16;
+  add.s64 o, o, rd;
+  st.global.f64 [o], d0;
+  st.global.f64 [o+8], d1;
+  ret;
+}

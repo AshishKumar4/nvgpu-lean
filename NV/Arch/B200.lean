@@ -106,7 +106,12 @@ def b200 : Params := {
   maxClusterCtas := doc 16 "blackwell-tuning" "§1.4.1.2: B200 allows a nonportable cluster size of 16"
   regFile
   frontEnd := { frontEnd with
-    codeCaches := inferred [(24576, 10), (49152, 25), (147456, 16)] "meas" "" "" }
+    codeCaches := inferred [(24576, 10), (49152, 25), (147456, 16)] "meas" "" ""
+    -- The B200's icache rows (`measurements/b200/out/icache.txt`): a cold pass from L2 as fast as a
+    -- warm one up to 4 KB, and code from DRAM past the launch's 64 KB streaming at about 140
+    -- cycles a line where L2's streams at 24.
+    codeLaunchNearBytes := inferred 4096 "meas" "icache.txt:14, a 4 KB body cold from L2 as fast as warm" ""
+    codeDramReads := inferred 3 "meas" "icache.txt:43 and :49, code from DRAM past 64 KB" "" }
   barrierCycles := onH200 barrierCycles
   barrierArrivalCycles := onH200 barrierArrivalCycles
   ops := ((((ops : Array OpRule) ++ BlackwellRTX.added).map fun (r : OpRule) =>
@@ -138,8 +143,9 @@ def b200 : Params := {
       ""
     l2Slices := measOn 192 ""
       ""
-    l2RedF32BytesPerSec := inferred 6927000000000 "meas-h200" ""
-      "" (some "H200")
+    -- The B200's own red.cu row, as the H200's fact is its: f32 reductions alone, 4750.1 GB/s
+    -- (the H200's doubled, 6927, overstated it by 46%).
+    l2RedF32BytesPerSec := measOn 4750100000000 "b200/out/red.txt: kind=f32 alone"
     -- A relaxed atomic round trip runs 886 cycles on the B200 against the model's 628 at the
     -- far hit's latency: the atomic unit holds it the difference (sync.txt; reductions likewise).
     l2AtomicCycles := measOn 258 ""
