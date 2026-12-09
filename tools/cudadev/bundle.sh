@@ -2,7 +2,7 @@
 # A relocatable copy of the emulated device for machines without this repository: the driver,
 # NVML, NCCL and nvidia-smi (build.sh), the Lean libraries they load, the toolkit's ptxas, cuobjdump
 # and nvdisasm (which every cuobjdump runs, from PATH) and the two other cuobjdumps the driver lists cubins with (cuobjdump.sh), jax_mesh.py,
-# and env.sh, which points a shell at them:
+# the accelerated mode's lifter (lift/), and env.sh, which points a shell at them:
 #   sh tools/cudadev/bundle.sh OUT.tar.gz          # CUDA: the toolkit (default /usr/local/cuda)
 #   tar xzf OUT.tar.gz && . nvgpu-lean/env.sh       # NVGPU_LEAN_GPU defaults to h100x2
 #   python PROGRAM.py                              # JAX sees the emulated GPUs (python/sitecustomize.py)
@@ -51,7 +51,16 @@ export NVGPU_LEAN_CUDA="$here/cuda"
 export NVGPU_LEAN_CUOBJDUMP_OLD="$here/cuobjdump-12.8/cuobjdump"
 export NVGPU_LEAN_CUOBJDUMP_NEW="$here/cuobjdump-13.5/cuobjdump"
 export NVGPU_LEAN_CACHE="${NVGPU_LEAN_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/nvgpu-lean}"
+# The accelerated mode (NVGPU_LEAN_ACCEL=sm_86 and the like, on a machine with a GPU): the lifter is here;
+# nvcc is the host's (NVGPU_LEAN_ACCEL_NVCC, NVGPU_LEAN_ACCEL_NVCC_FLAGS), and so is its libcuda
+# (NVGPU_LEAN_ACCEL_LIBRARY_PATH).
+export NVGPU_LEAN_LIFT="${NVGPU_LEAN_LIFT:-$here/lift}"
 ENV
+# The accelerated mode's lifter and harness sources (NVGPU_LEAN_ACCEL; NVGPU_LEAN_LIFT names them), with the
+# special-function tables generated here, where the repository's NV/Num/MufuTables.lean is.
+mkdir -p "$b/lift"
+cp "$root/tools/lift/lift.py" "$root/tools/lift/rt.cuh" "$root/tools/lift/main.cu" "$b/lift/"
+(cd "$root" && python3 tools/lift/lift.py --tables "$b/lift/mufu_tables.cuh")
 git -C "$root" rev-parse HEAD > "$b/VERSION"
 rm -rf "$stage/fetch"
 tar czf "$out" -C "$stage" nvgpu-lean
