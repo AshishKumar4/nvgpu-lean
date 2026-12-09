@@ -30,6 +30,9 @@ done < "$work/several"
 grep -v -F -f "$work/several" "$work/manifest" > "$work/single" || true
 while read -r file src arch flags; do
   bin="$work/$(basename "$src" .cu)-$arch"
+  # An architecture-specific target (`-arch=sm_100a`) as its SASS alone: CUDA 13's nvcc also embeds generic PTX for
+  # the `-arch` shorthand (compute_100), which cannot hold the target's own instructions (tcgen05): ptxas refuses it.
+  flags=$(echo $flags | sed 's/-arch=sm_\([0-9]*a\)/-gencode arch=compute_\1,code=sm_\1/')
   [ -x "$bin" ] || "$nvcc" $flags -o "$bin" "$src" -lcuda
   # The clocks while the bench runs: sampled once a second, the median kept.
   ( while true; do nvidia-smi --query-gpu=clocks.sm,clocks.mem --format=csv,noheader,nounits | head -1; sleep 1; done ) > "$work/clocks" &
