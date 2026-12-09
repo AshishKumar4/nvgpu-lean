@@ -1,11 +1,12 @@
 # JAX on meshes of emulated devices (tools/cudadev/mesh_check.py): two H100s and eight B200s are
 # each seen, run jitted programs and pass arrays between them; pmap and shard_map match one device
 # bit for bit, and collectives (psum, all_gather, psum_scatter, ppermute, all_to_all) run on the
-# emulated NCCL. NVML (nvidia-smi -L) lists every device.
+# emulated NCCL. NVML (nvidia-smi -L) lists every device. The bundle runs the same with env.sh alone, and its
+# emulator serves a program exported in a CPU process.
 CUDA="$HOME/cuda" sh tools/cudadev/build.sh > /dev/null
 dir=$(pwd)/.lake/build/cudadev
 python3 -m venv "$HOME/jax12env"
-"$HOME/jax12env/bin/pip" install -q "jax[cuda12]==0.12.0.1"
+"$HOME/jax12env/bin/pip" install -q "jax[cuda12]==0.12.0.1" flatbuffers  # flatbuffers: jax.export serialization
 for gpu in h100x2 b200x8; do
   echo "== $gpu"
   LD_LIBRARY_PATH="$dir" NVGPU_LEAN_GPU=$gpu "$dir/nvidia-smi" -L
@@ -26,3 +27,20 @@ x=$(mktemp -d); tar xzf /tmp/nvgpu-lean-bundle.tar.gz -C "$x"; cp tools/cudadev/
 echo "== bundle on h100x2: $(du -sh /tmp/nvgpu-lean-bundle.tar.gz | cut -f1)"
 (cd "$x" && env -i HOME="$HOME" PATH=/usr/bin:/bin sh -c ". nvgpu-lean/env.sh && nvidia-smi -L && '$HOME/jax12env/bin/python' mesh_check.py") 2> err.txt ||
   { tail -40 err.txt; exit 1; }
+# The bundle's emulator (python/emulator.py) from a process with no GPU (JAX on the CPU alone, no env.sh):
+# a program exported for CUDA there runs on an emulated H100 by its server and agrees with the CPU's (its
+# product at full fp32: a GPU's default takes TF32).
+echo "== emulator from a CPU process"
+(cd "$x" && env -i HOME="$HOME" PATH=/usr/bin:/bin JAX_PLATFORMS=cpu "$HOME/jax12env/bin/python" -c "
+import sys
+sys.path.insert(0, 'nvgpu-lean/python')
+import jax, numpy as np
+from jax import export
+from emulator import Emulator
+f = jax.jit(lambda a, b: jax.nn.softmax(jax.numpy.dot(a, b, precision='highest'), axis=-1))
+rng = np.random.default_rng(0)
+a, b = rng.standard_normal((64, 32), np.float32), rng.standard_normal((32, 48), np.float32)
+served = Emulator.for_target('sm_90a').run(export.export(f, platforms=('cuda',))(a, b).serialize(), [a, b])[0]
+np.testing.assert_allclose(served, f(a, b), rtol=1e-4, atol=1e-7)
+print('served on the emulated H100 from a CPU process: within 1e-4 of the CPU')
+") 2> err.txt || { tail -40 err.txt; exit 1; }

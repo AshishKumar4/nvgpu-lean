@@ -10,7 +10,8 @@ ptxas compiled it, on the simulator, where Pallas's interpreter would run its Py
 The server runs functional launches (NVGPU_LEAN_TIMED=1 in its environment: timed, each reply then
 carrying the program's simulated nanoseconds); its modules and launch results cache where NVGPU_LEAN_CACHE and
 NVGPU_LEAN_LAUNCH_CACHE say, so a program run before simulates nothing. Requests and replies are pickled
-frames, each behind its 8-byte length: {"key", "program" (the first time a key is sent), "args"} and
+frames, each behind its 8-byte length (both sides need `flatbuffers`, which jax.export's serialization
+imports): {"key", "program" (the first time a key is sent), "args"} and
 {"outputs", "seconds", "device_ns"} or {"error"}.
 """
 
