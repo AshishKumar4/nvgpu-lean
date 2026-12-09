@@ -178,11 +178,31 @@ inductive SmEv where
   deriving Inhabited
 
 /-- Where the CTAs of clusters run: `(cluster, rank)` ↦ `(sm, cta)`, and back. The engine places
-CTAs; the SMs only read it. -/
+CTAs; the SMs only read it. In a launch without clusters (`solo`) each CTA is its own cluster of
+one, its only rank itself: nothing is kept, so the directory the master sends every worker each
+quantum does not grow with the launch's CTAs. -/
 structure Directory where
   slot : Std.HashMap (Nat × Nat) (Nat × Nat) := {}
   rank : Std.HashMap (Nat × Nat) (Nat × Nat) := {}
+  solo : Bool := false
   deriving Inhabited
+
+namespace Directory
+
+/-- CTA `cta` of SM `sm` is rank `rank` of cluster `cluster`. -/
+def add (d : Directory) (cluster rank sm cta : Nat) : Directory :=
+  if d.solo then d else
+  let { slot, rank := ranks, solo } := d
+  { slot := slot.insert (cluster, rank) (sm, cta), rank := ranks.insert (sm, cta) (cluster, rank), solo }
+
+/-- CTA `cta` of SM `sm` has finished: no peer reaches it, while its rank stays known for its own
+requests still in flight. -/
+def remove (d : Directory) (sm cta : Nat) : Directory :=
+  match d.rank.get? (sm, cta) with
+  | some k => { d with slot := d.slot.erase k }
+  | none => d
+
+end Directory
 
 structure SmMem where
   cfg : Config
@@ -248,9 +268,11 @@ def init (c : Config) (sm : Nat) : SmMem :=
 
 /-- CTA `cta` starts with `bytes` of shared memory. -/
 def addCta (m : SmMem) (cta bytes : Nat) (init : Array (Nat × UInt32) := #[]) (reserved := 0) : SmMem :=
-  let sh := m.shared ++ Array.replicate (cta + 1 - m.shared.size) (Store.empty 0 0)
   let s := init.foldl (fun s (off, w) => if off + 4 ≤ bytes then s.writeWord off w else s) (Store.empty 0 bytes)
-  { m with shared := sh.set! cta s,
+  -- Grown within the update: grown before it, while the record still held it, the SM's every CTA's
+  -- shared memory was copied for each CTA.
+  let n := m.shared.size
+  { m with shared := (m.shared ++ Array.replicate (cta + 1 - n) (Store.empty 0 0)).set! cta s,
            race := if m.cfg.races then m.race.newCta cta reserved else m.race }
 
 /-- Warp `slot` of CTA `cta` starts, each lane with `bytes` of local memory. -/
@@ -595,7 +617,7 @@ def issueCode (m : SmMem) (t : Nat) (o : Origin) (addr : Nat) : SmMem × Nat :=
 offsets in that CTA's window. -/
 def clusterParts (dir : Directory) (sm cta : Nat) (req : Req) (space := Space.shared) :
     Except String (Array (Nat × Nat × Array Nat × Req)) := do
-  let some (cl, _) := dir.rank.get? (sm, cta)
+  let some (cl, _) := if dir.solo then some (0, 0) else dir.rank.get? (sm, cta)
     | throw s!"shared::cluster access from a CTA with no cluster rank"
   let mut groups : Array (Nat × Array Nat) := #[]
   for lane in [0:req.addrs.size] do
@@ -605,7 +627,7 @@ def clusterParts (dir : Directory) (sm cta : Nat) (req : Req) (space := Space.sh
       | some i => groups := groups.modify i fun (k, ls) => (k, ls.push lane)
       | none => groups := groups.push (k, #[lane])
   groups.mapM fun (k, lanes) => do
-    let some (psm, pcta) := dir.slot.get? (cl, k)
+    let some (psm, pcta) := if dir.solo then (if k == 0 then some (sm, cta) else none) else dir.slot.get? (cl, k)
       | throw s!"shared::cluster access to rank {k}, not in the cluster"
     let addrs := (List.range req.addrs.size).toArray.map fun l =>
       if lanes.contains l then req.addrs[l]!.map clusterOffset else none

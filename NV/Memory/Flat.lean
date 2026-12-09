@@ -303,13 +303,18 @@ def deliverLanes (m : Flat) (slot id : Nat) (lanes : List Nat) : Except String (
     let qs := m.queue slot
     deliverLanesGo slot id qs ((qs.take i).filter (mayBlock lanes · q)) m q [] [] lanes
 
-/-- A new issuer slot, with nothing in flight. -/
-def addSlot (m : Flat) : Flat × Nat := ({ m with queues := m.queues.push [] }, m.queues.size)
+/-- A new issuer slot, with nothing in flight. (Its index is read first: read after the push, it
+would keep the old array alive, and the push would copy every slot's queue.) -/
+def addSlot (m : Flat) : Flat × Nat :=
+  let i := m.queues.size
+  ({ m with queues := m.queues.push [] }, i)
 
 /-- A new CTA's shared memory: `size` zero bytes. -/
 def addCta (m : Flat) (size : Nat) (init : Array (Nat × UInt32) := #[]) : Flat × Nat :=
   let s := init.foldl (fun s (off, w) => if off + 4 ≤ size then s.writeWord off w else s) (Store.empty 0 size)
-  ({ m with shared := m.shared.push s }, m.shared.size)
+  -- The index first, as `addSlot`'s: every CTA of a launch is added, so a copy here is quadratic.
+  let i := m.shared.size
+  ({ m with shared := m.shared.push s }, i)
 
 /-- A fence: the issuer must have nothing in flight. -/
 def fence (m : Flat) (slot : Nat) : Except String Flat :=

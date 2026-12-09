@@ -119,16 +119,13 @@ def counters (m : MemSys) : Counters := m.sms.foldl (fun k s => k.add s.counters
 def addCta (m : MemSys) (sm cta cluster rank bytes : Nat) (init : Array (Nat × UInt32) := #[])
     (reserved := 0) : MemSys :=
   { m with sms := m.sms.modify sm (·.addCta cta bytes init reserved), l2 := m.l2.addCta sm cta bytes init,
-           dir := { slot := m.dir.slot.insert (cluster, rank) (sm, cta),
-                    rank := m.dir.rank.insert (sm, cta) (cluster, rank) } }
+           dir := m.dir.add cluster rank sm cta }
 
 /-- The L2 side's and the directory's part of `addCta`, for a CTA an SM placed on its own copy of
 the memory system during a quantum. -/
 def addCtaL2 (m : MemSys) (sm cta cluster rank bytes : Nat) (init : Array (Nat × UInt32) := #[]) :
     MemSys :=
-  { m with l2 := m.l2.addCta sm cta bytes init,
-           dir := { slot := m.dir.slot.insert (cluster, rank) (sm, cta),
-                    rank := m.dir.rank.insert (sm, cta) (cluster, rank) } }
+  { m with l2 := m.l2.addCta sm cta bytes init, dir := m.dir.add cluster rank sm cta }
 
 /-- Warp `slot` of CTA `cta` starts on `sm`, each lane with `bytes` of local memory. -/
 def addWarp (m : MemSys) (sm cta slot bytes : Nat) : MemSys :=
@@ -138,10 +135,7 @@ def addWarp (m : MemSys) (sm cta slot bytes : Nat) : MemSys :=
 delivered. Its cluster rank stays known for those requests (a `shared::cluster` request it issued
 before its warps exited, routed after), while no other CTA reaches it any more; a CTA's index on its SM is not reused. -/
 def removeCta (m : MemSys) (sm cta : Nat) : MemSys :=
-  let dir := match m.dir.rank.get? (sm, cta) with
-    | some k => { m.dir with slot := m.dir.slot.erase k }
-    | none => m.dir
-  { m with sms := m.sms.modify sm (·.removeCta cta), dir }
+  { m with sms := m.sms.modify sm (·.removeCta cta), dir := m.dir.remove sm cta }
 
 def accepts (m : MemSys) (sm smsp queue : Nat) : Bool := m.sms[sm]!.accepts smsp queue
 

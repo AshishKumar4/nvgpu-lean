@@ -892,6 +892,8 @@ private structure St where
   /-- The functional mode over several workers: the global atomics its warps issued this quantum
   (warp slot, CTA slot, request), for the master. -/
   atoms : Array (Nat × Nat × Req) := #[]
+  /-- CTAs that finished this quantum (SM, CTA slot), for the master's directory. -/
+  exited : Array (Nat × Nat) := #[]
   deriving Inhabited
 
 /-- Place CTA `id` on SM `si`, its warps ready at `start`: the SM and the memory system after. A
@@ -969,6 +971,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
   let mut traces := st.traces
   let mut landedIds := st.landedIds
   let mut atoms := st.atoms
+  let mut finished := st.exited
   let tkey (c : Ctx) : Nat := ctaLinear c * nWarps + c.warp
   -- The next cycle at which anything can happen.
   let mut tn : Option Nat := wbs.minKey?
@@ -977,8 +980,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
   if sms[focus]!.resident > 0 then
     let n := sms[focus]!.next
     tn := some (match tn with | some x => min x n | none => n)
+  -- The state is rebuilt whole, never from `st`, here and at the end: a field read back from `st`
+  -- would keep `st` and so every field alive through the step, and each change to the SM's record
+  -- or its memory side would copy them, with everything kept of the launch.
   let unchanged : St :=
-    { st with sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms }
+    { phases, sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms, exited := finished }
   let some tNext := tn | return .ok (unchanged, false)
   if tNext ≥ stop then return .ok (unchanged, false)
   if tNext ≥ t + never then
@@ -1713,6 +1719,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           sm := { sm with resident := sm.resident - 1 }
           doneCtas := doneCtas + 1
           mem := mem.removeCta si ci
+          finished := finished.push (si, ci)
           c := { c with cycles := max c.cycles (t + 1) }
           -- A CTA reserved for this SM starts in the freed slot.
           if !reserved.isEmpty then
@@ -1758,7 +1765,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
     sm := { sm with next := if issued then t + 1 else wake }
     sms := sms.set! si sm
   let final : St :=
-    { st with sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms }
+    { phases, sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms, exited := finished }
   return .ok (final, true)
 
 /-- Phase A of a quantum for SMs `ids`, one after another on one copy of the SMs and the memory
@@ -1769,8 +1776,12 @@ private def runGroup (kit : Kit) (ids : Array Nat) (stop : Nat) (sms : Array Sm)
   let mut sms := sms
   let mut mem := mem
   let mut out := #[]
+  let mut states := states
   for j in [0:ids.size] do
-    let mut st := { states[j]! with sms, mem }
+    -- Taken from the array, so its fields are the step's alone.
+    let st0 := states[j]!
+    states := states.set! j default
+    let mut st := { st0 with sms, mem }
     sms := #[]; mem := default
     -- Each step moves the SM's time forward; the bound only guards a defect.
     for _ in [0:4000000000] do
@@ -1838,6 +1849,8 @@ private structure SmReport where
   clusterLog : Array (Nat × Nat × Bool)
   /-- Its warps' global atomics, for the master (`St.atoms`). -/
   atoms : Array (Nat × Nat × Req) := #[]
+  /-- Its CTAs that finished (`St.exited`), which the master's directory drops. -/
+  exited : Array (Nat × Nat) := #[]
   /-- Its refills from the last code cache this quantum (`Sm.codeRefills`), and its constant
   cache misses (`Sm.constMisses`). -/
   codeRefills : Nat := 0
@@ -1871,10 +1884,14 @@ private def Worker.step (kit : Kit) (w : Worker) (cmd : Cmd) : Except String (Wo
     return (w, { final := (Array.range w.ids.size).map fun j =>
                    let si := w.ids[j]!
                    (si, w.sms[si]!, w.mem.sms[si]!, w.runs[j]!) })
-  let mut mem := (w.mem.atQuantum cmd.global cmd.dir cmd.start).deliverAnswers cmd.answers
-  let mut sms := w.sms
-  let mut runs := w.runs
-  let mut phases := w.phases
+  -- The worker taken apart, so nothing it holds is shared while it changes: an SM's record, or its
+  -- memory side's, changed while the worker still held it would be copied, each quantum, with
+  -- everything it has kept of the launch (its slots, its CTAs' shared memory).
+  let { ids, sms, mem, runs, phases } := w
+  let mut mem := (mem.atQuantum cmd.global cmd.dir cmd.start).deliverAnswers cmd.answers
+  let mut sms := sms
+  let mut runs := runs
+  let mut phases := phases
   -- Global atomics the master performed: their warps go on.
   for (si, slot, resp) in cmd.atomAnswers do
     let sm := sms[si]!
@@ -1882,51 +1899,55 @@ private def Worker.step (kit : Kit) (w : Worker) (cmd : Cmd) : Except String (Wo
     if let some wb := x.atomWb then
       let x' : Slot := { x with w := wb resp x.w, atomWb := none, readyAt := cmd.t }
       sms := sms.set! si { sm with slots := sm.slots.set! slot x', next := min sm.next cmd.t }
-  -- A completed cluster phase lets its waiting warps on.
+  -- A completed cluster phase lets its waiting warps on. Only live warps wait or count: an SM's
+  -- live warps are its sub-partitions' lists (`bySmsp`), while its slots hold every warp it ran.
   for (cid, phase, release) in cmd.releases do
     phases := phases.set! cid phase
-    for si in w.ids do
-      let sm := sms[si]!
-      let mut slots := sm.slots
+    for si in ids do
+      let members := ((sms[si]!.bySmsp.foldl (· ++ ·) #[]).qsort (· < ·)).filter fun i =>
+        clusterOfDims sms[si]!.slots[i]!.env.ctx kit.cluster == cid
+      if members.isEmpty then continue
+      let mut sm := sms[si]!
+      sms := sms.set! si default
       let mut woke := false
-      for i in [0:slots.size] do
-        let x := slots[i]!
-        if x.atClusterWait && clusterOfDims x.env.ctx kit.cluster == cid then
-          slots := slots.set! i { x with atClusterWait := false, readyAt := max x.readyAt release }
+      for i in members do
+        let x := sm.slots[i]!
+        if x.atClusterWait then
+          sm := { sm with slots := sm.slots.set! i { x with atClusterWait := false, readyAt := max x.readyAt release } }
           woke := true
       -- The race check: each of the cluster's CTAs here completes the phase as a CTA barrier.
-      let inCluster := (List.range slots.size).filter fun i =>
-        slots[i]!.live && clusterOfDims slots[i]!.env.ctx kit.cluster == cid
-      for cta in (inCluster.map (slots[·]!.cta)).eraseDups do
-        mem := mem.barRelease si cta Memory.RaceCheck.clusterBarId
-          (inCluster.filter (slots[·]!.cta == cta)).toArray
-      if woke then sms := sms.set! si { sm with slots, next := min sm.next release }
+      for cta in (members.toList.map (sm.slots[·]!.cta)).eraseDups do
+        mem := mem.barRelease si cta Memory.RaceCheck.clusterBarId (members.filter (sm.slots[·]!.cta == cta))
+      sms := sms.set! si (if woke then { sm with next := min sm.next release } else sm)
   -- The master's placements (it registered them with the L2 side and the directory already).
   for (si, id, start) in cmd.placements do
-    let j := w.ids.idxOf si
+    let j := ids.idxOf si
     let sm := sms[si]!
     sms := sms.set! si default
-    let (sm, m', tr) := placeCta kit sm mem si id start runs[j]!.traces
+    let tr := runs[j]!.traces
+    runs := runs.modify j fun r => { r with traces := {} }
+    let (sm, m', tr) := placeCta kit sm mem si id start tr
     sms := sms.set! si sm
     mem := m'
     runs := runs.modify j fun r => { r with traces := tr }
-  let states := (Array.range w.ids.size).map fun j =>
+  let states := (Array.range ids.size).map fun j =>
     { runs[j]! with t := max runs[j]!.t cmd.t, doneCtas := 0, phases, clusterLog := #[],
-                    reserved := ((cmd.reserved.find? (·.1 == w.ids[j]!)).map (·.2)).getD #[] }
+                    reserved := ((cmd.reserved.find? (·.1 == ids[j]!)).map (·.2)).getD #[] }
   for (si, shared) in cmd.codeShared do
     sms := sms.modify si ({ · with codeShared := shared })
   for (si, shared) in cmd.constShared do
     sms := sms.modify si ({ · with constShared := shared })
-  let (sms', mem', states) ← runGroup kit w.ids cmd.stop sms mem states
+  let (sms', mem', states) ← runGroup kit ids cmd.stop sms mem states
   -- The snapshot is dropped, so the master's global memory stays unshared; functionally it is the
-  -- store itself, handed back.
+  -- store itself, handed back. So is the directory, which the next quantum's command brings again:
+  -- kept here, it would be shared with the master's, which would copy it to place a CTA.
   let global := if kit.l.functional && !mem'.logGlobal then some mem'.global else none
   let globalLog := mem'.globalLog
-  mem := { mem'.atQuantum (Store.empty 0 0) mem'.dir mem'.start with globalLog := #[] }
+  mem := { mem'.atQuantum (Store.empty 0 0) {} mem'.start with globalLog := #[] }
   let mut reports : Array SmReport := #[]
   let mut sms' := sms'
-  for j in [0:w.ids.size] do
-    let si := w.ids[j]!
+  for j in [0:ids.size] do
+    let si := ids[j]!
     let st := states[j]!
     let (m2, o, lg) := mem.takeOutSm si
     mem := m2
@@ -1938,10 +1959,11 @@ private def Worker.step (kit : Kit) (w : Worker) (cmd : Cmd) : Except String (Wo
       | some a, some b => some (min a b) | none, x => x | a, none => a) none
     reports := reports.push { sm := si, resident := sm.resident, earliest, doneCtas := st.doneCtas,
                               returned := st.reserved, placed := st.placed,
-                              msgs := o, logs := lg, clusterLog := st.clusterLog, atoms := st.atoms,
+                              msgs := o, logs := lg, clusterLog := st.clusterLog, atoms := st.atoms, exited := st.exited,
                               codeRefills := sm.codeRefills, constMisses := sm.constMisses }
-  let runs' := states.map fun st => { st with reserved := #[], placed := #[], doneCtas := 0, atoms := #[] }
-  return ({ w with sms := sms', mem, runs := runs', phases }, { sms := reports, global, globalLog })
+  let runs' := states.map fun st =>
+    { st with reserved := #[], placed := #[], doneCtas := 0, atoms := #[], phases := #[], exited := #[] }
+  return ({ ids, sms := sms', mem, runs := runs', phases }, { sms := reports, global, globalLog })
 
 /-- How the workers run: in place, one after another, or each on its own thread. `σ` is what the
 master holds of them. -/
@@ -1987,8 +2009,13 @@ private def workerLoop (kit : Kit) (w0 : Worker) (box : Box) (wake0 : IO.Promise
     let (cmd, reply, next) ← box.get
     box.set (default, reply, next)
     wake := next
-    match Worker.step kit w cmd with
-    -- The master stops the launch and sends every worker its finish, this one included.
+    -- The worker handed over whole: kept here for an error's sake, everything it holds would be
+    -- shared during the step, and copied as the step changed it.
+    let cur := w
+    w := default
+    match Worker.step kit cur cmd with
+    -- The master stops the launch and sends every worker its finish, this one included (an empty
+    -- worker's, after an error: the master reads nothing of it).
     | .error e => reply.resolve { error := some e }
     | .ok (w', rep) =>
       w := w'
@@ -2116,6 +2143,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     | .error e => return .error e
   let mut mem := MemSys.init { Memory.Config.ofParams p (ctasPerSM * smemPerCta) with races := l.races }
     nSms global machine.l2
+  -- Without clusters each CTA is its own cluster of one (`Directory.solo`).
+  mem := { mem with dir := { solo := csize == 1 } }
   -- A module's first launch on the machine loads its code, through the L2 (inferred).
   let firstLoad := !machine.modules.contains k.module
   if firstLoad then
@@ -2349,6 +2378,10 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       for (psm, pci, cl, rk, bytes) in x.placed do
         mem := mem.addCtaL2 psm pci cl rk bytes (reservedInit p (cx * cy * cz) rk)
         ctasOn := ctasOn.modify psm (max (pci + 1))
+      -- A finished CTA leaves the directory, as it left the worker's copy when it finished: kept,
+      -- the directory would grow with the launch's CTAs, and each worker copy it each quantum.
+      for (psm, pci) in x.exited do
+        mem := { mem with dir := mem.dir.remove psm pci }
       msgs := msgs ++ x.msgs
       logs := logs ++ x.logs
       for (cid, at_, arrive) in x.clusterLog do
