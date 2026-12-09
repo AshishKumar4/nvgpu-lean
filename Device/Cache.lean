@@ -230,20 +230,28 @@ def Stores.put (s : Stores) (key : String) (bytes : ByteArray) : IO Unit := do
 /-! ## The model's own code -/
 
 /-- The model's code: the bytes of the loaded libraries it runs in (the driver, the Lean model's
-libraries, the Lean runtime), from `/proc/self/maps`. -/
+libraries, the Lean runtime), from `/proc/self/maps`. A library replaced on disk while it is loaded
+(an install upgraded under a running process, `(deleted)` in its line) is read as loaded, through
+`/proc/self/map_files`. -/
 def libraries : IO Digest := do
   let maps ← IO.FS.readFile "/proc/self/maps"
-  let paths := maps.splitOn "\n" |>.filterMap fun (l : String) =>
-    let p := (l.splitOn " ").getLast!
-    let base := (p.splitOn "/").getLast!
-    if p.startsWith "/" && (base.startsWith "libcuda.so" || base.startsWith "libleanshared"
+  let libs := maps.splitOn "\n" |>.filterMap fun (l : String) =>
+    -- address perms offset dev inode pathname, the pathname possibly holding spaces
+    let fields := l.splitOn " " |>.filter (· != "")
+    let path := " ".intercalate (fields.drop 5)
+    let deleted := path.endsWith " (deleted)"
+    let path := if deleted then (path.splitOn " (deleted)").head! else path
+    let base := (path.splitOn "/").getLast!
+    if path.startsWith "/" && (base.startsWith "libcuda.so" || base.startsWith "libleanshared"
       || ((base.endsWith "NV.so" || base.endsWith "Device.so") && base.startsWith "lib"))
-    then some p else none
-  let paths := paths.eraseDups.toArray.qsort (fun a b => a < b)
-  if paths.isEmpty then throw (IO.userError "no model library found in /proc/self/maps")
+    then some (path, if deleted then some s!"/proc/self/map_files/{fields.head!}" else none) else none
+  -- Each library once, by its path, read from its first mapping.
+  let libs := libs.foldl (fun acc (p, at_) => if acc.any (·.1 == p) then acc else acc.push (p, at_)) #[]
+  let libs := libs.qsort (fun a b => a.1 < b.1)
+  if libs.isEmpty then throw (IO.userError "no model library found in /proc/self/maps")
   let mut d : Digest := {}
-  for p in paths do
-    d := d.add (← IO.FS.readBinFile p)
+  for (p, at_) in libs do
+    d := d.add (← IO.FS.readBinFile (at_.getD p))
   return d
 
 initialize versionRef : IO.Ref (Option Digest) ← IO.mkRef none
