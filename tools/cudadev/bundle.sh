@@ -33,7 +33,7 @@ cp -L "$cuda/bin/ptxas" "$cuda/bin/cuobjdump" "$cuda/bin/nvdisasm" "$b/cuda/bin/
 old=$(sh "$root/tools/cudadev/cuobjdump.sh" 12.8 "$stage/fetch"); new=$(sh "$root/tools/cudadev/cuobjdump.sh" 13.5 "$stage/fetch")
 mkdir -p "$b/cuobjdump-12.8" "$b/cuobjdump-13.5"
 cp "$old" "$b/cuobjdump-12.8/"; cp "$new" "$b/cuobjdump-13.5/"
-cp "$root/tools/cudadev/jax_mesh.py" "$root/tools/cudadev/jax_check.py" "$b/python/"
+cp "$root/tools/cudadev/jax_mesh.py" "$root/tools/cudadev/jax_check.py" "$root/tools/cudadev/emulator.py" "$b/python/"
 cat > "$b/env.sh" <<'ENV'
 # The emulated device from this directory: `. nvgpu-lean/env.sh` (bash, sh, zsh).
 here=$(cd "$(dirname "${BASH_SOURCE:-${ZSH_ARGZERO:-$0}}")" 2>/dev/null && pwd)
@@ -43,6 +43,9 @@ export PATH="$here/bin:$here/cuda/bin:$PATH"
 export PYTHONPATH="$here/python${PYTHONPATH:+:$PYTHONPATH}"
 export NVGPU_LEAN_GPU="${NVGPU_LEAN_GPU:-h100x2}"
 export JAX_SKIP_CUDA_CONSTRAINTS_CHECK=1  # the device has no profiler (CUPTI), whose version JAX checks
+# The device's memory is the host's, taken as written: XLA's default of taking most of it at the start
+# (and its collectives' pool beside) asks for more than a B200's 180 GB and fails.
+export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
 export NVGPU_LEAN_CUDA="$here/cuda"
 export NVGPU_LEAN_CUOBJDUMP_OLD="$here/cuobjdump-12.8/cuobjdump"
 export NVGPU_LEAN_CUOBJDUMP_NEW="$here/cuobjdump-13.5/cuobjdump"
