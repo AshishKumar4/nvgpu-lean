@@ -739,7 +739,7 @@ static CUresult accelChecked(Op *o) {
     memcpy(lean_sarray_cptr(pb), o->params, o->paramBytes);
     lean_object *res = ioValue(nvgpu_launch(G.lean, (uint32_t)o->f->k[gcur], o->grid[0], o->grid[1], o->grid[2],
                                             o->block[0], o->block[1], o->block[2], o->cluster[0], o->cluster[1],
-                                            o->cluster[2], o->smem, pb, 1, lean_io_mk_world()));
+                                            o->cluster[2], o->smem, pb, LAUNCH_FUNCTIONAL, lean_io_mk_world()));
     if (!res) {
       G.lean = NULL;
       r = CUDA_ERROR_LAUNCH_FAILED;

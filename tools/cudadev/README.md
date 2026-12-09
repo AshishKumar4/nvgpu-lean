@@ -15,7 +15,7 @@ libraries and frameworks built on it load them where they would load NVIDIA's, a
 | variable | meaning |
 |---|---|
 | `NVGPU_LEAN_GPU` | `h200` (default), `h100`, `h100-pcie`, `h100-nvl`, `a100-40`, `a100-80`, `rtxpro6000`, `b200`; several, comma-separated, of one target (`h100,h100`), or a part times a count (`b200x8`, up to 16) |
-| `NVGPU_LEAN_TIMED=1` | cycle-level launches (`cuEventElapsedTime` is then simulated time); default functional |
+| `NVGPU_LEAN_TIMED=1` | cycle-level launches (`cuEventElapsedTime` is then simulated time, each launch's gap included: the part's `launch.kernelGapPs` from one kernel's end to the next's, `launch.kernelGapPdlPs` for a launch with programmatic stream serialization); default functional |
 | `NVGPU_LEAN_CUDA` | the toolkit whose `cuobjdump` and `ptxas` load modules (default `/usr/local/cuda`) |
 | `NVGPU_LEAN_CUOBJDUMP_OLD` | a CUDA 12 `cuobjdump`, which lists cubins in the ELF format before CUDA 13's (some CUDA 13 libraries still ship them); `cuobjdump.sh 12.8 DIR` fetches one |
 | `NVGPU_LEAN_CUOBJDUMP_NEW` | a newer `cuobjdump`, for cubins the toolkit's cannot list (a newer nvJitLink's, Mosaic GPU's kernels); `cuobjdump.sh 13.5 DIR` fetches one |

@@ -238,10 +238,24 @@ def launchOf (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params 
       params := params, global := d.global, dynShared := smem.toNat, textures := d.textures,
       cluster := (cx.toNat, cy.toNat, cz.toNat), functional }
 
-/-- `launch`'s run; `cacheable`: its result may come from, and go to, the launch cache. -/
+/-- The cycles from a launch to its first CTA issuing (the plain kernel gap less the PDL gap,
+`Counters.startCycles`), which a launch allowed to overlap the kernel before it on its stream
+(programmatic stream serialization, PDL) does not wait. -/
+def launchStart (p : Params) : Nat :=
+  (p.launch.kernelGapPs.value - p.launch.kernelGapPdlPs.value) * p.clockMHz.value / 1000000
+
+/-- `launch`'s run; `cacheable`: its result may come from, and go to, the launch cache. `flags`: bit 0
+a functional run, bit 1 a launch that may overlap the kernel before it (`launchStart`). The device's
+clock advances by a timed launch's time from launch to completion visible to its dependents
+(`Counters.startCycles + cycles + endCycles`), its start left out under bit 1; by a functional run's
+counted steps alone. -/
 def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params : ByteArray)
-    (functional : UInt8) : IO (Device × String) := do
-  let some l := launchOf d k gx gy gz bx by_ bz cx cy cz smem params (functional != 0)
+    (flags : UInt8) : IO (Device × String) := do
+  let functional := flags &&& 1 != 0
+  -- A functional run's counters count issue steps, not time: no gap around them.
+  let start := if functional || flags &&& 2 != 0 then 0 else launchStart d.p
+  let finish (c : Counters) : Nat := c.cycles + (if functional then 0 else c.endCycles)
+  let some l := launchOf d k gx gy gz bx by_ bz cx cy cz smem params functional
     | return (d, s!"no kernel {k}")
   -- `NVGPU_LEAN_ISSUE_TRACE`: every issued instruction to standard error (`Launch.trace`); with
   -- `NVGPU_LEAN_ISSUE_TRACE_SM`, that SM's alone (`Launch.traceSm`).
@@ -307,8 +321,7 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
         let g := d.global
         let d := { d with global := default }
         let global := Cache.applyPages g e.base e.size e.pages
-        let cycles := d.cycles + e.cycles
-        return ({ d with machine := e.machine, global, cycles }, "")
+        return ({ d with machine := e.machine, global, cycles := d.cycles + start + e.cycles }, "")
       | .error e => IO.eprintln s!"nvgpu-lean: {kernel.name}: launch cache entry {hex} unread: {e}"
   let d := { d with global := default }
   let t0 ← IO.monoMsNow
@@ -327,16 +340,17 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
       if r.hazards.isEmpty && r.races.isEmpty then IO.eprintln s!"nvgpu-lean: {kernel.name}: no race, no hazard"
     if let (some st, some (hex, before)) := (stores, cacheKey) then
       let pages := Cache.changedPages before r.global
-      let e : Cache.Entry := { cycles := r.counters.cycles, machine, base := r.global.base.toNat, size := r.global.size, pages }
+      let e : Cache.Entry := { cycles := finish r.counters, machine,
+                               base := r.global.base.toNat, size := r.global.size, pages }
       try st.put hex (e.encode hex)
       catch err => IO.eprintln s!"nvgpu-lean: {kernel.name}: launch cache entry {hex} unwritten: {err}"
-    return ({ d with machine, global := r.global, cycles := d.cycles + r.counters.cycles }, "")
+    return ({ d with machine, global := r.global, cycles := d.cycles + start + finish r.counters }, "")
   | .error e => return (d, s!"{kernel.name}: {e}")
 
 @[export nvgpu_launch]
 def launch (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params : ByteArray)
-    (functional : UInt8) : IO (Device × String) :=
-  launchWith true d k gx gy gz bx by_ bz cx cy cz smem params functional
+    (flags : UInt8) : IO (Device × String) :=
+  launchWith true d k gx gy gz bx by_ bz cx cy cz smem params flags
 
 /-- A launch on device `g` of a mesh whose kernel may reach the other devices' memory (a peer's
 pointer): the devices' memories, laid end to end in their address order (`Store.concat`), are its
@@ -344,14 +358,14 @@ global memory, and are given back to each device after it. The other devices' me
 as the launching device's own (its L2 and DRAM); the launch cache is not used. -/
 @[export nvgpu_launch_mesh]
 def launchMesh (ds : Array Device) (g : UInt32) (k gx gy gz bx by_ bz cx cy cz smem : UInt32)
-    (params : ByteArray) (functional : UInt8) : IO (Array Device × String) := do
+    (params : ByteArray) (flags : UInt8) : IO (Array Device × String) := do
   let some d := ds[g.toNat]? | return (ds, s!"no device {g}")
   let sizes := ds.map (·.global.size)
   let globals := ds.map (·.global)
   let ds := ds.map fun x => { x with global := default }
   let some merged := Store.concat globals
     | return (ds.zipWith (fun x s => { x with global := s }) globals, "the devices' memories are not laid end to end")
-  let (d', msg) ← launchWith false { d with global := merged } k gx gy gz bx by_ bz cx cy cz smem params functional
+  let (d', msg) ← launchWith false { d with global := merged } k gx gy gz bx by_ bz cx cy cz smem params flags
   let back := d'.global.split sizes
   let ds := ds.set! g.toNat { d' with global := default }
   return (ds.zipWith (fun x s => { x with global := s }) back, msg)
@@ -402,6 +416,10 @@ def errorString (e : IO.Error) : String := toString e
 
 @[export nvgpu_device_cycles]
 def cycles (d : Device) : UInt64 := d.cycles.toUInt64
+
+/-- `launchStart`: a timed launch's cycles before its first CTA, which a programmatic launch leaves out. -/
+@[export nvgpu_device_launch_start]
+def launchStartOf (d : Device) : UInt64 := (launchStart d.p).toUInt64
 
 /-- The device idle until its `upTo`-th cycle (a collective's end, waited for on the device). -/
 @[export nvgpu_device_wait]

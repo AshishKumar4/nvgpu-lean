@@ -39,6 +39,7 @@ typedef struct Op {
   // A launch: the function, shapes and its parameter block.
   CUfunction f;
   unsigned grid[3], block[3], cluster[3], smem;
+  int programmatic;  // may overlap the kernel before it on its stream (PDL): no launch gap of its own
   unsigned char *params;
   uint32_t paramBytes;
   // A copy or set: rows of `width` bytes, `height` rows a slice, `depth` slices; each side's
@@ -239,6 +240,10 @@ static CUresult runKernel(Op *o) {
   // simulator runs it, from the memory the accelerated launches left.
   // Preparing (`accelPreparing`): every launch simulated, its kernel lifted and compiled.
   uint64_t cycles = 0;
+  uint8_t flags = (functional ? LAUNCH_FUNCTIONAL : 0) | (o->programmatic ? LAUNCH_PROGRAMMATIC : 0);
+  // A timed launch's gap before its first CTA, which a programmatic launch overlaps with the kernel
+  // before it (`Device.launchStart`); an accelerated launch's kept time leaves it out.
+  uint64_t start = G.lean && !functional && !o->programmatic ? nvgpu_device_launch_start(lend()) : 0;
   int preparing = accelPreparing();
   int timed = accelArch() && !functional && !preparing && accelTimeOf(o, &cycles);
   int simulated = !accelArch() || preparing || (!functional && !timed);
@@ -252,7 +257,7 @@ static CUresult runKernel(Op *o) {
   if (r == CUDA_SUCCESS && !simulated) {
     accelLiftFailed = 0;
     r = getenv("NVGPU_LEAN_ACCEL_CHECK") ? accelChecked(o) : accelKernel(o);
-    if (r == CUDA_SUCCESS && timed) G.lean = nvgpu_device_wait(G.lean, c0 + cycles);
+    if (r == CUDA_SUCCESS && timed) G.lean = nvgpu_device_wait(G.lean, c0 + start + cycles);
     // A kernel the lifter cannot take (its lift failed, `accelLiftFailed`) is the simulator's instead,
     // as a launch it runs in an accelerated program is, so the program goes on (a test's binary64
     // reference kernels, receipt nvgpu-a10-dewb200-attention-r10); NVGPU_LEAN_ACCEL_STRICT=1 fails it.
@@ -279,14 +284,14 @@ static CUresult runKernel(Op *o) {
     lean_object *res = ioValue(nvgpu_launch_mesh(ds, (uint32_t)gcur, (uint32_t)f->k[gcur], o->grid[0], o->grid[1],
                                                  o->grid[2], o->block[0], o->block[1], o->block[2],
                                                  o->cluster[0], o->cluster[1], o->cluster[2], o->smem, pb,
-                                                 functional, lean_io_mk_world()));
+                                                 flags, lean_io_mk_world()));
     if (!takeMesh(res)) r = CUDA_ERROR_LAUNCH_FAILED;
   } else {
     lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);
     memcpy(lean_sarray_cptr(pb), o->params, o->paramBytes);
     lean_object *res = ioValue(nvgpu_launch(G.lean, (uint32_t)f->k[gcur], o->grid[0], o->grid[1], o->grid[2],
                                             o->block[0], o->block[1], o->block[2], o->cluster[0],
-                                            o->cluster[1], o->cluster[2], o->smem, pb, functional,
+                                            o->cluster[1], o->cluster[2], o->smem, pb, flags,
                                             lean_io_mk_world()));
     if (!res) {
       G.lean = NULL;  // the device was the call's, and the call failed
@@ -295,7 +300,7 @@ static CUresult runKernel(Op *o) {
       r = CUDA_ERROR_LAUNCH_FAILED;
   }
   if (r == CUDA_SUCCESS && simulated && accelArch()) {
-    if (!functional) accelTimeKeep(o, nvgpu_device_cycles(lend()) - c0);
+    if (!functional) accelTimeKeep(o, nvgpu_device_cycles(lend()) - c0 - start);
     // Preparing, the launch is the simulator's: a kernel that cannot be lifted is noted
     // (`accelCubin`) and left out of the cache, and the program goes on as the simulator ran it
     // (its own checks hold or fail on the simulator's results); its accelerated run fails that launch.
@@ -1187,14 +1192,17 @@ CUresult CUDAAPI cuLaunchCooperativeKernel(CUfunction f, unsigned gx, unsigned g
 
 // A launch with attributes: the cluster shape; events recorded when the kernel is done (the
 // programmatic event and the launch-completion event: the kernel's blocks have all started and
-// finished by then). The scheduling hints (priority, memory synchronization domains, access
-// policy, programmatic serialization) change no result of a run that executes work in order.
+// finished by then); programmatic stream serialization (PDL), under which the launch's gap before its
+// first CTA overlaps the kernel before it, so a timed device's clock leaves it out. The other
+// scheduling hints (priority, memory synchronization domains, access policy) change no result of a
+// run that executes work in order.
 CUresult CUDAAPI cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **args, void **extra) {
   NEED_INIT();
   unsigned g[3] = {c->gridDimX, c->gridDimY, c->gridDimZ};
   unsigned b[3] = {c->blockDimX, c->blockDimY, c->blockDimZ};
   unsigned cl[3] = {0, 0, 0};
   CUevent after[2] = {NULL, NULL};
+  int programmatic = 0;
   for (unsigned i = 0; i < c->numAttrs; i++) {
     const CUlaunchAttribute *a = &c->attrs[i];
     switch (a->id) {
@@ -1204,6 +1212,9 @@ CUresult CUDAAPI cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **
         cl[2] = a->value.clusterDim.z;
         break;
       case CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_EVENT: after[0] = a->value.programmaticEvent.event; break;
+      case CU_LAUNCH_ATTRIBUTE_PROGRAMMATIC_STREAM_SERIALIZATION:
+        programmatic = a->value.programmaticStreamSerializationAllowed != 0;
+        break;
 #if CUDA_VERSION >= 12030
       case CU_LAUNCH_ATTRIBUTE_LAUNCH_COMPLETION_EVENT: after[1] = a->value.launchCompletionEvent.event; break;
 #endif
@@ -1213,6 +1224,7 @@ CUresult CUDAAPI cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **
   Op *o;
   CUresult r = kernelOp(&o, f, g, b, cl, c->sharedMemBytes, args, extra);
   if (r != CUDA_SUCCESS) return r;
+  o->programmatic = programmatic;
   r = submit(c->hStream, o);
   for (int i = 0; i < 2 && r == CUDA_SUCCESS; i++)
     if (after[i]) r = cuEventRecord(after[i], c->hStream);

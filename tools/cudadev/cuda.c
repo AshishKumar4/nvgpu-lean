@@ -62,13 +62,17 @@ extern uint64_t nvgpu_kernel_attr(lean_obj_arg d, uint32_t k, uint32_t what);
 extern lean_object *nvgpu_launch(lean_obj_arg d, uint32_t k, uint32_t gx, uint32_t gy, uint32_t gz,
                                  uint32_t bx, uint32_t by, uint32_t bz, uint32_t cx, uint32_t cy,
                                  uint32_t cz, uint32_t smem, lean_obj_arg params,
-                                 uint8_t functional, lean_object *w);
+                                 uint8_t flags, lean_object *w);
 extern lean_object *nvgpu_set_textures(lean_obj_arg d, lean_obj_arg table);
 extern lean_object *nvgpu_launch_mesh(lean_obj_arg ds, uint32_t g, uint32_t k, uint32_t gx, uint32_t gy,
                                       uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz, uint32_t cx,
                                       uint32_t cy, uint32_t cz, uint32_t smem, lean_obj_arg params,
-                                      uint8_t functional, lean_object *w);
+                                      uint8_t flags, lean_object *w);
+// `nvgpu_launch`'s flags: a functional run; a launch that may overlap the kernel before it (PDL).
+#define LAUNCH_FUNCTIONAL 1
+#define LAUNCH_PROGRAMMATIC 2
 extern uint64_t nvgpu_device_cycles(lean_obj_arg d);
+extern uint64_t nvgpu_device_launch_start(lean_obj_arg d);
 extern uint64_t nvgpu_device_info(lean_obj_arg d, uint32_t what);
 extern lean_object *nvgpu_device_wait(lean_obj_arg d, uint64_t until);
 extern uint64_t nvgpu_collective_ns(lean_obj_arg d, uint64_t kind, uint64_t ranks, uint64_t bytes);
