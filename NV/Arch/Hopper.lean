@@ -777,9 +777,21 @@ def kernelGapPs : Fact Nat :=
 def kernelGapPdlPs : Fact Nat :=
   meas 512000 "" ""
 
-/-- The share of a link's bandwidth a large collective achieves. -/
-def peerPermille : Fact Nat :=
-  inferred 702 "meas" ""
-    "" (some "H100 SXM5")
+/-- Each collective kind's protocols on an H100 SXM pair's NVLink (`Device.collectiveNs`), each kind
+its own: a latency-bound protocol and a bandwidth-bound one, fitted to native NCCL (nccl-tests on
+two H100 SXM5, NCCL 2.32.3) at every other size of its sweep, the sizes between held out and not
+fitted. A two-GPU fit: two ranks fix no per-step latency, so `hopNs` is 0 (unmeasured), and a call
+on more GPUs takes two's latency. -/
+def kinds : Fact (List (Nat × List LinkProto)) :=
+  measOn [(0, [⟨18926, 0, 648⟩, ⟨25493, 0, 651⟩]), (1, [⟨17151, 0, 786⟩]), (3, [⟨19305, 0, 536⟩]),
+      (4, [⟨19028, 0, 534⟩]), (5, [⟨14054, 0, 564⟩, ⟨24267, 0, 613⟩]), (6, [⟨12496, 0, 276⟩, ⟨23493, 0, 638⟩])]
+    ""
+    "held-out MAPE: all-reduce 5.91%, broadcast 4.1%, all-gather 4.72%, reduce-scatter 3.37%, all-to-all 11.5%, send 10.69%; 6.73% over 39 points. Two GPUs: per-step latency unmeasured"
+
+/-- `kinds` on another part with NVLink or PCIe links: its constants, the bandwidth a share of that
+part's `peerGBps` (inferred: NCCL's same protocols, not measured there). -/
+def onOtherLinks (f : Fact (List (Nat × List LinkProto))) : Fact (List (Nat × List LinkProto)) :=
+  inferred f.value "meas" f.source.loc "the H100 SXM pair's protocols, its bandwidth shares of this part's links"
+    (some "H100 SXM5")
 
 end NV.Arch.Hopper

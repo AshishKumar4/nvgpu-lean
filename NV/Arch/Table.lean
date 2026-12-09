@@ -86,6 +86,18 @@ def row {α : Type} (name : String) (f : Fact α) (render : α → String) : Row
 
 def rowN (name : String) (f : Fact Nat) : Row := row name f toString
 
+/-- Protocols as `base ns + hop ns a step, bus ‰`, one per protocol (no per-step term where it is 0). -/
+def LinkProto.render (ps : List LinkProto) : String :=
+  "; ".intercalate (ps.map fun p =>
+    (if p.hopNs == 0 then s!"{p.baseNs} ns" else s!"{p.baseNs} ns + {p.hopNs} ns a step") ++ s!", {p.busPermille}‰")
+
+/-- Each collective kind's protocols, by name (`LinkParams.kinds`). -/
+def LinkProto.renderKinds (ks : List (Nat × List LinkProto)) : String :=
+  let name : Nat → String
+    | 0 => "all-reduce" | 1 => "broadcast" | 2 => "reduce" | 3 => "all-gather" | 4 => "reduce-scatter"
+    | 5 => "all-to-all" | 6 => "send" | k => s!"kind {k}"
+  " | ".intercalate (ks.map fun (k, ps) => s!"{name k}: {LinkProto.render ps}")
+
 def Features.render (f : Features) : String :=
   let on := [("cp.async", f.cpAsync), ("TMA", f.tma), ("wgmma", f.wgmma), ("clusters", f.clusters)]
   ", ".intercalate ((on.filter (·.2)).map (·.1))
@@ -128,7 +140,7 @@ def sections (p : Params) : List (String × List Row) :=
     atomRelaxedGpu, ldAcquireGpu, flagHopPs, printfPs, printfLanePs, tryWaitLimit, tryWaitWake⟩ := sync
   let ⟨copyDram, copyL2, issueBytesPerSec, storeCreditBytes⟩ := tma
   let ⟨emptyGraphPs, kernelGapPs, kernelGapPdlPs, ctaDispatchCycles, gpcLaunchCycles⟩ := launch
-  let ⟨peerGBps, peerPermille⟩ := link
+  let ⟨peerGBps, kinds⟩ := link
   [("Structure and clock",
     [row "target" target id, row "features" features Features.render, rowN "sms" sms, row "gpcSMs" gpcSMs showList, rowN "smsps" smsps, rowN "clockMHz" clockMHz,
      rowN "maxClusterCtas" maxClusterCtas]),
@@ -242,7 +254,7 @@ def sections (p : Params) : List (String × List Row) :=
      row "launch.ctaDispatchCycles" ctaDispatchCycles (fun (a, b) => s!"{a} (first wave), {b} (after)"),
      rowN "launch.gpcLaunchCycles" gpcLaunchCycles]),
    ("Links between GPUs (a mesh's collectives)",
-    [rowN "link.peerGBps" peerGBps, rowN "link.peerPermille" peerPermille])]
+    [rowN "link.peerGBps" peerGBps, row "link.kinds" kinds LinkProto.renderKinds])]
 
 def rows (p : Params) : List Row := (sections p).flatMap (·.2)
 

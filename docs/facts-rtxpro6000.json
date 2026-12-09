@@ -6561,13 +6561,14 @@
    "name": "link.peerGBps",
    "measuredOn": null,
    "kind": "inferred"},
-  {"value": "702",
+  {"value":
+   "all-reduce: 18926 ns, 648‰; 25493 ns, 651‰ | broadcast: 17151 ns, 786‰ | all-gather: 19305 ns, 536‰ | reduce-scatter: 19028 ns, 534‰ | all-to-all: 14054 ns, 564‰; 24267 ns, 613‰ | send: 12496 ns, 276‰; 23493 ns, 638‰",
    "source": {"ref": "meas", "loc": ""},
    "section": "Links between GPUs (a mesh's collectives)",
    "role": "mesh: the emulated device's collective times",
-   "number": 702,
-   "note": "",
-   "name": "link.peerPermille",
+   "note":
+   "the H100 SXM pair's protocols, its bandwidth shares of this part's links",
+   "name": "link.kinds",
    "measuredOn": "H100 SXM5",
    "kind": "inferred"}],
  "clockMHz": 2617}

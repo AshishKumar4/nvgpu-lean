@@ -384,4 +384,4 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | fact | value | kind | role | source | note |
 |---|---|---|---|---|---|
 | `link.peerGBps` | 300 | documented | mesh: the emulated device's collective times | `h100-pcie-brief` Table 6: total maximum NVLink bandwidth 600 Gbytes per second |  |
-| `link.peerPermille` | 702 | inferred (H100 SXM5) | mesh: the emulated device's collective times | `meas`  |  |
+| `link.kinds` | all-reduce: 18926 ns, 648‰; 25493 ns, 651‰ \| broadcast: 17151 ns, 786‰ \| all-gather: 19305 ns, 536‰ \| reduce-scatter: 19028 ns, 534‰ \| all-to-all: 14054 ns, 564‰; 24267 ns, 613‰ \| send: 12496 ns, 276‰; 23493 ns, 638‰ | inferred (H100 SXM5) | mesh: the emulated device's collective times | `meas`  | the H100 SXM pair's protocols, its bandwidth shares of this part's links |

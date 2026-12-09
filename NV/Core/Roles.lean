@@ -83,7 +83,7 @@ def roles : List (String × Role) := [
   ("launch.emptyGraphPs", .observed), ("launch.kernelGapPs", .engine),
   ("launch.kernelGapPdlPs", .engine), ("launch.ctaDispatchCycles", .engine),
   ("launch.gpcLaunchCycles", .engine),
-  ("link.peerGBps", .mesh), ("link.peerPermille", .mesh)]
+  ("link.peerGBps", .mesh), ("link.kinds", .mesh)]
 
 /-- The role of a field (`mem.*`, `tensor.*`… not listed are the engine's). -/
 def roleOf (field : String) : Role :=

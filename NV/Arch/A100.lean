@@ -108,7 +108,7 @@ def a100_40 : Params := {
   link := {
     peerGBps := inferred 300 "a100-datasheet-80" "p. 1, A100 80GB SXM: NVLink 600GB/s"
       ""
-    peerPermille := Hopper.peerPermille } }
+    kinds := Hopper.onOtherLinks Hopper.kinds } }
 
 /-- The 80 GB part: HBM2e at a higher clock; the rest is the 40 GB part's. -/
 def a100_80 : Params := { a100_40 with

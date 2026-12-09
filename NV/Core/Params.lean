@@ -385,13 +385,24 @@ structure LaunchParams where
   gpcLaunchCycles : Fact Nat
   deriving Repr, Inhabited
 
+/-- One of NCCL's protocols (LL, LL128, Simple) as NCCL's own tuning model takes it (NCCL
+`src/tuning/ring.cc`): a call's latency, `baseNs` and `hopNs` per step of its algorithm, and its
+data crossing a GPU's link at `busPermille` of `LinkParams.peerGBps`. -/
+structure LinkProto where
+  baseNs : Nat
+  hopNs : Nat
+  busPermille : Nat
+  deriving Repr, Inhabited
+
 /-- The links joining a board's GPUs, which a mesh's collectives cross (`NVGPU_LEAN_GPU=b200x8`). -/
 structure LinkParams where
   /-- One GPU's bandwidth to the others in one direction, GB/s: NVLink (through NVSwitch, or a
   bridge), else PCIe. Half the bidirectional figure NVIDIA publishes. -/
   peerGBps : Fact Nat
-  /-- The share of `peerGBps`, per mille, at which a large collective moves its data. -/
-  peerPermille : Fact Nat
+  /-- Each collective kind's protocols, by `Device.collectiveNs`'s kind number (0 all-reduce,
+  1 broadcast, 3 all-gather, 4 reduce-scatter, 5 all-to-all, 6 a send to one peer; a reduce, 2,
+  takes broadcast's): a call takes the one fastest for it, as NCCL chooses by its own model. -/
+  kinds : Fact (List (Nat × List LinkProto))
   deriving Repr, Inhabited
 
 /-- What a part's SMs can do beyond the common core: the instructions and units its compiler target

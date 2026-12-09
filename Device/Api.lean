@@ -408,8 +408,12 @@ def cycles (d : Device) : UInt64 := d.cycles.toUInt64
 def wait (d : Device) (upTo : UInt64) : Device := { d with cycles := max d.cycles upTo.toNat }
 
 /-- A collective's time in nanoseconds on this part's links (`LinkParams`), its `ranks` GPUs each
-reached at `peerGBps` one way (NVSwitch's full bandwidth to every GPU) at `peerPermille` of it:
-the bytes that cross a GPU's link one way, by NCCL's algorithms for the kind, over that rate.
+reached at `peerGBps` one way (NVSwitch's full bandwidth to every GPU), in the form of NCCL's own
+tuning model (NCCL `src/tuning/ring.cc`, `tuning_general.cc`): per protocol of the kind's own
+(`LinkParams.kinds`) a latency, `baseNs` and `hopNs` for each step of the kind's algorithm, and the
+bytes that cross a GPU's link one way at `busPermille` of `peerGBps`; the call takes the fastest
+protocol, as NCCL chooses by its model. Where the per-step latency is unmeasured (0: two GPUs fix
+none), a call on more GPUs takes the latency of two.
 `kind`: 0 all-reduce, 1 broadcast, 2 reduce, 3 all-gather, 4 reduce-scatter, 5 all-to-all, 6 a
 send to one peer; `bytes`: the call's buffer on one rank, its input (all-reduce, broadcast,
 reduce, reduce-scatter, all-to-all, send) or its output (all-gather). -/
@@ -423,9 +427,21 @@ def collectiveNs (d : Device) (kind ranks bytes : UInt64) : UInt64 :=
     | 0 => 2 * (n - 1) * b / max n 1
     | 1 | 2 | 6 => b
     | _ => (n - 1) * b / max n 1
-  -- GB/s is bytes per ns; at `peerPermille` of it, wire × 1000 / (GB/s × ‰) ns.
-  let rate := d.p.link.peerGBps.value * d.p.link.peerPermille.value
-  if n ≤ 1 || rate == 0 then 0 else (wire * 1000 / rate).toUInt64
+  -- The ring's steps (NCCL's `ncclTuningGetNsteps`); point-to-point calls take none.
+  let steps := match kind with
+    | 0 => 2 * (n - 1)
+    | 3 | 4 => n - 1
+    | 5 | 6 => 0
+    | _ => n
+  -- A reduce takes broadcast's protocols: its mirror, the same ring the other way (inferred, not
+  -- measured).
+  let protos := (d.p.link.kinds.value.lookup (if kind == 2 then 1 else kind.toNat)).getD []
+  -- GB/s is bytes per ns; at `busPermille` of it, wire × 1000 / (GB/s × ‰) ns.
+  let time (p : LinkProto) : Nat :=
+    let rate := d.p.link.peerGBps.value * p.busPermille
+    p.baseNs + steps * p.hopNs + (if rate == 0 then 0 else wire * 1000 / rate)
+  if n ≤ 1 || protos.isEmpty then 0
+  else ((protos.map time).foldl min (time protos[0]!)).toUInt64
 
 /-! ## Tensor maps
 

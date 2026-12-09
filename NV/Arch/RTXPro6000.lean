@@ -127,7 +127,7 @@ def rtxPro6000 : Params := {
   link := {
     peerGBps := inferred 63 "rtxpro6000-server" "p. 3: graphics bus PCI Express 5.0 x16; no NVLink"
       ""
-    peerPermille := Hopper.peerPermille } }
+    kinds := Hopper.onOtherLinks Hopper.kinds } }
 
 theorem rtxPro6000_sms_gpcs : rtxPro6000.gpcSMs.value.sum = rtxPro6000.sms.value := by decide
 

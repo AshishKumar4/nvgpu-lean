@@ -104,7 +104,7 @@ def h100 : Params := {
   link := {
     peerGBps := doc 450 "h100-product" "Interconnect, H100 SXM: NVIDIA NVLink 900GB/s"
       ""
-    peerPermille } }
+    kinds := Hopper.kinds } }
 
 /-- H100 PCIe, 80 GB HBM2e: GH100 with 114 SMs, five HBM2e stacks, a lower clock. The SM is
 Hopper's; the device and memory facts are the board's attributes and NVIDIA's documents, memory
@@ -113,7 +113,8 @@ def h100Pcie : Params := { h100 with
   name := "H100 PCIe 80 GB"
   link := { h100.link with
     peerGBps := doc 300 "h100-pcie-brief" "Table 6: total maximum NVLink bandwidth 600 Gbytes per second"
-      "" }
+      ""
+    kinds := Hopper.onOtherLinks Hopper.kinds }
   sms := measOn 114 ""
     ""
   gpcSMs := inferred [18, 16, 16, 16, 16, 16, 16] "meas"
@@ -150,7 +151,8 @@ def h100Nvl : Params := { h100 with
   name := "H100 NVL 94 GB"
   link := { h100.link with
     peerGBps := doc 300 "h100-product" "Interconnect, H100 NVL: NVIDIA NVLink 600GB/s"
-      "" }
+      ""
+    kinds := Hopper.onOtherLinks Hopper.kinds }
   sms := inferred 132 "h100-datasheet" "p.2: FP32 60 TFLOPS at 1785 MHz boost"
     ""
   gpcSMs := inferred h200GpcSMs.value "meas-h200" h200GpcSMs.source.loc

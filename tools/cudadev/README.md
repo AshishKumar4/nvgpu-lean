@@ -149,8 +149,11 @@ ppermute and all_to_all, bit for bit against numpy.
 
 A mesh keeps time: each device's clock is the cycles its kernels ran; a collective starts when its
 last rank's device reaches it, takes its time on the part's links (`LinkParams`: NVLink or PCIe
-bandwidth from NVIDIA's documents, the share a collective achieves from two H100s' measured
-all-to-all; `Device.collectiveNs`), and every rank's device waits until it ends. With
+bandwidth from NVIDIA's documents; per collective kind and protocol a latency and a share of that
+bandwidth, in the form of NCCL's own tuning model, fitted to native NCCL on two H100 SXMs;
+`Device.collectiveNs`), and every rank's device waits until it ends. A two-GPU fit measures no
+per-step latency, so a collective on more GPUs takes two GPUs' latency. A collective's time is its
+own: kernels running beside it on the GPU, which slow NCCL's, are not modelled. With
 `NVGPU_LEAN_VERBOSE` each collective's start and time are printed, and at exit each device's
 simulated time (a step's time is the largest).
 

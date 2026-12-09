@@ -91,7 +91,7 @@ def h200 : Params := {
   link := {
     peerGBps := doc 450 "h200-product" "Interconnect, H200 SXM: NVIDIA NVLink 900GB/s"
       ""
-    peerPermille },
+    kinds := onOtherLinks kinds },
   ops }
 
 /-- The layout's cluster capacities. -/

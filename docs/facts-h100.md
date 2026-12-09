@@ -384,4 +384,4 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | fact | value | kind | role | source | note |
 |---|---|---|---|---|---|
 | `link.peerGBps` | 450 | documented | mesh: the emulated device's collective times | `h100-product` Interconnect, H100 SXM: NVIDIA NVLink 900GB/s |  |
-| `link.peerPermille` | 702 | inferred (H100 SXM5) | mesh: the emulated device's collective times | `meas`  |  |
+| `link.kinds` | all-reduce: 18926 ns, 648‰; 25493 ns, 651‰ \| broadcast: 17151 ns, 786‰ \| all-gather: 19305 ns, 536‰ \| reduce-scatter: 19028 ns, 534‰ \| all-to-all: 14054 ns, 564‰; 24267 ns, 613‰ \| send: 12496 ns, 276‰; 23493 ns, 638‰ | measured | mesh: the emulated device's collective times | `meas`  | held-out MAPE: all-reduce 5.91%, broadcast 4.1%, all-gather 4.72%, reduce-scatter 3.37%, all-to-all 11.5%, send 10.69%; 6.73% over 39 points. Two GPUs: per-step latency unmeasured |

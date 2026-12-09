@@ -222,7 +222,7 @@ def b200 : Params := {
   link := {
     peerGBps := doc 900 "hgx-b200" "HGX B200 and HGX B300: NVLink GPU-to-GPU bandwidth 1.8 TB/s"
       ""
-    peerPermille := Hopper.peerPermille } }
+    kinds := Hopper.onOtherLinks Hopper.kinds } }
 
 theorem b200_sms_gpcs : b200.gpcSMs.value.sum = b200.sms.value := by decide
 
