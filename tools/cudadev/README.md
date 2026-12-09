@@ -157,6 +157,18 @@ own: kernels running beside it on the GPU, which slow NCCL's, are not modelled. 
 `NVGPU_LEAN_VERBOSE` each collective's start and time are printed, and at exit each device's
 simulated time (a step's time is the largest).
 
+## From a process with no GPU
+
+`emulator.py` (a bundle's `python/`) runs JAX programs on an emulated GPU for a process that has none:
+the program is exported for CUDA where it is traced (`jax.export`), and a server process holding one
+emulated part (`Emulator.for_target("sm_100a")`, the part `PARTS` names for the target, started once
+per process under the bundle's `env.sh`) compiles it once and runs it on NumPy arguments. A Pallas
+kernel exported from a CPU process so runs as `ptxas` compiled it, on the simulator. With
+`NVGPU_LEAN_LAUNCH_CACHE` in the environment a launch run before simulates nothing.
+
+Each commit on `main` publishes its bundle as the release `bundle-<commit>`
+(`.github/workflows/bundle.yml`), built on Ubuntu 22.04 (glibc 2.35 or newer).
+
 ## Not provided
 
 cuBLASLt's kernels that copy through tensor maps (TMA) on a B200 or with bfloat16 operands on an
