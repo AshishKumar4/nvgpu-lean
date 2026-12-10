@@ -103,6 +103,9 @@ structure Agent where
   doneAt : Option Nat := none
   /-- A tensor-memory MMA: whether it has computed its result and sent its stores. -/
   stored : Bool := false
+  /-- A tensor-memory MMA's result computed (its stores sent): when the next MMA chained onto it may
+  start from it, its stores still on their way. -/
+  computedAt : Option Nat := none
   /-- Source loads still to deliver, and when the last did: the operation has read its sources
   (`cp.async.bulk.wait_group.read`, PTX ISA §9.7.9.25.5.2), though its writes may still be on their
   way. -/
@@ -502,7 +505,11 @@ def progress (st : State) (mem : MemSys) (t a : Nat) :
     -- still in flight wrote when it issued takes that MMA's result for D (`chained`): the tensor
     -- core's accumulator, not tensor memory.
     if !g.stored then
-      let prevDone := g.prev.map (st.agents[·]!.doneAt)
+      -- After the warp's previous MMA: its result computed when this one accumulates onto it in the
+      -- tensor core (`chained`, the accumulator handed on, its stores to tensor memory behind it), else
+      -- done.
+      let prevDone := g.prev.map fun p =>
+        if g.chained && g.source == some p then st.agents[p]!.computedAt else st.agents[p]!.doneAt
       if prevDone matches some none then return (st, mem, #[], #[])
       let at_ := max (max t g.readyAt) ((prevDone.join).getD 0)
       let data := g.resps.foldl (· ++ ·) #[]
@@ -518,14 +525,21 @@ def progress (st : State) (mem : MemSys) (t a : Nat) :
         | true, some src =>
           { st with agents := st.agents.modify src (fun p => Agent.letGo { p with held := false }) }
         | _, _ => st
-      let mut st := { st with agents := st.agents.modify a ({ · with stored := true, task := some (Task.pure res) }) }
+      let computed (x : Agent) : Agent := { x with stored := true, computedAt := some at_, task := some (Task.pure res) }
+      let mut st := { st with agents := st.agents.modify a computed }
       let mut mem := mem
       for r in rs do
         (st, mem) ← send st mem at_ a .mmaStore r
       if rs.isEmpty then
         let (st', outs, ready) := finish st at_ a #[]
         return (st', mem, outs, ready)
-      return (st, mem, #[], #[])
+      -- The next MMA chained onto this one may go on now.
+      let next := match st.lastMmaT.get? (g.origin.sm, g.origin.slot) with
+        | some l => ((List.range (l + 1 - a)).map (a + ·)).filter fun (j : Nat) =>
+            let n := st.agents[j]!
+            n.prev == some a && n.started && n.chained && n.source == some a && !n.stored
+        | none => []
+      return (st, mem, #[], next.toArray)
     let (st, outs, ready) := finish st t a #[]
     return (st, mem, outs, ready)
   | .tensor _ => return (st, mem, #[], #[])
