@@ -1,9 +1,9 @@
 """JAX programs on an emulated GPU from a process that has none: the program exported for CUDA where it is
-traced (`jax.export`), run by a server process that holds one emulated GPU (this module run as a script,
-under env.sh), its outputs handed back. A Pallas kernel's launch, exported from a CPU process, runs as
+traced (`jax.export`), run by a server process that holds one emulated GPU (`python -m nvgpu_lean.emulator`
+under env.sh), its outputs handed back (`programs.on_gpu` wraps a function so). A Pallas kernel's launch, exported from a CPU process, runs as
 ptxas compiled it, on the simulator, where Pallas's interpreter would run its Python.
 
-    from emulator import Emulator            # a bundle's python/ (tools/cudadev/bundle.sh)
+    from nvgpu_lean import Emulator          # a bundle's python/ (tools/cudadev/bundle.sh)
     gpu = Emulator.for_target("sm_90a")      # the part of that target (`PARTS`), its server started once
     outputs = gpu.run(exported.serialize(), [x, y])
 
@@ -25,7 +25,8 @@ import sys
 import threading
 import time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+PYTHON = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+"""The directory holding this package and jax_mesh.py: a bundle's python/, or tools/cudadev."""
 
 PARTS = {"sm_80": "a100-80", "sm_90a": "h100", "sm_100a": "b200", "sm_103a": "b300", "sm_120a": "rtxpro6000"}
 """The part each target's programs run on: the most common GPU of the target among the parts the simulator
@@ -82,9 +83,9 @@ class Emulator:
         env.pop("JAX_PLATFORMS", None)
         env.pop("CUDA_VISIBLE_DEVICES", None)
         # env.sh finds its bundle as ./nvgpu-lean where its shell names no file of its own (sh's `.`).
-        bundle = os.path.dirname(HERE)
+        bundle = os.path.dirname(PYTHON)
         command = (f'cd "{os.path.dirname(bundle)}" && . "./{os.path.basename(bundle)}/env.sh" && '
-                   f'exec "{sys.executable}" "{os.path.abspath(__file__)}"')
+                   f'exec "{sys.executable}" -m nvgpu_lean.emulator')
         self._proc = subprocess.Popen(["sh", "-c", command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, env=env)
         self._stderr: list[str] = []
@@ -136,7 +137,7 @@ class Emulator:
 def serve() -> None:
     """The server: JAX on the one emulated device NVGPU_LEAN_GPU names (jax_mesh.setup), each program
     deserialized and compiled once by its key, each request's outputs back as NumPy arrays."""
-    sys.path.insert(0, HERE)
+    sys.path.insert(0, PYTHON)
     from jax_mesh import check_devices, setup
 
     out = sys.stdout.buffer

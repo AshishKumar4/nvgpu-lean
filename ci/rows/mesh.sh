@@ -27,20 +27,21 @@ x=$(mktemp -d); tar xzf /tmp/nvgpu-lean-bundle.tar.gz -C "$x"; cp tools/cudadev/
 echo "== bundle on h100x2: $(du -sh /tmp/nvgpu-lean-bundle.tar.gz | cut -f1)"
 (cd "$x" && env -i HOME="$HOME" PATH=/usr/bin:/bin sh -c ". nvgpu-lean/env.sh && nvidia-smi -L && '$HOME/jax12env/bin/python' mesh_check.py") 2> err.txt ||
   { tail -40 err.txt; exit 1; }
-# The bundle's emulator (python/emulator.py) from a process with no GPU (JAX on the CPU alone, no env.sh):
-# a program exported for CUDA there runs on an emulated H100 by its server and agrees with the CPU's (its
-# product at full fp32: a GPU's default takes TF32).
-echo "== emulator from a CPU process"
+# The bundle's nvgpu_lean.on_gpu from a process with no GPU (JAX on the CPU alone, no env.sh): a function
+# traced and exported there runs on an emulated H100 inside a jitted CPU program and agrees with the
+# CPU's (its product at full fp32: a GPU's default takes TF32), under vmap too.
+echo "== nvgpu_lean.on_gpu from a CPU process"
 (cd "$x" && env -i HOME="$HOME" PATH=/usr/bin:/bin JAX_PLATFORMS=cpu "$HOME/jax12env/bin/python" -c "
 import sys
 sys.path.insert(0, 'nvgpu-lean/python')
 import jax, numpy as np
-from jax import export
-from emulator import Emulator
-f = jax.jit(lambda a, b: jax.nn.softmax(jax.numpy.dot(a, b, precision='highest'), axis=-1))
+from nvgpu_lean import on_gpu
+f = lambda a, b: {'p': jax.nn.softmax(jax.numpy.dot(a, b, precision='highest'), axis=-1)}
 rng = np.random.default_rng(0)
 a, b = rng.standard_normal((64, 32), np.float32), rng.standard_normal((32, 48), np.float32)
-served = Emulator.for_target('sm_90a').run(export.export(f, platforms=('cuda',))(a, b).serialize(), [a, b])[0]
-np.testing.assert_allclose(served, f(a, b), rtol=1e-4, atol=1e-7)
-print('served on the emulated H100 from a CPU process: within 1e-4 of the CPU')
+served = jax.jit(lambda a, b: on_gpu(f, 'sm_90a')(a, b)['p'] * 2)(a, b)
+np.testing.assert_allclose(served, f(a, b)['p'] * 2, rtol=1e-4, atol=1e-7)
+batched = jax.vmap(on_gpu(f, 'sm_90a'), in_axes=(0, None))(np.stack([a, a + 1]), b)['p']
+np.testing.assert_allclose(batched[1], f(a + 1, b)['p'], rtol=1e-4, atol=1e-7)
+print('on_gpu: an emulated H100 inside a jitted CPU program, and under vmap, within 1e-4 of the CPU')
 ") 2> err.txt || { tail -40 err.txt; exit 1; }

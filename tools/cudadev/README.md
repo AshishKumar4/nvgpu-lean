@@ -165,12 +165,14 @@ simulated time (a step's time is the largest).
 
 ## From a process with no GPU
 
-`emulator.py` (a bundle's `python/`) runs JAX programs on an emulated GPU for a process that has none:
-the program is exported for CUDA where it is traced (`jax.export`), and a server process holding one
-emulated part (`Emulator.for_target("sm_100a")`, the part `PARTS` names for the target, started once
-per process under the bundle's `env.sh`) compiles it once and runs it on NumPy arguments. A Pallas
-kernel exported from a CPU process so runs as `ptxas` compiled it, on the simulator. With
-`NVGPU_LEAN_LAUNCH_CACHE` in the environment a launch run before simulates nothing.
+The `nvgpu_lean` package (a bundle's `python/`) runs JAX programs on an emulated GPU for a process
+that has none. `on_gpu(fn, "sm_100a")` is `fn` with each call traced where it is made (under the caller's
+contexts), exported for CUDA (`jax.export`) and run on that target's emulated part through a host
+callback, so it composes with `jax.jit` in the CPU's program: a Pallas kernel so runs as `ptxas`
+compiled it, on the simulator, where an interpreter would run its Python. Under it, `Emulator` is a
+server process holding one part (`Emulator.for_target`, the part `PARTS` names for the target, started
+once per process under the bundle's `env.sh`), which compiles each program once and runs it on NumPy
+arguments. With `NVGPU_LEAN_LAUNCH_CACHE` in the environment a launch run before simulates nothing.
 
 Each commit on `main` publishes its bundle as the release `bundle-<commit>`
 (`.github/workflows/bundle.yml`), built on Ubuntu 22.04 (glibc 2.35 or newer).

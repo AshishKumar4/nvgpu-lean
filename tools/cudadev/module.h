@@ -86,9 +86,19 @@ static const void *imageOf(const void *image, int *kind, size_t *n) {
   return p;
 }
 
+static double seconds(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+// `cmd` through the shell; with NVGPU_LEAN_VERBOSE, it and its wall time to standard error.
 static int run(const char *cmd) {
-  if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s\n", cmd);
+  int verbose = getenv("NVGPU_LEAN_VERBOSE") != NULL;
+  if (verbose) fprintf(stderr, "nvgpu-lean: %s\n", cmd);
+  double t0 = verbose ? seconds() : 0;
   int r = system(cmd);
+  if (verbose) fprintf(stderr, "nvgpu-lean: took %.3f s\n", seconds() - t0);
   return r == 0 ? 0 : -1;
 }
 
@@ -376,6 +386,7 @@ static CUresult openModuleOnce(CUmodule m) {
   if (!m->open[gcur]) {
     enterLean();
     lean_object *ls = lean_mk_string(sass), *le = lean_mk_string(elf);
+    double t0 = seconds();
     // Resident (accel.h): the page the module's data starts in made current here first (an earlier
     // module's data may share it), and its data sent to the host's GPU at the next launch.
     if (resPull(G.moduleNext, 1) && take(nvgpu_module_open(G.lean, ls, le, G.moduleNext))) {
@@ -384,6 +395,9 @@ static CUresult openModuleOnce(CUmodule m) {
       uint64_t end = nvgpu_module_data_end(lend(), m->index[gcur], G.moduleNext);
       resWrote(G.moduleNext, end - G.moduleNext, 0);
       G.moduleNext = (end + 255) & ~(uint64_t)255;
+      if (getenv("NVGPU_LEAN_VERBOSE"))
+        fprintf(stderr, "nvgpu-lean: module %s read in %.3f s (%zu bytes of SASS)\n", m->dir, seconds() - t0,
+                strlen(sass));
     } else
       m->failed = CUDA_ERROR_INVALID_IMAGE;
   }
