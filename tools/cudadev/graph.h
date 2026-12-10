@@ -816,6 +816,7 @@ static void armLaunch(Op *o) {
 }
 CUresult CUDAAPI cuGraphLaunch(CUgraphExec e, CUstream s) {
   NEED_INIT();
+  if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: graph launch of %zu nodes\n", e->graph->n);
   Op *o = newOp(OP_GRAPH);
   execRetain(e);
   o->exec = e;
