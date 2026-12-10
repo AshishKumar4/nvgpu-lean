@@ -46,10 +46,12 @@ struct CUgraphNode_st {
   Op *op;          // the work (kernel, copy, set, host, event, alloc, free, empty)
   CUgraph child;   // a child graph
   CUgraph owner;
-  struct CUgraphNode_st *origin;  // the node this one was copied from (instantiation copies)
-  // The node the copies began from: a child graph's node is copied when the child is added (its
-  // owner's copy) and again when the owner is instantiated, and the caller holds the first.
-  struct CUgraphNode_st *root;
+  // The node's number (unique in the process), the number of the node it was copied from (clones,
+  // instantiation copies), and of the node the copies began from: a child graph's node is copied when
+  // the child is added (its owner's copy) and again when the owner is instantiated, and the caller
+  // holds the first. Numbers, not pointers: a destroyed graph's node addresses come back as new
+  // nodes', which a pointer would take for the copies' originals.
+  unsigned long long id, originId, rootId;
   struct CUgraphNode_st **deps;
   size_t ndeps, depsCap;
   int enabled;
@@ -108,8 +110,12 @@ struct CUgraph_st {
   size_t nusers;
 };
 
+static unsigned long long nodeIds;
+
+// `n` (new, or a copy) as `g`'s next node, numbered.
 static void pushNode(CUgraph g, CUgraphNode n) {
   if (g->n == g->cap) g->nodes = realloc(g->nodes, sizeof *g->nodes * (g->cap = g->cap ? 2 * g->cap : 8));
+  n->id = __atomic_add_fetch(&nodeIds, 1, __ATOMIC_RELAXED);
   n->order = g->n;
   g->nodes[g->n++] = n;
 }
@@ -223,8 +229,8 @@ static CUgraph graphClone(CUgraph g) {
     CUgraphNode n = g->nodes[i], m = calloc(1, sizeof *m);
     *m = *n;
     m->owner = c;
-    m->origin = n;
-    m->root = n->root ? n->root : n;
+    m->originId = n->id;
+    m->rootId = n->rootId ? n->rootId : n->id;
     graphMemoryRetain(m->memory);
     m->op = n->op ? opCopy(n->op) : NULL;
     m->child = n->child ? graphClone(n->child) : NULL;
@@ -253,6 +259,14 @@ static CUgraph graphClone(CUgraph g) {
 CUresult CUDAAPI cuGraphClone(CUgraph *out, CUgraph g) {
   *out = graphClone(g);
   return CUDA_SUCCESS;
+}
+CUresult CUDAAPI cuGraphNodeFindInClone(CUgraphNode *out, CUgraphNode n, CUgraph clone) {
+  for (size_t i = 0; i < clone->n; i++)
+    if (clone->nodes[i]->originId == n->id) {
+      *out = clone->nodes[i];
+      return CUDA_SUCCESS;
+    }
+  return CUDA_ERROR_INVALID_VALUE;
 }
 
 // ---- Adding nodes ----
@@ -926,7 +940,7 @@ CUresult CUDAAPI cuGraphLaunch(CUgraphExec e, CUstream s) {
 static CUgraphNode findIn(CUgraph g, CUgraphNode n) {
   for (size_t i = 0; i < g->n; i++) {
     CUgraphNode m = g->nodes[i];
-    if (m->origin == n || m->root == n) return m;
+    if (m->originId == n->id || m->rootId == n->id) return m;
     if (m->child) {
       CUgraphNode c = findIn(m->child, n);
       if (c) return c;
