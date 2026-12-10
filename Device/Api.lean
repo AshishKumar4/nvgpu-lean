@@ -45,6 +45,10 @@ structure Device where
   cycles : Nat := 0
   /-- `reprStr p`, the part's whole configuration as the launch cache's key takes it, made once. -/
   paramsKey : String := ""
+  /-- Where every launch's parameter block goes (`Launch.paramAt`): the first 4 KB boundary past the
+  device's memory as made. Fixed, so the block, once covered, does not grow the store each launch
+  (`NV.Core.paramAddrOf` places it past the store's current end). -/
+  paramAt : UInt64 := 0
   /-- The texture and surface objects the driver has created (`cuTexObjectCreate`,
   `cuSurfObjectCreate`): object `i + 1` is entry `i` (`NV.Tex`), as every launch sees them. -/
   textures : Array NV.Tex.Texture := #[]
@@ -83,7 +87,8 @@ def create (name : String) (base bytes : UInt64) : IO Device := do
         (acc.1 ++ [min k acc.2], acc.2 - min k acc.2)) ([], n)).1.filter (· > 0)
       { p with sms := { p.sms with value := min n p.sms.value }, gpcSMs := { p.gpcSMs with value := g } }
     | none => p
-  return { p, machine := Machine.fresh p, global := Store.empty base bytes.toNat, paramsKey := reprStr p }
+  return { p, machine := Machine.fresh p, global := Store.empty base bytes.toNat, paramsKey := reprStr p,
+           paramAt := ((base.toNat + bytes.toNat + 4095) / 4096 * 4096).toUInt64 }
 
 /-- Numbers about the part the driver reports (`cuDeviceGetAttribute`): 0 SMs, 1 the clock in
 MHz. -/
@@ -247,7 +252,7 @@ def launchOf (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params 
   (current d k.toNat).map fun kernel =>
     { kernel, grid := (gx.toNat, gy.toNat, gz.toNat), block := (bx.toNat, by_.toNat, bz.toNat),
       params := params, global := d.global, dynShared := smem.toNat, textures := d.textures,
-      cluster := (cx.toNat, cy.toNat, cz.toNat), functional }
+      cluster := (cx.toNat, cy.toNat, cz.toNat), functional, paramAt := some d.paramAt }
 
 /-- The cycles from a launch to its first CTA issuing (the plain kernel gap less the PDL gap,
 `Counters.startCycles`), which a launch allowed to overlap the kernel before it on its stream
@@ -376,7 +381,10 @@ def launchMesh (ds : Array Device) (g : UInt32) (k gx gy gz bx by_ bz cx cy cz s
   let ds := ds.map fun x => { x with global := default }
   let some merged := Store.concat globals
     | return (ds.zipWith (fun x s => { x with global := s }) globals, "the devices' memories are not laid end to end")
-  let (d', msg) ← launchWith false { d with global := merged } k gx gy gz bx by_ bz cx cy cz smem params flags
+  -- The parameter block past the last device's memory (the merged store's end): device `g`'s own place
+  -- is the next device's first page here.
+  let paramAt := ds.foldl (fun a x => max a x.paramAt) 0
+  let (d', msg) ← launchWith false { d with global := merged, paramAt } k gx gy gz bx by_ bz cx cy cz smem params flags
   let back := d'.global.split sizes
   let ds := ds.set! g.toNat { d' with global := default }
   return (ds.zipWith (fun x s => { x with global := s }) back, msg)
