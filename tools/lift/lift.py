@@ -493,6 +493,32 @@ def f_depbar(i):
     return ""
 
 
+@form("LDGSTS")
+def f_ldgsts(i):
+    # `LDGSTS.E[.BYPASS][.ZFILL].{32,64,128} [shared], [global][, P]` (cp.async, Async's `ldgsts`): each
+    # executing lane's bytes copied to its shared address, done when issued (its `LDGDEPBAR` group and
+    # the `DEPBAR` wait then have nothing left). A lane whose P is false writes zeros; under `.ZFILL`, a
+    # source `skip` bytes past its size's alignment gives the first `size - skip` bytes from the aligned
+    # address and zeros after, as the simulator takes it.
+    mods = i["mods"]
+    size = 16 if "128" in mods else 8 if "64" in mods else 4
+    o = i["ops"]
+    p = pred(o[2]) if len(o) > 2 else "true"
+    if "ZFILL" in mods:
+        body = (f"const uint64_t _k = _a % {size}ull; const uint8_t* _s = G(_a - _k); "
+                f"for (int _j = 0; _j < {size}; _j++) _d[_j] = (uint64_t)_j < {size}ull - _k ? _s[_j] : (uint8_t)0;")
+    else:
+        body = f"const uint8_t* _s = G(_a); for (int _j = 0; _j < {size}; _j++) _d[_j] = _s[_j];"
+    return (f"{{ uint8_t* _d = SH((uint32_t){addr(o[0])}); const uint64_t _a = {addr(o[1])}; "
+            f"if ({p}) {{ {body} }} else {{ for (int _j = 0; _j < {size}; _j++) _d[_j] = 0; }} }}")
+
+
+@form("LDGDEPBAR")
+def f_ldgdepbar(i):
+    # A cp.async group's commit: its copies are done when issued (`LDGSTS`).
+    return ""
+
+
 @form("UTMACMDFLUSH", "UTMACCTL")
 def f_tmanop(i):
     return ""
@@ -598,7 +624,11 @@ def f_s2r(i):
     ops = i["ops"]
     if i["op"] == "R2UR":
         if is_pred(ops[0]):
-            raise Lift("R2UR with a predicate")
+            # `R2UR[.OR] Pd, URd, Ra`: the first executing lane's value, and per lane whether its own
+            # differs from it (with `.OR`, or Pd): Sem's `R2UR`, cuDNN's sm_90 attention's.
+            orIn = " || " + pred(ops[0]) if "OR" in i["mods"] else ""
+            return (f"{{ const uint32_t _v = {val(ops[2])}, _f = __shfl_sync(__EXEC__, _v, __ffs(__EXEC__) - 1); "
+                    + wrP(ops[0], f"((_v != _f){orIn})") + " " + wr(ops[1], "_f") + " }")
         # The first executing lane's value.
         return wr(ops[0], f"__shfl_sync(__EXEC__, {val(ops[1])}, __ffs(__EXEC__) - 1)")
     return wr(ops[0], val(ops[1]))
@@ -1212,6 +1242,12 @@ def f_atom(i):
     mods = i["mods"]
     red = i["op"].startswith("RED")
     a0 = next(k for k, x in enumerate(ops) if x["k"] in ("mem", "scaled"))
+    if i["op"] == "ATOMS" and "CAST" in mods and "SPIN" in mods and "64" not in mods:
+        # `ATOMS.CAST.SPIN {Pd|Rd}, [addr], cmp, new`: a 32-bit compare and store, the destination
+        # whether it stored (Sem's `ATOMS`: a predicate on sm_120a, 1 or 0 in a register on sm_90a).
+        ok = f"(atomicCAS((unsigned*)(SH((uint32_t){addr(ops[a0])})), {val(ops[a0 + 1])}, {val(ops[a0 + 2])}) == {val(ops[a0 + 1])})"
+        d = ops[a0 - 1]
+        return wrP(d, ok) if is_pred(d) else wr(d, f"({ok} ? 1u : 0u)")
     op = next((m for m in mods if m in ("ADD", "MIN", "MAX", "INC", "DEC", "AND", "OR", "XOR", "EXCH", "CAS")), None)
     if op is None or "CAST" in mods:
         raise Lift(f"{i['op']} {mods}")
