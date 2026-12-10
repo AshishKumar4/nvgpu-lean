@@ -12,7 +12,8 @@ and the device-memory pages it changed. `NVGPU_LEAN_LAUNCH_CACHE_READ` names mor
 an earlier job's, passed with `--inputs`). A launch whose key is found is not simulated: its result
 is applied as recorded.
 
-The key is a 128-bit digest (`Digest`: Murmur's `ByteArray.hash` and FNV-1a, independently) of
+The key is a 128-bit digest (`Digest`: Murmur's `ByteArray.hash` of each string and of the string behind
+a fixed salt, both in C, independently) of
 everything a result depends on: the model's code (the bytes of the loaded libraries, `version`),
 the model's whole configuration (`reprStr` of the part's `Params`: every fact, override and clock,
 the link model), the kernel (its module's listings and placement, its name, its constant banks),
@@ -22,13 +23,6 @@ machine state it starts from, and the device memory it reads. -/
 namespace NV.Device.Cache
 
 open NV NV.Core
-
-/-- FNV-1a, 64 bits, continued from `h` over `b`. -/
-def fnv (h : UInt64) (b : ByteArray) : UInt64 := Id.run do
-  let mut h := h
-  for i in [0:b.size] do
-    h := (h ^^^ b[i]!.toUInt64) * 0x100000001b3
-  return h
 
 /-- A base-128 natural number appended to `b`. -/
 def putNat (b : ByteArray) (n : Nat) : ByteArray := Id.run do
@@ -48,9 +42,12 @@ structure Digest where
   b : UInt64 := 0xcbf29ce484222325
   deriving BEq, Inhabited
 
+/-- The salt `Digest.b` hashes each string behind. -/
+private def salt : ByteArray := ⟨#[0x6e, 0x76, 0x67, 0x70, 0x75, 0x6c, 0x65, 0x61]⟩
+
 def Digest.add (d : Digest) (x : ByteArray) : Digest :=
-  let n := putNat .empty x.size
-  { a := mixHash (mixHash d.a (ByteArray.hash n)) (ByteArray.hash x), b := fnv (fnv d.b n) x }
+  let n := ByteArray.hash (putNat .empty x.size)
+  { a := mixHash (mixHash d.a n) (ByteArray.hash x), b := mixHash (mixHash d.b n) (ByteArray.hash (salt ++ x)) }
 
 def Digest.nat (d : Digest) (n : Nat) : Digest := d.add (putNat .empty n)
 
@@ -139,10 +136,12 @@ def getMachine : Dec Machine := do
 def storeDigest (d : Digest) (s : Store) : Digest × Array UInt64 := Id.run do
   let mut d := (d.nat s.base.toNat).nat s.size |>.nat s.npages
   let mut hs := Array.replicate s.npages 0
+  -- Each page read once: its hash goes into the digest and the page hashes (`changedPages`' `before`).
   for i in [0:s.npages] do
     if let some p := s.page i then
-      d := (d.nat (i + 1)).add p
-      hs := hs.set! i (mixHash (ByteArray.hash p) 1)
+      let h := ByteArray.hash p
+      d := (d.nat (i + 1)).nat h.toNat
+      hs := hs.set! i (mixHash h 1)
   return (d, hs)
 
 /-- The pages of `out` that differ from the store whose page hashes are `before`: index and
