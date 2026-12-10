@@ -29,7 +29,8 @@ echo "== bundle on h100x2: $(du -sh /tmp/nvgpu-lean-bundle.tar.gz | cut -f1)"
   { tail -40 err.txt; exit 1; }
 # The bundle's nvgpu_lean.on_gpu from a process with no GPU (JAX on the CPU alone, no env.sh): a function
 # traced and exported there runs on an emulated H100 inside a jitted CPU program and agrees with the
-# CPU's (its product at full fp32: a GPU's default takes TF32), under vmap too.
+# CPU's (its product at full fp32: a GPU's default takes TF32), under vmap too; and nvgpu_lean.pallas_on runs a
+# Pallas kernel built within on the emulated H100, the program around it on the CPU.
 echo "== nvgpu_lean.on_gpu from a CPU process"
 (cd "$x" && env -i HOME="$HOME" PATH=/usr/bin:/bin JAX_PLATFORMS=cpu "$HOME/jax12env/bin/python" -c "
 import sys
@@ -44,4 +45,13 @@ np.testing.assert_allclose(served, f(a, b)['p'] * 2, rtol=1e-4, atol=1e-7)
 batched = jax.vmap(on_gpu(f, 'sm_90a'), in_axes=(0, None))(np.stack([a, a + 1]), b)['p']
 np.testing.assert_allclose(batched[1], f(a + 1, b)['p'], rtol=1e-4, atol=1e-7)
 print('on_gpu: an emulated H100 inside a jitted CPU program, and under vmap, within 1e-4 of the CPU')
+from jax.experimental import pallas as pl
+from nvgpu_lean import pallas_on
+def add_one(x_ref, o_ref):
+    o_ref[...] = x_ref[...] + 1.0
+x = rng.standard_normal((64, 128), np.float32)
+with pallas_on('sm_90a'):
+    y = jax.jit(lambda x: pl.pallas_call(add_one, out_shape=jax.ShapeDtypeStruct(x.shape, x.dtype))(x) * 2)(x)
+np.testing.assert_array_equal(y, (x + 1) * 2)
+print('pallas_on: a Pallas kernel on an emulated H100 inside a jitted CPU program, exact')
 ") 2> err.txt || { tail -40 err.txt; exit 1; }

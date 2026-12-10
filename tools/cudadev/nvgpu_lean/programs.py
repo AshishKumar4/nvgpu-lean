@@ -15,8 +15,8 @@ import numpy as np
 
 from .emulator import Emulator
 
-# Pallas's Mosaic GPU custom calls, which jax.export's compatibility check does not list as stable.
-_UNLISTED_TARGETS = ("mosaic_gpu", "mosaic_gpu_v2")
+# Pallas's custom calls (Mosaic GPU's, Triton's), which jax.export's compatibility check does not list as stable.
+_UNLISTED_TARGETS = ("mosaic_gpu", "mosaic_gpu_v2", "__gpu$xla.gpu.triton")
 
 
 def on_gpu(fn, target: str):

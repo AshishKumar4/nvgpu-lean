@@ -43,6 +43,8 @@ structure Device where
   moduleDigests : Array Cache.Digest := #[]
   /-- Cycles the device has run, over every launch. -/
   cycles : Nat := 0
+  /-- `reprStr p`, the part's whole configuration as the launch cache's key takes it, made once. -/
+  paramsKey : String := ""
   /-- The texture and surface objects the driver has created (`cuTexObjectCreate`,
   `cuSurfObjectCreate`): object `i + 1` is entry `i` (`NV.Tex`), as every launch sees them. -/
   textures : Array NV.Tex.Texture := #[]
@@ -81,7 +83,7 @@ def create (name : String) (base bytes : UInt64) : IO Device := do
         (acc.1 ++ [min k acc.2], acc.2 - min k acc.2)) ([], n)).1.filter (· > 0)
       { p with sms := { p.sms with value := min n p.sms.value }, gpcSMs := { p.gpcSMs with value := g } }
     | none => p
-  return { p, machine := Machine.fresh p, global := Store.empty base bytes.toNat }
+  return { p, machine := Machine.fresh p, global := Store.empty base bytes.toNat, paramsKey := reprStr p }
 
 /-- Numbers about the part the driver reports (`cuDeviceGetAttribute`): 0 SMs, 1 the clock in
 MHz. -/
@@ -294,7 +296,7 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
     else Cache.Stores.fromEnv
   let mut cacheKey : Option (String × Array UInt64) := none
   if let some st := stores then
-    let mut key := ((← Cache.version).str (reprStr d.p)).nat k.toNat
+    let mut key := ((← Cache.version).str d.paramsKey).nat k.toNat
     key := match d.kernelModule[k.toNat]?.bind (d.moduleDigests[·]?) with
       | some md => (key.nat md.a.toNat).nat md.b.toNat
       | none => key
@@ -313,7 +315,7 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
     if (← IO.getEnv "NVGPU_LEAN_LAUNCH_CACHE_PARTS").isSome then
       let part (what : String) (x : Cache.Digest) := IO.eprintln s!"nvgpu-lean: {kernel.name}: key part {what} {x.hex}"
       part "version" (← Cache.version)
-      part "params" (({} : Cache.Digest).str (reprStr d.p))
+      part "params" (({} : Cache.Digest).str d.paramsKey)
       part "module" ((d.kernelModule[k.toNat]?.bind (d.moduleDigests[·]?)).getD {})
       part "banks" (kernel.banks.foldl (fun x (b, ws) => ws.foldl (fun x w => x.nat w.toNat) ((x.nat b).nat ws.size)) {})
       part "launch" ((({} : Cache.Digest).add l.params).nat l.dynShared)
