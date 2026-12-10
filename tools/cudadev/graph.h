@@ -520,11 +520,21 @@ CUresult CUDAAPI cuGraphNodeGetType(CUgraphNode n, CUgraphNodeType *t) {
   *t = n->type;
   return CUDA_SUCCESS;
 }
+// The driver's rule for the queries below: given room for more than there are, the rest of the
+// array is NULL and the count the number there are.
+static void nullRest(CUgraphNode *a, size_t k, size_t *n) {
+  if (k < *n) {
+    for (size_t i = k; i < *n; i++) a[i] = NULL;
+    *n = k;
+  }
+}
 CUresult CUDAAPI cuGraphGetNodes(CUgraph g, CUgraphNode *nodes, size_t *n) {
-  if (nodes)
-    for (size_t i = 0; i < *n && i < g->n; i++) nodes[i] = g->nodes[i];
-  else
+  if (!nodes) {
     *n = g->n;
+    return CUDA_SUCCESS;
+  }
+  for (size_t i = 0; i < *n && i < g->n; i++) nodes[i] = g->nodes[i];
+  nullRest(nodes, g->n, n);
   return CUDA_SUCCESS;
 }
 CUresult CUDAAPI cuGraphGetRootNodes(CUgraph g, CUgraphNode *roots, size_t *n) {
@@ -534,7 +544,8 @@ CUresult CUDAAPI cuGraphGetRootNodes(CUgraph g, CUgraphNode *roots, size_t *n) {
       if (roots && k < *n) roots[k] = g->nodes[i];
       k++;
     }
-  if (!roots) *n = k;
+  if (roots) nullRest(roots, k, n);
+  else *n = k;
   return CUDA_SUCCESS;
 }
 static CUresult nodeDeps(CUgraphNode node, CUgraphNode *deps, CUgraphEdgeData *edges, size_t *n) {
@@ -543,7 +554,7 @@ static CUresult nodeDeps(CUgraphNode node, CUgraphNode *deps, CUgraphEdgeData *e
       deps[i] = node->deps[i];
       if (edges) memset(&edges[i], 0, sizeof edges[i]);
     }
-    if (*n > node->ndeps) *n = node->ndeps;
+    nullRest(deps, node->ndeps, n);
   } else
     *n = node->ndeps;
   return CUDA_SUCCESS;
@@ -560,7 +571,8 @@ static CUresult nodeDependents(CUgraphNode node, CUgraphNode *out, CUgraphEdgeDa
         }
         k++;
       }
-  if (!out || k < *n) *n = k;
+  if (out) nullRest(out, k, n);
+  else *n = k;
   return CUDA_SUCCESS;
 }
 static CUresult graphEdges(CUgraph g, CUgraphNode *from, CUgraphNode *to, CUgraphEdgeData *edges, size_t *n) {
@@ -574,7 +586,11 @@ static CUresult graphEdges(CUgraph g, CUgraphNode *from, CUgraphNode *to, CUgrap
       }
       k++;
     }
-  if (!from || k < *n) *n = k;
+  if (from && to && k < *n) {
+    for (size_t i = k; i < *n; i++) from[i] = to[i] = NULL;
+    *n = k;
+  } else if (!from)
+    *n = k;
   return CUDA_SUCCESS;
 }
 static CUresult addDeps(const CUgraphNode *from, const CUgraphNode *to, size_t n) {
