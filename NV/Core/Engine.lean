@@ -2244,20 +2244,23 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     -- dispatched together, all on SMs of one GPC (CUDA Programming Guide §"Thread Block
     -- Clusters"), on the GPC with the most free CTA slots; the GPCs' SMs are taken in index order.
     let mut placements : Array (Nat × Nat) := #[]
+    -- Per SM: the CTAs placed on it so far this pass (kept beside `placements`: counting them there for
+    -- every SM and every CTA cost a large grid's first quantum the square of its CTAs).
+    let mut placedOn : Array Nat := Array.replicate nSms 0
     for _ in [0:ctaCount] do
       if nextCta ≥ ctaCount && returned.isEmpty then break
       -- Free CTA slots, and the SM of `is` with the most, given the placements so far (passed in:
       -- a closure would keep the placements as they were when it was made).
-      let freeIn (ps : Array (Nat × Nat)) (i : Nat) : Nat :=
-        ctasPerSM - min ctasPerSM (resident[i]! + (ps.filter (·.1 == i)).size)
-      let most (ps : Array (Nat × Nat)) (is : List Nat) : Option Nat := is.foldl (fun best i =>
-          if freeIn ps i == 0 then best
+      let freeIn (po : Array Nat) (i : Nat) : Nat := ctasPerSM - min ctasPerSM (resident[i]! + po[i]!)
+      let most (po : Array Nat) (is : List Nat) : Option Nat := is.foldl (fun best i =>
+          if freeIn po i == 0 then best
           else match best with
-            | some b => if freeIn ps i > freeIn ps b then some i else best
+            | some b => if freeIn po i > freeIn po b then some i else best
             | none => some i) none
-      let free := freeIn placements
+      let free := freeIn placedOn
       if csize == 1 then
-        let some si := most placements (List.range nSms) | break
+        let some si := most placedOn (List.range nSms) | break
+        placedOn := placedOn.modify si (· + 1)
         if let some id := returned[0]? then
           placements := placements.push (si, id)
           returned := returned.extract 1 returned.size
@@ -2277,7 +2280,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         let (ncx, ncy) := (gx / cx, gy / cy)
         let (ox, oy, oz) := ((cl % ncx) * cx, ((cl / ncx) % ncy) * cy, (cl / (ncx * ncy)) * cz)
         for r in [0:csize] do
-          let some si := most placements (List.range' gpcStart[g]! gpcSize[g]!) | break
+          let some si := most placedOn (List.range' gpcStart[g]! gpcSize[g]!) | break
+          placedOn := placedOn.modify si (· + 1)
           let (x, y, z) := (ox + r % cx, oy + (r / cx) % cy, oz + r / (cx * cy))
           placements := placements.push (si, x + gx * (y + gy * z))
         nextCta := nextCta + csize
