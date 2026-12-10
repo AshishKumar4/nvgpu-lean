@@ -865,14 +865,18 @@ __device__ inline uint64_t mbAtomic(unsigned long long* w, int kind, uint32_t n,
 __device__ __forceinline__ unsigned long long* MB(const Ctx& x, uint32_t a) { return (unsigned long long*)sharedAt(x, a); }
 
 // `SYNCS.EXCH.64`: initialize an mbarrier from its encoded arrival count (`initCount?`).
+// `SYNCS.EXCH.64`'s init (`NV.SASS.Async.initOf?`): the count's two fields, and the phase the barrier
+// starts in from bit 63 (cuBLAS's kernels start some of theirs in phase 1, their producers' first
+// wait passing at once).
 __device__ inline void mbExch(const Ctx& x, uint32_t a, uint64_t v) {
-  uint64_t c = (v >> 1) & ((1ull << 20) - 1);
+  const uint64_t phase = v >> 63, u = v & ~(1ull << 63);
+  uint64_t c = (u >> 1) & ((1ull << 20) - 1);
   uint64_t n = (1ull << 20) - c;
   uint64_t cc = (1ull << 20) - n;
-  if (!(c >= 1 && ((cc << 1) | (cc << 43)) == v)) { atomicOr(x.fault, 4u); return; }
+  if (!(c >= 1 && ((cc << 1) | (cc << 43)) == u)) { atomicOr(x.fault, 4u); return; }
   __threadfence();
   bool bad;
-  atomicExch(MB(x, a), (unsigned long long)mbApply(0, 0, (uint32_t)n, 0, false, &bad));
+  atomicExch(MB(x, a), (unsigned long long)(mbApply(0, 0, (uint32_t)n, 0, false, &bad) | (phase << 63)));
   if (bad) atomicOr(x.fault, 1u);
 }
 
