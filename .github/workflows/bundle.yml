@@ -18,7 +18,14 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
+      - name: Released already
+        id: released
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A commit built before (by hand, from a branch) keeps its release: nothing to do.
+        run: gh release view "bundle-${GITHUB_SHA::12}" > /dev/null 2>&1 && echo "done=1" >> "$GITHUB_OUTPUT" || true
       - name: Lean toolchain
+        if: steps.released.outputs.done != '1'
         run: |
           curl -fsSL -o /tmp/elan.tgz https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
           echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  /tmp/elan.tgz" | sha256sum -c
@@ -26,15 +33,19 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cut -d: -f2 lean-toolchain)"
       - uses: actions/cache@v4
+        if: steps.released.outputs.done != '1'
         with:
           path: .lake/build
           key: lake-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
           restore-keys: lake-${{ hashFiles('lean-toolchain') }}-
       - name: CUDA compiler tools
+        if: steps.released.outputs.done != '1'
         run: sh tools/cuda/install.sh "$HOME/cuda"
       - name: Bundle
+        if: steps.released.outputs.done != '1'
         run: CUDA="$HOME/cuda" sh tools/cudadev/bundle.sh nvgpu-lean-bundle.tar.gz
       - name: Release
+        if: steps.released.outputs.done != '1'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
