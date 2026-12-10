@@ -1344,7 +1344,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             atomWb := some wb
             ex := .next w
           else
-            match (perform r).run mem with
+            -- The memory system taken out while the request performs, so its stores are written in place
+            -- (held here as well, a store's every first write to a page copied the page and its table).
+            let m0 := mem
+            mem := default
+            match (perform r).run m0 with
             | .ok (resp, m') =>
               mem := m'
               ex := .next (wb resp w)
@@ -1352,7 +1356,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         | .async op w wb =>
           let run := (op w).run perform
           ex := .exit
-          match run.run mem with
+          let m0 := mem
+          mem := default
+          match run.run m0 with
           | .ok (resp, m') =>
             mem := m'
             ex := .next (wb resp w)
