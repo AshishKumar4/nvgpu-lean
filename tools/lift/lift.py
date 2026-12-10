@@ -1789,8 +1789,10 @@ def f_ldsm(i):
     src = lambda j: "0u" if d == 255 else f"r[{d + j}]"
 
     def row(lane_expr):
-        # The row's shared address (the CTA's window: `ldmatrix` is not cluster-wide).
-        return f"(__shfl_sync(0xffffffffu, _a, {lane_expr}) & 0xffffffu)"
+        # The row's shared address, in the CTA's own window (`ldmatrix` is not cluster-wide): its offset
+        # under the CTA's own rank (`sharedAt` takes a rank of 0 for rank 0's window, so a bare offset
+        # wrote a cluster's every CTA's tiles into rank 0's).
+        return f"((__shfl_sync(0xffffffffu, _a, {lane_expr}) & 0xffffffu) | (ctx.clusterRank << 24))"
 
     body = []
     for j in range(num):
