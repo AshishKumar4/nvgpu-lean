@@ -248,10 +248,25 @@ structure State where
   groupCount : Std.HashMap (Nat × Nat × Nat) Nat := {}
   /-- `(sm, slot, group kind, seq)` ↦ the group (`GroupRec.seq`). -/
   bySeq : Std.HashMap (Nat × Nat × Nat × Nat) Nat := {}
+  /-- The SM whose agents' lives go to standard error (`NVGPU_LEAN_ASYNC_TRACE` with the issue trace's
+  SM): each operation handed over, each response, each finish. -/
+  traceSm : Option Nat := none
   deriving Inhabited
 
-def init (sms smsps : Nat) : State :=
-  { tma := Array.replicate sms {}, gmma := Array.replicate (sms * smsps) {} }
+def init (sms smsps : Nat) (traceSm : Option Nat := none) : State :=
+  { tma := Array.replicate sms {}, gmma := Array.replicate (sms * smsps) {}, traceSm }
+
+/-- `st`, with `msg` to standard error when agent `a` is on the traced SM (`State.traceSm`). -/
+@[inline] def State.note (st : State) (a : Nat) (msg : Unit → String) : State :=
+  match st.traceSm, st.agents[a]? with
+  | some sm, some g => if g.origin.sm == sm then dbgTrace (msg ()) fun _ => st else st
+  | _, _ => st
+
+def Body.kind : Body → String
+  | .copy c => if c.afterGroup then "commit" else s!"copy{c.moves.size}x{c.signals.size}"
+  | .tensor _ => "tensor"
+  | .mma _ => "mma"
+  | .mmaT m => if m.paired then "mmaT2" else "mmaT"
 
 def owns (st : State) (id : Nat) : Bool := st.reqs.contains id
 
@@ -377,6 +392,7 @@ def Agent.letGo (p : Agent) : Agent :=
 /-- Agent `a` completed at `t`: its group's bookkeeping, and the waiting agents now free to
 start. -/
 def finish (st : State) (t a : Nat) (outs : Array Out) : State × Array Out × Array Nat := Id.run do
+  let st := st.note a fun _ => s!"async {t} done {a}"
   let (st, outs) := readDone st t a outs
   -- Done, its data delivered: what it read and moved is let go (a run keeps every agent, by index,
   -- and their data grew with the run's work). An MMA's result, and the writeback that lands it,
@@ -718,6 +734,7 @@ def start (p : Params) (st : State) (mem : MemSys) (t : Nat) (o : Origin) (op : 
   st := { st with agents := st.agents.push { origin := o, body, wb, pc, group, deps, prev,
                                              source, chained, tix := trace.map (·.1),
                                              land := (trace.map (·.2)).getD 0 } }
+  st := st.note a fun _ => s!"async {t} new {a} {body.kind} sm {o.sm} slot {o.slot} pc {pc} deps {deps} prev {prev} source {source} chained {chained}"
   if let some g := group then
     let key := (o.sm, o.slot, g.index)
     st := { st with byGroup := st.byGroup.insert key (earlier g |>.push a) }
@@ -790,6 +807,7 @@ def deliverAs (p : Params) (st : State) (mem : MemSys) (d : Delivery) (a : Nat) 
     st := { st with creditWait := st.creditWait.erase sm }
     for (w, tw) in waiting do
       (st, readOuts) := readDone st (max tw t) w readOuts
+  st := st.note a fun _ => s!"async {t} resp {a} {repr role} inflight {st.agents[a]!.inflight}"
   match role, st.agents[a]!.body with
   | .load i, .copy c =>
     let mv := c.moves[i]!

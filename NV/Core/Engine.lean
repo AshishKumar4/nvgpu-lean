@@ -2173,7 +2173,9 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     (List.range' entry (min near (codeLines - entry))).foldl
       (fun lv line => lv.map (·.touch line machine.clock)) levels
   let run0 : St := { sms := #[], mem := default, memWbs := {}, wbs := {}, printfOut := #[],
-                     asyncU := AsyncUnit.init nSms smsps, outs := #[], doneCtas := 0, c := {}, t := 0,
+                     -- The issue trace of one SM carries its async agents' lives (`AsyncUnit.State.traceSm`).
+                     asyncU := AsyncUnit.init nSms smsps (if l.trace then l.traceSm else none),
+                     outs := #[], doneCtas := 0, c := {}, t := 0,
                      hazards := #[], phases := Array.replicate clusterBars.size 0 }
   -- The SMs move to `nW` workers for the whole launch, SM `i` to worker `i % nW`; timed results do
   -- not depend on how they are grouped (`Launch.workers`). Each quantum a worker runs its SMs'
