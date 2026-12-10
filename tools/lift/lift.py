@@ -1187,6 +1187,23 @@ def f_hfma2(i):
     return wr(o[0], f"{back}({f}({args}))")
 
 
+@form("HMNMX2")
+def f_hmnmx2(i):
+    # `HMNMX2[.BF16_V2][.NAN] Rd, a, b, P`: per half, the minimum where P holds, else the maximum
+    # (Sem's `HMNMX2`: `.NAN` propagates a NaN, else a NaN loses to a number). CUDA's own half and
+    # bfloat16 minimum and maximum are this instruction from sm_80 on, so the host GPU's results are it.
+    mods = i["mods"]
+    bf, nan = "BF16_V2" in mods, "NAN" in mods
+    rest = [m for m in mods if m not in ("BF16_V2", "NAN")]
+    if rest:
+        raise Lift(f"HMNMX2 modifiers {rest}")
+    o = i["ops"]
+    u2, back = ("u2bf", "bf2u") if bf else ("u2h", "h2u")
+    sfx = "_nan" if nan else ""
+    a, b = f"{u2}({hpair(o[1])})", f"{u2}({hpair(o[2])})"
+    return wr(o[0], f"({pred(o[3])} ? {back}(__hmin2{sfx}({a}, {b})) : {back}(__hmax2{sfx}({a}, {b})))")
+
+
 @form("ATOMG", "ATOMS", "RED", "REDG")
 def f_atom(i):
     # `ATOMG.E.op[.type][.STRONG.scope] [Pd,] Rd, [addr], Rb[, Rc]`, `REDG.E.op[.type] [addr], Rb`:

@@ -269,13 +269,16 @@ static CUresult runKernel(Op *o) {
       simulated = 1;
     }
   }
-  double pull0 = accelArch() && !preparing && simulated && getenv("NVGPU_LEAN_VERBOSE") ? accelNow() : 0;
+  // The pages the host's GPU wrote, brought back before the simulator runs a launch (timed in the
+  // verbose log).
+  if (r == CUDA_SUCCESS && simulated && accelArch() && !preparing) {
+    double pull0 = accelNow();
+    if (!accelHostAll(0)) r = CUDA_ERROR_LAUNCH_FAILED;
+    if (getenv("NVGPU_LEAN_VERBOSE"))
+      fprintf(stderr, "nvgpu-lean: %s: pulled the host GPU's pages in %.3f s\n", o->f->name, accelNow() - pull0);
+  }
   if (r != CUDA_SUCCESS || !simulated)
     ;
-  else if (accelArch() && !preparing && !accelHostAll(0))
-    r = CUDA_ERROR_LAUNCH_FAILED;
-  // The pages the host's GPU wrote, brought back before the simulator runs a launch.
-  if (pull0 > 0) fprintf(stderr, "nvgpu-lean: %s: pulled the host GPU's pages in %.3f s\n", o->f->name, accelNow() - pull0);
   else if (ngpus > 1) {
     // A mesh: the kernel may reach a peer's memory, so it runs over every device's.
     lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);

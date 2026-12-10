@@ -144,6 +144,11 @@ static int accelCubin(const char *name, const char *dir, unsigned threads, char 
   snprintf(cubin, cubinSize, "%s/lifted.cubin", kdir);
   struct stat st;
   if (stat(cubin, &st) == 0) return 1;
+  // A kernel this key failed to lift or compile before fails again at once (the build is a function
+  // of the key): its build.log says why. Each launch of an unliftable kernel retried the whole build.
+  char failed[700];
+  snprintf(failed, sizeof failed, "%s/failed", kdir);
+  if (stat(failed, &st) == 0) return 0;
   char cmd[4096], log[700];
   snprintf(cmd, sizeof cmd, "mkdir -p '%s'", kdir);
   if (system(cmd) != 0) {
@@ -160,7 +165,19 @@ static int accelCubin(const char *name, const char *dir, unsigned threads, char 
            cubin, cubin);
   char what[400];
   snprintf(what, sizeof what, "lifting and compiling kernel %s", name);
-  return accelRun(what, cmd, log);
+  if (accelRun(what, cmd, log)) return 1;
+  // Only the lifter's own refusal is kept (its `lift:` line): a compiler missing or failing here may
+  // be this machine's, not the kernel's.
+  FILE *lg = fopen(log, "r");
+  int refused = 0;
+  char line[512];
+  while (lg && !refused && fgets(line, sizeof line, lg)) refused = strncmp(line, "lift: ", 6) == 0;
+  if (lg) fclose(lg);
+  if (refused) {
+    FILE *mark = fopen(failed, "w");
+    if (mark) fclose(mark);
+  }
+  return 0;
 }
 
 // The harness (tools/lift/main.cu's `lift-run --serve`), one process for every launch: its
