@@ -498,10 +498,26 @@ def f_tmanop(i):
     return ""
 
 
+# The named barriers the kernel's own `BAR`s may use: all of them unless every one names an
+# immediate (`main`). A warpgroup's barrier takes one the kernel leaves free.
+KERNEL_BARS = set(range(16))
+
+
 @form("WARPGROUP")
 def f_warpgroup(i):
-    # Warpgroup MMAs complete when issued; the warpgroup's warps meet at their MMA (`hgmma`).
-    return ""
+    # Warpgroup MMAs complete when issued (`hgmma`): `ARRIVE` and `DEPBAR` have nothing to wait for.
+    # `WAIT` after `ARRIVE` is the warpgroup's own barrier, its four warps' arrivals (`Async`'s
+    # `WARPGROUP`: the simulator's barrier 16 + warp / 4): an epilogue's stmatrix stores by every warp
+    # of the group before one warp's TMA store of the tile (cuBLAS's Hopper GEMMs). It takes a named
+    # barrier from 15 down, one per warpgroup, that no `BAR` of the kernel names.
+    if "WAIT" not in i["mods"]:
+        return ""
+    free = [b for b in range(15, -1, -1) if b not in KERNEL_BARS]
+    if THREADS > 128 * len(free):
+        raise Lift("WARPGROUP.WAIT: no free named barrier for each warpgroup")
+    pick = "{" + ", ".join(f"{b}u" for b in free[:(THREADS + 127) // 128]) + "}"
+    return (f'{{ const uint32_t _wg[] = {pick}; asm volatile("barrier.sync %0, %1;" :: "r"(_wg[warp / 4]), '
+            f'"r"(128u) : "memory"); __syncwarp(LIVE); }}')
 
 
 @form("USETMAXREG")
@@ -2075,6 +2091,10 @@ def main():
     CODE_OFFSET = meta.get("codeOffset", 0)
     BANKS.update({int(b): ws for b, ws in meta.get("banks", {}).items()})
     RET_SITES.update(i["pc"] + 16 for i in prog if i["op"] == "CALL")
+    bars = [i["ops"][0] for i in prog if i["op"] == "BAR" and i["ops"]]
+    if all(o["k"] == "imm" for o in bars):
+        KERNEL_BARS.clear()
+        KERNEL_BARS.update(o["v"] & 0xffffffff for o in bars)
     targets = {o["pc"] for i in prog for o in i["ops"] if o["k"] == "target"} | RET_SITES
     out = []
     errors = []
