@@ -817,38 +817,48 @@ static __device__ __noinline__ void tmemMove(const Ctx& x, bool ld, int shape, u
 
 __device__ __forceinline__ uint64_t mbField(uint64_t w, int lo, int width) { return (w >> lo) & ((1ull << width) - 1); }
 
-// `MBarrierWord.apply`: `kind` 0 init(n), 1 arrive(n) with expect-tx(tx), 2 complete-tx(tx).
-__device__ inline uint64_t mbApply(uint64_t old, int kind, uint32_t n, int64_t tx, bool drop, uint32_t* fault) {
+// `MBarrierWord.apply`: `kind` 0 init(n), 1 arrive(n) with expect-tx(tx), 2 complete-tx(tx); `*bad` set
+// where the simulator's apply faults.
+__device__ inline uint64_t mbApply(uint64_t old, int kind, uint32_t n, int64_t tx, bool drop, bool* bad) {
   uint64_t phase = mbField(old, 63, 1), pending = mbField(old, 0, 20), expected = mbField(old, 20, 20);
   int64_t t = (int64_t)mbField(old, 40, 21);
   if (t >= (1 << 20)) t -= (1 << 21);
   const int64_t cmax = (1 << 20) - 1;
-  bool bad = false;
+  *bad = false;
   if (kind == 0) {
-    if (n < 1 || n > (uint32_t)cmax) bad = true;
+    if (n < 1 || n > (uint32_t)cmax) *bad = true;
     phase = 0; pending = n; expected = n; t = 0;
   } else if (kind == 1) {
-    t += tx; if (t < -cmax || t > cmax) bad = true;
+    t += tx; if (t < -cmax || t > cmax) *bad = true;
     if (drop) expected -= n;
     if (n) {
-      if (n > pending) bad = true;
+      if (n > pending) *bad = true;
       else { pending -= n; if (pending == 0 && t == 0) { phase ^= 1; pending = expected; } }
     }
   } else {
-    t -= tx; if (t < -cmax || t > cmax) bad = true;
+    t -= tx; if (t < -cmax || t > cmax) *bad = true;
     if (pending == 0 && t == 0) { phase ^= 1; pending = expected; }
   }
-  if (bad) atomicOr(fault, 1u);
   uint64_t tw = (uint64_t)(t < 0 ? t + (1 << 21) : t);
   return (pending & 0xfffffull) | ((expected & 0xfffffull) << 20) | ((tw & 0x1fffffull) << 40) | (phase << 63);
 }
 
+// An mbarrier operation, atomically: a fault is the one the word it changed gives (a retry's stale read
+// raises none). With LIFT_DEBUG, a fault's barrier, word and operation are printed.
 __device__ inline uint64_t mbAtomic(unsigned long long* w, int kind, uint32_t n, int64_t tx, bool drop, uint32_t* fault) {
   unsigned long long old = *(volatile unsigned long long*)w, assumed;
+  bool bad;
   do {
     assumed = old;
-    old = atomicCAS(w, assumed, (unsigned long long)mbApply(assumed, kind, n, tx, drop, fault));
+    old = atomicCAS(w, assumed, (unsigned long long)mbApply(assumed, kind, n, tx, drop, &bad));
   } while (old != assumed);
+  if (bad) {
+    atomicOr(fault, 1u);
+#ifdef LIFT_DEBUG
+    printf("mbarrier fault: CTA %d thread %d, barrier %p, word %016llx, kind %d n %u tx %lld drop %d\n",
+           (int)blockIdx.x, (int)threadIdx.x, (void*)w, (unsigned long long)assumed, kind, n, (long long)tx, (int)drop);
+#endif
+  }
   return assumed;
 }
 
@@ -861,7 +871,9 @@ __device__ inline void mbExch(const Ctx& x, uint32_t a, uint64_t v) {
   uint64_t cc = (1ull << 20) - n;
   if (!(c >= 1 && ((cc << 1) | (cc << 43)) == v)) { atomicOr(x.fault, 4u); return; }
   __threadfence();
-  atomicExch(MB(x, a), (unsigned long long)mbApply(0, 0, (uint32_t)n, 0, false, x.fault));
+  bool bad;
+  atomicExch(MB(x, a), (unsigned long long)mbApply(0, 0, (uint32_t)n, 0, false, &bad));
+  if (bad) atomicOr(x.fault, 1u);
 }
 
 // ---------------------------------------------------------------------------------------------
