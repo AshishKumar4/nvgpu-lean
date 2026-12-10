@@ -72,6 +72,15 @@ def create (name : String) (base bytes : UInt64) : IO Device := do
     | some c => { p with ops := p.ops.map fun r => if r.opcode != "UTCHMMA" then r else
         { r with timing := { r.timing with value := { r.timing.value with interval := c } } } }
     | none => p
+  -- `NVGPU_LEAN_SMS`: the part with its first N SMs (GPCs filled in order), the whole part's memory
+  -- system kept, as `lake exe sim --sms` takes it: a kernel's per-SM behaviour (a persistent kernel's
+  -- tiles one after another on a CTA pair, say) at a fraction of a full chip's simulation.
+  let p := match (← IO.getEnv "NVGPU_LEAN_SMS").bind String.toNat? with
+    | some n =>
+      let g := (p.gpcSMs.value.foldl (fun (acc : List Nat × Nat) k =>
+        (acc.1 ++ [min k acc.2], acc.2 - min k acc.2)) ([], n)).1.filter (· > 0)
+      { p with sms := { p.sms with value := min n p.sms.value }, gpcSMs := { p.gpcSMs with value := g } }
+    | none => p
   return { p, machine := Machine.fresh p, global := Store.empty base bytes.toNat }
 
 /-- Numbers about the part the driver reports (`cuDeviceGetAttribute`): 0 SMs, 1 the clock in
