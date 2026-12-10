@@ -1329,10 +1329,14 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
                 s!"{(resp.toList.take 2).map fun (x : UInt32) => String.ofList (Nat.toDigits 16 x.toNat)}")
                 fun _ => (resp, m')
             else (resp, m')
+        -- Each branch drops the effect (`ex := .exit`) before it writes the warp back: the effect holds the
+        -- issued warp, and a memory effect's request the warp before it, both sharing its registers, so
+        -- a writeback while it is live copies the whole register file (every instruction's).
         match ex with
-        | .reg w wb => ex := .next (wb w)
+        | .reg w wb => ex := .exit; ex := .next (wb w)
         | .mem req w wb =>
           let r := req w
+          ex := .exit
           -- Over several workers, a global atomic that returns a value is the master's to perform,
           -- at the quantum's end, in SM order; the warp waits for its answer.
           if mem.logGlobal && r.space == .global && (match r.op with | .atom .. => true | _ => false) then
@@ -1346,7 +1350,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
               ex := .next (wb resp w)
             | .error e => return .error s!"{ins.opcode} at pc {ins.pc}: {e}"
         | .async op w wb =>
-          match ((op w).run perform).run mem with
+          let run := (op w).run perform
+          ex := .exit
+          match run.run mem with
           | .ok (resp, m') =>
             mem := m'
             ex := .next (wb resp w)
