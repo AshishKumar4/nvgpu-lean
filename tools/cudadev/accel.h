@@ -1,4 +1,5 @@
 // The accelerated backend (cuda.c's part; included there).
+#include <poll.h>
 //
 // With NVGPU_LEAN_ACCEL naming the host GPU's target (sm_80, sm_90a, …), a launch runs on the
 // host's own GPU as the accelerated mode's lifted CUDA (tools/lift) instead of in the simulator:
@@ -265,7 +266,25 @@ static int accelServer(void) {
 static int accelServe(const char *request, const char *dir) {
   if (!accelServer()) return 0;
   int code = -1;
-  if (fprintf(server.in, "%s\n", request) < 0 || fflush(server.in) != 0 || fscanf(server.out, " exit %d", &code) != 1) {
+  if (fprintf(server.in, "%s\n", request) < 0 || fflush(server.in) != 0) {
+    note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
+    accelServerStop();
+    return 0;
+  }
+  // A lifted kernel that does not finish (NVGPU_LEAN_ACCEL_TIMEOUT seconds, 300 by default): the
+  // harness is stopped and the launch fails naming it, rather than the program waiting for ever; its
+  // kernel can be left to the simulator (NVGPU_LEAN_ACCEL_SIMULATE).
+  const char *tv = getenv("NVGPU_LEAN_ACCEL_TIMEOUT");
+  int seconds = tv ? atoi(tv) : 300;
+  struct pollfd pf = {fileno(server.out), POLLIN, 0};
+  if (seconds > 0 && poll(&pf, 1, seconds * 1000) == 0) {
+    note("the lifted kernel ran past %d s (NVGPU_LEAN_ACCEL_TIMEOUT); its harness is stopped (%s): name the "
+         "kernel in NVGPU_LEAN_ACCEL_SIMULATE to run it in the simulator", seconds, dir);
+    if (server.pid > 0) kill(server.pid, SIGKILL);
+    accelServerStop();
+    return 0;
+  }
+  if (fscanf(server.out, " exit %d", &code) != 1) {
     note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
     accelServerStop();
     return 0;
@@ -646,10 +665,31 @@ static int accelPrepareKernel(Op *o) {
   return ok;
 }
 
+// NVGPU_LEAN_ACCEL_SIMULATE: comma-separated substrings; a kernel whose name holds one is left to the
+// simulator, as one the lifter cannot take (a lifted kernel that does not finish on the host's GPU).
+static int accelSimulated(const char *name) {
+  const char *list = getenv("NVGPU_LEAN_ACCEL_SIMULATE");
+  for (const char *p = list; p && *p;) {
+    size_t n = strcspn(p, ",");
+    if (n > 0) {
+      char part[256];
+      snprintf(part, sizeof part, "%.*s", (int)(n < 255 ? n : 255), p);
+      if (strstr(name, part)) return 1;
+    }
+    p += n + (p[n] == ',');
+  }
+  return 0;
+}
+
 static CUresult accelKernel(Op *o) {
   double tp[6];
   tp[0] = accelNow();
   CUfunction f = o->f;
+  if (accelSimulated(f->name)) {
+    accelLiftFailed = 1;
+    accelLastDir[0] = 0;
+    return CUDA_ERROR_LAUNCH_FAILED;
+  }
   char dir[600];
   CUdeviceptr lo, hi, mlo, mhi;
   CUresult r = CUDA_ERROR_LAUNCH_FAILED;
