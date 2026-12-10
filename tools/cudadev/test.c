@@ -1873,8 +1873,12 @@ int main(int argc, char **argv) {
   sp.elementSize = 4;
   sp.width = 1;
   sp.height = 1;
-  sp.value = 10;
   CK(cuGraphAddMemsetNode(&set, g, NULL, 0, &sp, c));
+  sp.value = 10;  // set after the node is added, as cuDNN's graph update sets it
+  CK(cuGraphMemsetNodeSetParams(set, &sp));
+  CUDA_MEMSET_NODE_PARAMS got;
+  CK(cuGraphMemsetNodeGetParams(set, &got));
+  check("memset node parameters set in the graph", got.value == 10 && got.dst == counter);
   CUDA_KERNEL_NODE_PARAMS kp = {0};
   kp.func = bump;
   kp.gridDimX = 2;

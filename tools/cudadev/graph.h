@@ -936,6 +936,25 @@ static void replaceOp(CUgraphNode m, Op *o) {
   m->op = o;
 }
 
+// A memset or copy node's parameters, set in its graph (cuDNN's graph update sets them so).
+CUresult CUDAAPI cuGraphMemsetNodeGetParams(CUgraphNode n, CUDA_MEMSET_NODE_PARAMS *p) {
+  if (n->type != CU_GRAPH_NODE_TYPE_MEMSET) return CUDA_ERROR_INVALID_VALUE;
+  *p = (CUDA_MEMSET_NODE_PARAMS){.dst = n->op->dst, .pitch = n->op->dpitch, .value = n->op->value,
+                                 .elementSize = n->op->elem, .width = n->op->width, .height = n->op->height};
+  return CUDA_SUCCESS;
+}
+CUresult CUDAAPI cuGraphMemsetNodeSetParams(CUgraphNode n, const CUDA_MEMSET_NODE_PARAMS *p) {
+  if (n->type != CU_GRAPH_NODE_TYPE_MEMSET) return CUDA_ERROR_INVALID_VALUE;
+  replaceOp(n, memsetNodeOp(p->dst, p->pitch, p->value, p->elementSize, p->width, p->height));
+  return CUDA_SUCCESS;
+}
+CUresult CUDAAPI cuGraphMemcpyNodeSetParams(CUgraphNode n, const CUDA_MEMCPY3D *c) {
+  Op *o = n->type == CU_GRAPH_NODE_TYPE_MEMCPY ? copy3DOp(c) : NULL;
+  if (!o) return CUDA_ERROR_INVALID_VALUE;
+  replaceOp(n, o);
+  return CUDA_SUCCESS;
+}
+
 CUresult CUDAAPI cuGraphExecKernelNodeSetParams(CUgraphExec e, CUgraphNode n, const CUDA_KERNEL_NODE_PARAMS_v2 *p) {
   CUgraphNode m = execNode(e, n);
   if (!m || m->type != CU_GRAPH_NODE_TYPE_KERNEL) return CUDA_ERROR_INVALID_VALUE;
