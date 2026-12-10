@@ -1981,6 +1981,10 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 // ---------------------------------------------------------------------------------------------
 // The lifted kernel's frame.
 
+#ifndef LIFT_UREGS
+#define LIFT_UREGS 64  // the uniform registers a kernel lifted before lift.py counted them names
+#endif
+
 // The launch's CTAs come first in the (one-dimensional) grid, its helper CTAs after (`serve`); a
 // CTA's coordinates are its index's in the launch's grid (`Ctx.gx`, `gy`).
 #define PROLOGUE                                                                                 \
@@ -2004,13 +2008,13 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   }                                                                                              \
   uint32_t cgaPhase = 0;                                                                         \
   ctx.tmem = ctx0.tmemAll + (uint64_t)cta * lift::TMEM_BYTES;                                    \
-  uint32_t r[256], urf[64];                                                                      \
+  uint32_t r[256], urf[LIFT_UREGS];                                                              \
   uint32_t breg[16];                                                                             \
   uint32_t barResult = 0; /* the last BAR.RED's answer, B2R.RESULT's */                          \
   uint8_t lmem[LIFT_LOCAL];                                                                      \
   bool p[8], upf[8];                                                                             \
   for (int _i = 0; _i < 256; ++_i) r[_i] = 0;                                                    \
-  for (int _i = 0; _i < 64; ++_i) urf[_i] = 0;                                                   \
+  for (int _i = 0; _i < LIFT_UREGS; ++_i) urf[_i] = 0;                                           \
   for (int _i = 0; _i < 8; ++_i) { p[_i] = false; upf[_i] = false; }                             \
   if (lane == 0) {                                                                               \
     uint32_t _n = blockDim.x * blockDim.y * blockDim.z - warp * 32;                              \

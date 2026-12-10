@@ -2053,6 +2053,18 @@ def emit(i):
     return body.replace("__EXEC__", "act")
 
 
+def uniform_registers(node):
+    """Every uniform register index `node` (an instruction's JSON, or a list of them) names, `URZ` aside."""
+    if isinstance(node, dict):
+        if node.get("f") == "ur" and isinstance(node.get("i"), int) and node["i"] != 255:
+            yield node["i"]
+        for v in node.values():
+            yield from uniform_registers(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from uniform_registers(v)
+
+
 def main():
     lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
     meta, prog = lines[0], lines[1:]
@@ -2077,6 +2089,9 @@ def main():
         raise Lift(f"{len(errors)} instructions not lifted; forms: " + "; ".join(seen[:40]) + "\n" + "\n".join(errors[:20]))
     print(f"// Lifted from {meta['kernel']} (sm_{meta['sm']}), {len(prog)} instructions, by tools/lift/lift.py.")
     print(f"#define LIFT_LOCAL {max(meta.get('localBytes', 0), 4)}")
+    # The uniform registers the kernel names: sm_100 on has more than 64 (`URZ` is `UR255` there), and a
+    # pair's or a quad's read takes the registers above its first.
+    print(f"#define LIFT_UREGS {max(64, max(uniform_registers(prog), default=0) + 4)}")
     print(f"#define LIFT_THREADS {THREADS}")
     print(f"#define LIFT_BREAK {int(HAS_BREAK)}")
     # A kernel that reads the clock writes what no simulator's run can match (main.cu reports it).
