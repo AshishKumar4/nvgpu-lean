@@ -435,6 +435,7 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
         if c ≥ peerShared then cluster peer (addr (c - peerShared)).toNat
         else cluster own (addr c).toNat).map ({ · with space := .sharedCluster })
     | none => loadReqs cs addr
+  let dLoads := ((sLoads ++ tmemReqs .ld aT).size, (tmemReqs .ld cT).size)
   let loads := sLoads ++ tmemReqs .ld aT ++ tmemReqs .ld cT ++ tmemReqs .ld sT ++ tmemReqs .ld mT
   let neg (t : InType) (on : Bool) (v : Nat) : Nat := t.negate (float && on) v
   let get (img : Std.HashMap Nat (Array UInt32)) (t : InType) (a k : Nat) : Nat :=
@@ -515,7 +516,7 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
           (if d < 0 then d + 2 ^ 32 else d).toNat
     dm.map fun v => (if acc == .f16 then v % 2 ^ 16 else v).toUInt32
   return { loads, result, stores := fun d => tmemReqs .st dChunks d, macs := M * N * K, n := N,
-           inBits := ta.width, dKey := x.d, paired := x.pair.isSome
+           inBits := ta.width, dKey := x.d, paired := x.pair.isSome, dLoads
            accIn := if x.accumulate then some (4 * cs.size + 4 * aT.size, 4 * cT.size) else none }
 
 /-! ## Copies into tensor memory and row shifts (§9.7.18.9)

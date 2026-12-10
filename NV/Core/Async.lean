@@ -616,10 +616,24 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
                     agents := st.agents.modify a ({ · with readyAt := s + p.tensor.tcgen05Latency.value,
                                                            resps := Array.replicate m.loads.size #[],
                                                            loadsLeft := m.loads.size }) }
-    -- A and B from the CTA's own shared memory through the tensor core's port (`SmRes.tensor`).
+    -- A and B from the CTA's own shared memory through the tensor core's port (`SmRes.tensor`). D,
+    -- when the MMA accumulates onto one still in flight (`chained`), is that one's result (the
+    -- tensor core's accumulator): its loads are not made, their words left zero for the result to
+    -- replace (`progress`).
+    let chained := st.agents[a]!.chained
+    let (d0, dn) := m.dLoads
+    let mut outs := #[]
     for i in [0:m.loads.size] do
-      (st, mem) ← send st mem s a (.mmaLoad i) m.loads[i]! (tensor := m.loads[i]!.space == .shared)
-    progress st mem t a
+      if chained && d0 ≤ i && i < d0 + dn then
+        let r := m.loads[i]!
+        st := { st with agents := st.agents.modify a fun g =>
+          { g with resps := g.resps.set! i (Array.replicate (r.addrs.size * ((r.bytes + 3) / 4)) 0),
+                   loadsLeft := g.loadsLeft - 1 } }
+        if st.agents[a]!.loadsLeft == 0 then (st, outs) := readDone st t a outs
+      else
+        (st, mem) ← send st mem s a (.mmaLoad i) m.loads[i]! (tensor := m.loads[i]!.space == .shared)
+    let (st', mem', o, ready) ← progress st mem t a
+    return (st', mem', outs ++ o, ready)
 
 /-- Start agents `as` at `t`, and those their completion frees, until none is left. -/
 def startAll (p : Params) (st : State) (mem : MemSys) (t : Nat) (as : Array Nat) :
