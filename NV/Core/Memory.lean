@@ -350,9 +350,29 @@ def advance (m : MemSys) (t : Nat) : Except String (MemSys × Array Delivery) :=
   return (m', m'.globalIds (out ++ ds))
 
 /-- Lane `lane` of `r` performed at once on store `st` at location `l`: the new store and the lane's
-response words. -/
+response words (`Flat.perform`'s, then `laneWords`). A plain load of whole words, or a plain store,
+moves its bytes a word or a page at a time (`Store.readWord`, `Store.writeBytes`), not one list cell
+each: the same bytes as `Flat.perform`'s (its reads all of the access's bytes for a load, its
+writes each write piece's `storeSlice` in order for a store), at the cost the functional mode's
+every memory instruction pays. -/
 private def performLane (st : Store) (r : Req) (lane : Nat) (l : Loc) :
     Except String (Store × Array UInt32) := do
+  if st.contains (UInt64.ofNat l.addr) r.bytes && !r.pieces.isEmpty then
+    let off := l.addr - st.base.toNat
+    match r.op with
+    | .ld =>
+      if r.bytes % 4 == 0 && r.pieces.all (!·.write) then
+        return (st, (Array.range (r.bytes / 4)).map fun j => st.readWord (off + 4 * j))
+    | .st =>
+      if r.pieces.all (·.write) then
+        let mut s := st
+        for p in r.pieces do
+          let v := r.storeSlice lane p.off p.size
+          if v.length != p.size then
+            throw s!"lane {lane}: {v.length} bytes of operands for a {p.size}-byte write"
+          s := s.writeBytes (off + p.off) ⟨v.toArray⟩
+        return (s, #[])
+    | _ => pure ()
   let (st, rd) ← Flat.perform r lane l st
   return (st, laneWords r rd)
 
