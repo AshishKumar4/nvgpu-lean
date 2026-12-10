@@ -36,6 +36,10 @@ cp "$old" "$b/cuobjdump-12.8/"; cp "$new" "$b/cuobjdump-13.5/"
 cp "$root/tools/cudadev/jax_mesh.py" "$root/tools/cudadev/jax_check.py" \
   "$root/tools/cudadev/emulated_jax.py" "$root/tools/cudadev/sitecustomize.py" "$b/python/"
 mkdir -p "$b/python/nvgpu_lean" && cp "$root"/tools/cudadev/nvgpu_lean/*.py "$b/python/nvgpu_lean/"
+# The accelerated mode on a host's GPU: its environment (accel.sh) and the pinned CUDA compiler tools'
+# installer it runs once.
+cp "$root/tools/cudadev/accel.sh" "$b/accel.sh"
+cp "$root/tools/cuda/install.sh" "$b/cuda-install.sh"
 cat > "$b/env.sh" <<'ENV'
 # The emulated device from this directory: `. nvgpu-lean/env.sh` (bash, sh, zsh).
 here=$(cd "$(dirname "${BASH_SOURCE:-${ZSH_ARGZERO:-$0}}")" 2>/dev/null && pwd)

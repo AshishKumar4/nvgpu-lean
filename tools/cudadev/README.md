@@ -177,6 +177,10 @@ server process holding one part (`Emulator.for_target`, the part `PARTS` names f
 once per process under the bundle's `env.sh`), which compiles each program once and runs it on NumPy
 arguments. With `NVGPU_LEAN_LAUNCH_CACHE` in the environment a launch run before simulates nothing.
 
+On a machine with a GPU of its own, `. nvgpu-lean/accel.sh TOOLS` before `env.sh` turns the
+accelerated mode on for that GPU: `NVGPU_LEAN_ACCEL` from its compute capability, the host's libcuda
+for the harness, and the pinned CUDA compiler tools installed once under `TOOLS`.
+
 Each commit on `main` publishes its bundle as the release `bundle-<commit>`
 (`.github/workflows/bundle.yml`), built on Ubuntu 22.04 (glibc 2.35 or newer).
 
