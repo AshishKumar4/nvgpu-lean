@@ -215,6 +215,22 @@ def cover (s : Store) (addr : UInt64) (bytes : Nat) : Store := Id.run do
   let lo := min (s.base.toNat / pageSize * pageSize) (addr.toNat / pageSize * pageSize)
   let hi := max (s.base.toNat + s.size) (addr.toNat + bytes)
   if lo == s.base.toNat && hi == s.base.toNat + s.size then return s
+  -- Grown at its end alone: the page table extended in place (the last chunk filled out, chunks
+  -- added), its pages where they were. A launch's parameter block past device memory's end
+  -- (`NV.Core.paramAddrOf`) grows it so: rebuilding the table there took every launch time in
+  -- proportion to the whole device memory.
+  if lo == s.base.toNat then
+    let n := (hi - lo + pageSize - 1) / pageSize
+    let mut chunks := s.chunks
+    for c in [s.chunks.size - 1:(n + chunkPages - 1) / chunkPages] do
+      let len := min chunkPages (n - c * chunkPages)
+      if h : c < chunks.size then
+        let ch := chunks[c]
+        if ch.size < len then
+          chunks := chunks.set! c #[]
+          chunks := chunks.set! c (ch ++ Array.replicate (len - ch.size) none)
+      else chunks := chunks.push (Array.replicate len none)
+    return { base := s.base, size := hi - lo, npages := n, chunks }
   -- Pages move by whole pages when the old base is page-aligned; otherwise the bytes are copied.
   if s.base.toNat % pageSize == 0 then
     let shift := (s.base.toNat - lo) / pageSize
