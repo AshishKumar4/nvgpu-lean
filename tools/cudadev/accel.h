@@ -156,28 +156,50 @@ static int accelCubin(const char *name, const char *dir, unsigned threads, char 
     return 0;
   }
   snprintf(log, sizeof log, "%s/build.log", kdir);
+  // The lift: the kernel as CUDA (lifted.cu). A refusal (its `lift:` line) is kept, as above.
   snprintf(cmd, sizeof cmd,
            "{ cp '%s/mufu_tables.cuh' '%s/' 2>/dev/null || python3 '%s/lift.py' --tables '%s/mufu_tables.cuh'; } && "
-           "python3 '%s/lift.py' --threads %u '%s/kernel.jsonl' > '%s/lifted.cu' && "
-           "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -cubin -I'%s' -I'%s' -o '%s.tmp' '%s/lifted.cu' && "
-           "mv '%s.tmp' '%s'",
-           lift, kdir, lift, kdir, lift, threads, dir, kdir, nvcc, accelArch(), opt, flags, kdir, lift, cubin, kdir,
-           cubin, cubin);
+           "python3 '%s/lift.py' --threads %u '%s/kernel.jsonl' > '%s/lifted.cu'",
+           lift, kdir, lift, kdir, lift, threads, dir, kdir);
   char what[400];
-  snprintf(what, sizeof what, "lifting and compiling kernel %s", name);
-  if (accelRun(what, cmd, log)) return 1;
-  // Only the lifter's own refusal is kept (its `lift:` line): a compiler missing or failing here may
-  // be this machine's, not the kernel's.
-  FILE *lg = fopen(log, "r");
-  int refused = 0;
-  char line[512];
-  while (lg && !refused && fgets(line, sizeof line, lg)) refused = strncmp(line, "lift: ", 6) == 0;
-  if (lg) fclose(lg);
-  if (refused) {
-    FILE *mark = fopen(failed, "w");
-    if (mark) fclose(mark);
+  snprintf(what, sizeof what, "lifting kernel %s", name);
+  if (!accelRun(what, cmd, log)) {
+    FILE *lg = fopen(log, "r");
+    int refused = 0;
+    char line[512];
+    while (lg && !refused && fgets(line, sizeof line, lg)) refused = strncmp(line, "lift: ", 6) == 0;
+    if (lg) fclose(lg);
+    if (refused) {
+      FILE *mark = fopen(failed, "w");
+      if (mark) fclose(mark);
+    }
+    return 0;
   }
-  return 0;
+  // The compile, kept by what it compiles (the lifted source, the runtime it includes, the target
+  // and the flags) under accel/cubins: a lifter change that leaves a kernel's CUDA as it was
+  // recompiles nothing, where a key of the lifter's sources recompiled every kernel.
+  uint64_t c = fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull);
+  c = fnv(opt, strlen(opt), fnv(flags, strlen(flags), c));
+  snprintf(path, sizeof path, "%s/lifted.cu", kdir);
+  c = fnvFile(path, c);
+  snprintf(path, sizeof path, "%s/mufu_tables.cuh", kdir);
+  c = fnvFile(path, c);
+  snprintf(path, sizeof path, "%s/rt.cuh", lift);
+  c = fnvFile(path, c);
+  char kept[700];
+  snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
+  if (stat(kept, &st) != 0) {
+    snprintf(cmd, sizeof cmd,
+             "mkdir -p '%s/accel/cubins' && "
+             "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -cubin -I'%s' -I'%s' -o '%s.%d' '%s/lifted.cu' && "
+             "mv '%s.%d' '%s'",
+             cacheDir, nvcc, accelArch(), opt, flags, kdir, lift, kept, (int)getpid(), kdir, kept, (int)getpid(), kept);
+    snprintf(what, sizeof what, "compiling lifted kernel %s", name);
+    if (!accelRun(what, cmd, log)) return 0;
+  }
+  // The launch's key names the kept compile (a copy: the cache's directories are removed whole).
+  snprintf(cmd, sizeof cmd, "cp '%s' '%s.tmp' && mv '%s.tmp' '%s'", kept, cubin, cubin, cubin);
+  return system(cmd) == 0;
 }
 
 // The harness (tools/lift/main.cu's `lift-run --serve`), one process for every launch: its
