@@ -231,8 +231,10 @@ structure View where
   reads : Array Loc
   vals : Array (Fin 32 → UInt32)
   /-- One more than the index of `.r n` among the reads at `n`, or 0: `get`'s lookup of a vector
-  register, a function of the reads alone. -/
-  regSlot : Array Nat := #[]
+  register, a function of the reads alone. Made when first asked (a 256-entry array, which the
+  compiled forms, reading by index, never ask for: built at every issue it was a large share of a
+  functional launch's allocation). -/
+  regSlot : Thunk (Array Nat) := Thunk.pure #[]
   deriving Inhabited
 
 namespace View
@@ -247,7 +249,7 @@ def regSlots (reads : Array Loc) : Array Nat :=
     | .r n => if n < 256 then acc.set! n (reads.size - k) else acc
     | _ => acc)
 
-def of (reads : Array Loc) (w : Warp) : View := ⟨reads, reads.map w.get, regSlots reads⟩
+def of (reads : Array Loc) (w : Warp) : View := ⟨reads, reads.map w.get, Thunk.mk fun _ => regSlots reads⟩
 
 theorem of_congr {reads : Array Loc} {w w' : Warp} (h : Warp.AgreeOn reads w w') :
     of reads w = of reads w' := by
@@ -267,7 +269,7 @@ theorem of_congr {reads : Array Loc} {w w' : Warp} (h : Warp.AgreeOn reads w w')
 through `regSlot`. -/
 def get (v : View) (l : Loc) (lane : Nat) : UInt32 :=
   match l with
-  | .r n => match v.regSlot[n]? with
+  | .r n => match v.regSlot.get[n]? with
     | some (k + 1) => v.read k lane
     | _ => 0
   | _ => match slot v.reads l with
