@@ -126,6 +126,7 @@ static const char *accelArch(void);          // accel.h
 static int accelTimeOf(const Op *o, uint64_t *cycles);    // accel.h
 static void accelTimeKeep(const Op *o, uint64_t cycles);  // accel.h
 static int accelHostAll(int after);                       // accel.h
+static double accelNow(void);                             // accel.h
 static int accelPreparing(void);                          // accel.h
 static int accelPrepareKernel(Op *o);                     // accel.h
 static void graphFree(CUgraph g);
@@ -268,10 +269,13 @@ static CUresult runKernel(Op *o) {
       simulated = 1;
     }
   }
+  double pull0 = accelArch() && !preparing && simulated && getenv("NVGPU_LEAN_VERBOSE") ? accelNow() : 0;
   if (r != CUDA_SUCCESS || !simulated)
     ;
   else if (accelArch() && !preparing && !accelHostAll(0))
     r = CUDA_ERROR_LAUNCH_FAILED;
+  // The pages the host's GPU wrote, brought back before the simulator runs a launch.
+  if (pull0 > 0) fprintf(stderr, "nvgpu-lean: %s: pulled the host GPU's pages in %.3f s\n", o->f->name, accelNow() - pull0);
   else if (ngpus > 1) {
     // A mesh: the kernel may reach a peer's memory, so it runs over every device's.
     lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);

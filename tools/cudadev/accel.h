@@ -321,6 +321,9 @@ static int accelServe(const char *request, const char *dir) {
 typedef struct {
   uint64_t size, pages;
   uint8_t *host, *gpu;
+  // Runs on the host's GPU may have written pages since `gpu` was last brought up to date: the
+  // harness's `dirty` names them when this side next needs them (`resSync`).
+  int unsynced;
 } ResSeg;
 static struct {
   pid_t server;   // the harness process the segments live in (0: none yet)
@@ -370,11 +373,12 @@ static int resStart(void) {
   for (int g = 0; g < MAX_GPUS; g++)
     for (int i = 0; i < 2; i++) {
       ResSeg *q = &res.seg[g][i];
-      for (uint64_t p = 0; p < q->pages; p++)
-        if (q->gpu[p]) {
-          note("the accelerated mode's harness stopped with device memory only it held");
-          return 0;
-        }
+      int held = q->unsynced;
+      for (uint64_t p = 0; p < q->pages && !held; p++) held = q->gpu[p];
+      if (held) {
+        note("the accelerated mode's harness stopped with device memory only it held");
+        return 0;
+      }
       if (res.server) memset(q->host, 1, q->pages);
       q->size = 0;
     }
@@ -422,10 +426,26 @@ static ResSeg *resSegOf(CUdeviceptr a, int *i) {
   return NULL;
 }
 
+// Segment `i`'s `gpu` flags brought up to date with the runs since: the pages they changed, as the
+// harness finds them on its GPU (`dirty`), marked current there. Before this side reads or partly
+// writes any page of the segment.
+static int resSync(int i) {
+  ResSeg *q = &res.seg[gcur][i];
+  if (!q->unsynced) return 1;
+  uint64_t pages = q->size / RES_PAGE;
+  if (!resGrow(q, pages) || !resAsk("dirty %d %llu\n", 2 * gcur + i, (unsigned long long)RES_PAGE)) return 0;
+  const uint8_t *changed = res.stage;
+  for (uint64_t p = 0; p < pages; p++)
+    if (changed[p]) q->gpu[p] = 1;
+  q->unsynced = 0;
+  return 1;
+}
+
 // Pages [p0, p1) of segment `i` moved between here and the host's GPU, in staging-window chunks:
 // `toGpu` sends those current here only, else fetches those current there only.
 static int resMove(int i, uint64_t p0, uint64_t p1, int toGpu) {
   ResSeg *q = &res.seg[gcur][i];
+  if (!toGpu && !resSync(i)) return 0;
   if (p1 > q->pages) p1 = q->pages;
   uint8_t *mine = toGpu ? q->host : q->gpu;
   for (uint64_t p = p0; p < p1;) {
@@ -478,6 +498,8 @@ static int resWrote(CUdeviceptr a, size_t n, int before) {
   if (before) {
     if (!res.server) return 1;
     enterLean();
+    // The GPU's changes known first: a page this write covers whole is this side's after it.
+    if (!resSync(i)) return 0;
     if ((a - b) % RES_PAGE && !resMove(i, p0, p0 + 1, 0)) return 0;
     if ((a + n - b) % RES_PAGE && !resMove(i, p1 - 1, p1, 0)) return 0;
     memset(q->gpu + p0, 0, p1 - p0);
@@ -712,9 +734,9 @@ static CUresult accelKernel(Op *o) {
     char req[1600];
     snprintf(req, sizeof req, "run %s %s %d %d", bin, dir, 2 * gcur, 2 * gcur + 1);
     if (!accelServe(req, dir)) goto done;
-    // Any page the launch's memory covers may have changed there.
-    memset(sg->gpu, 1, (hi - lo + RES_PAGE - 1) / RES_PAGE);
-    memset(sm->gpu, 1, (mhi - mlo + RES_PAGE - 1) / RES_PAGE);
+    // Any page the launch's memory covers may have changed there: which ones, the harness says when
+    // this side next needs them (`resSync`), rather than every page being fetched back.
+    sg->unsynced = sm->unsynced = 1;
     r = CUDA_SUCCESS;
     tp[4] = tp[5] = accelNow();
     if (getenv("NVGPU_LEAN_VERBOSE"))

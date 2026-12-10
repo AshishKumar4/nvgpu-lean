@@ -27,6 +27,8 @@
 //                           DIR without global.bin and
 //                           module.bin); the segments then hold the device's memory, which the
 //                           backend reads back (`get`) only where it needs it
+//     dirty S PAGE          which PAGE-byte pages of segment S the runs since the backend last
+//                           knew it changed: a byte a page (1 changed) to the staging buffer
 //   each answered `ok` (or `exit N` for a run; `fail` when a request cannot be met).
 #include <cuda.h>
 #include <cuda_runtime.h>
@@ -117,8 +119,21 @@ struct Arena {
 };
 
 // The resident segments (`--serve`'s `seg`): device memory kept between runs, at the addresses
-// their bases name.
-struct Segment { uint8_t* d = nullptr; uint64_t base = 0, size = 0; };
+// their bases name, and beside it the bytes the backend last knew there (`seen`: its puts, and
+// the segment as a `dirty` request found it), so `dirty` finds the pages runs changed since.
+struct Segment { uint8_t* d = nullptr; uint8_t* seen = nullptr; uint64_t base = 0, size = 0; };
+
+// flags[p]: whether page p (`page` bytes, a multiple of 16) of `a` differs from `b`'s.
+__global__ void pageDiff(const uint8_t* a, const uint8_t* b, uint64_t size, uint64_t page, uint8_t* flags) {
+  const uint64_t lo = (uint64_t)blockIdx.x * page, hi = lo + page < size ? lo + page : size;
+  int differ = 0;
+  for (uint64_t o = lo + 16ull * threadIdx.x; o < hi && !differ; o += 16ull * blockDim.x) {
+    const uint4 x = *(const uint4*)(a + o), y = *(const uint4*)(b + o);
+    differ = x.x != y.x || x.y != y.y || x.z != y.z || x.w != y.w;
+  }
+  differ = __syncthreads_or(differ);
+  if (threadIdx.x == 0) flags[blockIdx.x] = (uint8_t)differ;
+}
 static std::map<unsigned, Segment> segs;
 static double msSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
@@ -382,16 +397,24 @@ int main(int argc, char** argv) {
         unsigned i; uint64_t base, size; in >> i >> base >> size;
         bool ok = true;
         if (segs[i].base != base || segs[i].size != size) {
-          // A new range: the bytes where the old and the new overlap kept, the rest zero.
-          uint8_t* d = nullptr;
-          ok = cudaMalloc(&d, size ? size : 1) == cudaSuccess && cudaMemset(d, 0, size ? size : 1) == cudaSuccess;
+          // A new range: the bytes where the old and the new overlap kept, the rest zero (the
+          // segment's and what the backend knew of it alike).
+          uint8_t *d = nullptr, *seen = nullptr;
+          const uint64_t n = size ? size : 1;
+          ok = cudaMalloc(&d, n) == cudaSuccess && cudaMemset(d, 0, n) == cudaSuccess &&
+               cudaMalloc(&seen, n) == cudaSuccess && cudaMemset(seen, 0, n) == cudaSuccess;
           const uint64_t lo = std::max(base, segs[i].base), hi = std::min(base + size, segs[i].base + segs[i].size);
           if (ok && segs[i].d && lo < hi)
-            ok = cudaMemcpy(d + (lo - base), segs[i].d + (lo - segs[i].base), hi - lo, cudaMemcpyDeviceToDevice) == cudaSuccess;
+            ok = cudaMemcpy(d + (lo - base), segs[i].d + (lo - segs[i].base), hi - lo, cudaMemcpyDeviceToDevice) == cudaSuccess &&
+                 cudaMemcpy(seen + (lo - base), segs[i].seen + (lo - segs[i].base), hi - lo, cudaMemcpyDeviceToDevice) == cudaSuccess;
           if (ok) {
             if (segs[i].d) cudaFree(segs[i].d);
-            segs[i].d = d; segs[i].base = base; segs[i].size = size;
-          } else if (d) cudaFree(d);
+            if (segs[i].seen) cudaFree(segs[i].seen);
+            segs[i].d = d; segs[i].seen = seen; segs[i].base = base; segs[i].size = size;
+          } else {
+            if (d) cudaFree(d);
+            if (seen) cudaFree(seen);
+          }
         }
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
@@ -400,8 +423,32 @@ int main(int argc, char** argv) {
       if (cmd == "put" || cmd == "get") {
         unsigned i; uint64_t off, n; in >> i >> off >> n;
         bool ok = stage && segs.count(i) && n <= stageBytes && off + n <= segs[i].size;
-        if (ok && n) ok = (cmd == "put" ? cudaMemcpy(segs[i].d + off, stage, n, cudaMemcpyHostToDevice)
-                                        : cudaMemcpy(stage, segs[i].d + off, n, cudaMemcpyDeviceToHost)) == cudaSuccess;
+        if (ok && n && cmd == "put")
+          // What the backend sends it knows: `seen` takes it too.
+          ok = cudaMemcpy(segs[i].d + off, stage, n, cudaMemcpyHostToDevice) == cudaSuccess &&
+               cudaMemcpy(segs[i].seen + off, segs[i].d + off, n, cudaMemcpyDeviceToDevice) == cudaSuccess;
+        else if (ok && n)
+          ok = cudaMemcpy(stage, segs[i].d + off, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+        printf(ok ? "ok\n" : "fail\n");
+        fflush(stdout);
+        continue;
+      }
+      if (cmd == "dirty") {
+        // The pages runs changed since the backend last knew the segment, found on this GPU, and the
+        // segment as it is now what the backend knows (it fetches those pages next).
+        unsigned i; uint64_t page; in >> i >> page;
+        const uint64_t pages = segs.count(i) && page ? (segs[i].size + page - 1) / page : 0;
+        bool ok = stage && segs.count(i) && page % 16 == 0 && segs[i].size % page == 0 && pages <= stageBytes;
+        uint8_t* flags = nullptr;
+        if (ok && pages) {
+          ok = cudaMalloc(&flags, pages) == cudaSuccess;
+          if (ok) {
+            pageDiff<<<(unsigned)pages, 256>>>(segs[i].d, segs[i].seen, segs[i].size, page, flags);
+            ok = cudaGetLastError() == cudaSuccess && cudaMemcpy(stage, flags, pages, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                 cudaMemcpy(segs[i].seen, segs[i].d, segs[i].size, cudaMemcpyDeviceToDevice) == cudaSuccess;
+          }
+          if (flags) cudaFree(flags);
+        }
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
         continue;
