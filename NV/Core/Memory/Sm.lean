@@ -999,7 +999,9 @@ private def remoteStage (m : SmMem) (t : Nat) (x : PeerReq) : Except String SmMe
 
 /-- A cluster request part leaves for its SM over the network port. -/
 private def sendStage (m : SmMem) (t : Nat) (x : PeerReq) : SmMem :=
-  let bytes := x.lanes.size * x.req.bytes
+  -- A CTA pair's MMA reads and writes the peer's half of D in the peer's own tensor memory, from the
+  -- peer's tensor core (inferred): no bytes cross the cluster network.
+  let bytes := if x.req.space == .tmem then 0 else x.lanes.size * x.req.bytes
   let (_, last, m) := m.take .dsOut t bytes
   let m := { m with counters := { m.counters with dsmemBytes := m.counters.dsmemBytes + bytes } }
   (m.passed x.key.req).send last (.peer x)
@@ -1040,7 +1042,7 @@ private def arriveStage (m : SmMem) (t : Nat) (msg : Msg) (snapshot : Store) : E
   | .peer x => return m.push t (.remote x)
   | .peerAnswer key resp =>
     let r := m.reqs[key.req]!
-    let (_, l, m) := m.take .dsIn t (resp.size * r.req.bytes)
+    let (_, l, m) := m.take .dsIn t (if r.req.space == .tmem then 0 else resp.size * r.req.bytes)
     let m := resp.foldl (fun m (lane, ws) => m.answerLane key.req lane ws) m
     return m.complete key.req (l + c.backShared)
   | .line _ => throw "a line request delivered to an SM"
