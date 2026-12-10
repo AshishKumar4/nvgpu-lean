@@ -74,11 +74,38 @@ typedef struct Cond {
   int assign;  // reset to `dflt` at each launch of the graph
 } Cond;
 
+// A user object (cuUserObjectCreate): a host object whose destructor runs once the last reference
+// to it, the caller's or a graph's, is released.
+struct CUuserObject_st {
+  void *ptr;
+  CUhostFn destroy;
+  unsigned refs;  // atomic
+};
+
+// The destructor, off the releasing thread: CUDA runs it on a thread of its own, and a caller may hold
+// a lock the destructor takes.
+static void *userObjectDestroy(void *p) {
+  CUuserObject o = p;
+  o->destroy(o->ptr);
+  free(o);
+  return NULL;
+}
+
+static void userObjectRelease(CUuserObject o, unsigned count) {
+  if (!o || !count) return;
+  if (__atomic_sub_fetch(&o->refs, count, __ATOMIC_ACQ_REL) != 0) return;
+  pthread_t t;
+  if (pthread_create(&t, NULL, userObjectDestroy, o) == 0) pthread_detach(t);
+  else userObjectDestroy(o);
+}
+
 struct CUgraph_st {
   CUgraphNode *nodes;
   size_t n, cap;
   Cond *conds;  // the conditional handles made for this graph
   size_t nconds;
+  CUuserObject *users;  // the user objects the graph holds, a reference an entry
+  size_t nusers;
 };
 
 static void pushNode(CUgraph g, CUgraphNode n) {
@@ -136,8 +163,53 @@ static void graphFree(CUgraph g) {
     free(n);
   }
   graphConditions(g, NULL);
+  for (size_t i = 0; i < g->nusers; i++) userObjectRelease(g->users[i], 1);
+  free(g->users);
   free(g->nodes);
   free(g);
+}
+
+CUresult CUDAAPI cuUserObjectCreate(CUuserObject *out, void *ptr, CUhostFn destroy, unsigned initialRefcount,
+                                    unsigned flags) {
+  if (!out || !destroy || !initialRefcount || flags != CU_USER_OBJECT_NO_DESTRUCTOR_SYNC)
+    return CUDA_ERROR_INVALID_VALUE;
+  CUuserObject o = calloc(1, sizeof *o);
+  o->ptr = ptr;
+  o->destroy = destroy;
+  o->refs = initialRefcount;
+  *out = o;
+  return CUDA_SUCCESS;
+}
+CUresult CUDAAPI cuUserObjectRetain(CUuserObject o, unsigned count) {
+  if (!o || !count) return CUDA_ERROR_INVALID_VALUE;
+  __atomic_add_fetch(&o->refs, count, __ATOMIC_RELAXED);
+  return CUDA_SUCCESS;
+}
+CUresult CUDAAPI cuUserObjectRelease(CUuserObject o, unsigned count) {
+  if (!o || !count) return CUDA_ERROR_INVALID_VALUE;
+  userObjectRelease(o, count);
+  return CUDA_SUCCESS;
+}
+// The graph takes `count` references, the caller's own under CU_GRAPH_USER_OBJECT_MOVE.
+CUresult CUDAAPI cuGraphRetainUserObject(CUgraph g, CUuserObject o, unsigned count, unsigned flags) {
+  if (!g || !o || !count || (flags & ~(unsigned)CU_GRAPH_USER_OBJECT_MOVE)) return CUDA_ERROR_INVALID_VALUE;
+  if (!(flags & CU_GRAPH_USER_OBJECT_MOVE)) __atomic_add_fetch(&o->refs, count, __ATOMIC_RELAXED);
+  g->users = realloc(g->users, sizeof *g->users * (g->nusers + count));
+  for (unsigned i = 0; i < count; i++) g->users[g->nusers++] = o;
+  return CUDA_SUCCESS;
+}
+CUresult CUDAAPI cuGraphReleaseUserObject(CUgraph g, CUuserObject o, unsigned count) {
+  if (!g || !o || !count) return CUDA_ERROR_INVALID_VALUE;
+  unsigned left = count;
+  size_t k = 0;
+  for (size_t i = 0; i < g->nusers; i++) {
+    if (left && g->users[i] == o) { left--; continue; }
+    g->users[k++] = g->users[i];
+  }
+  if (left) return CUDA_ERROR_INVALID_VALUE;  // the graph held fewer
+  g->nusers = k;
+  userObjectRelease(o, count);
+  return CUDA_SUCCESS;
 }
 CUresult CUDAAPI cuGraphDestroy(CUgraph g) {
   graphFree(g);
@@ -167,6 +239,15 @@ static CUgraph graphClone(CUgraph g) {
   for (size_t i = 0; i < g->n; i++)
     for (size_t j = 0; j < g->nodes[i]->ndeps; j++) c->nodes[i]->deps[j] = c->nodes[g->nodes[i]->deps[j]->order];
   graphConditions(c, g);
+  // A clone, and an instantiated graph (its clone), holds the user objects too.
+  if (g->nusers) {
+    c->users = malloc(sizeof *c->users * g->nusers);
+    for (size_t i = 0; i < g->nusers; i++) {
+      c->users[i] = g->users[i];
+      __atomic_add_fetch(&g->users[i]->refs, 1, __ATOMIC_RELAXED);
+    }
+    c->nusers = g->nusers;
+  }
   return c;
 }
 CUresult CUDAAPI cuGraphClone(CUgraph *out, CUgraph g) {

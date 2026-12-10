@@ -40,6 +40,8 @@ static void check(const char *what, int ok) {
 }
 
 static unsigned hostCalls;
+static unsigned userDestroyed;  // atomic
+static void destroyUser(void *p) { __atomic_add_fetch(&userDestroyed, *(unsigned *)p, __ATOMIC_RELEASE); }
 
 // After 20 ms, a store of 5 to the word `p` points at (a host thread meeting a stream's wait).
 static void *storeLater(void *p) {
@@ -165,6 +167,12 @@ static void graphSubmissionChecks(void) {
   CUDA_HOST_NODE_PARAMS hp = {recordNumber, &one};
   CK(cuGraphAddHostNode(&host, g, NULL, 0, &hp));
   CK(cuGraphAddEventRecordNode(&record, g, &host, 1, event));
+  // A user object the graph holds (cudart's and cuDNN's graphs keep their resources so): the graph
+  // takes the caller's reference, its instantiation one of its own.
+  CUuserObject user;
+  unsigned seven = 7;
+  CK(cuUserObjectCreate(&user, &seven, destroyUser, 1, CU_USER_OBJECT_NO_DESTRUCTOR_SYNC));
+  CK(cuGraphRetainUserObject(g, user, 1, CU_GRAPH_USER_OBJECT_MOVE));
   CK(cuGraphInstantiateWithFlags(&exec, g, 0));
   Gate gate;
   gateInit(&gate);
@@ -186,9 +194,14 @@ static void graphSubmissionChecks(void) {
   CK(cuGraphLaunch(exec, a));
   CK(cuGraphExecDestroy(exec));
   CK(cuGraphDestroy(g));
+  check("a user object outlives its graph while the graph's launches are pending",
+        __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE) == 0);
   gateOpen(&gate);
   CK(cuStreamSynchronize(a));
   CK(cuStreamSynchronize(b));
+  for (int i = 0; i < 200 && !__atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE); i++) usleep(5000);
+  check("a user object's destructor runs once, after its last graph is gone",
+        __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE) == 7);
   check("queued launches keep parameters and submission order", sequenceCount == 3 &&
         sequence[0] == 1 && sequence[1] == 2 && sequence[2] == 3);
   CK(cuEventSynchronize(event));
