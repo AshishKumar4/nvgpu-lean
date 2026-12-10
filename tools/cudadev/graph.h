@@ -255,6 +255,8 @@ CUresult CUDAAPI cuGraphClone(CUgraph *out, CUgraph g) {
   return CUDA_SUCCESS;
 }
 
+
+#define GD(...) do { if (getenv("NVGPU_LEAN_GRAPHDIAG")) { fprintf(stderr, "GD " __VA_ARGS__); fputc('\n', stderr); } } while (0)
 // ---- Adding nodes ----
 
 static CUresult kernelNodeOp(Op **o, const CUDA_KERNEL_NODE_PARAMS_v2 *p, const unsigned cluster[3]) {
@@ -476,7 +478,7 @@ static CUresult legacyGraphAddNode(CUgraphNode *out, CUgraph g, const CUgraphNod
       CUDA_HOST_NODE_PARAMS h = {p->host.fn, p->host.userData};
       return cuGraphAddHostNode(out, g, deps, nd, &h);
     }
-    case CU_GRAPH_NODE_TYPE_GRAPH: return cuGraphAddChildGraphNode(out, g, deps, nd, p->graph.graph);
+    case CU_GRAPH_NODE_TYPE_GRAPH: GD("addnode GRAPH g=%p child=%p n=%zu own=%d", (void*)g, (void*)p->graph.graph, p->graph.graph->n, (int)p->graph.ownership); return cuGraphAddChildGraphNode(out, g, deps, nd, p->graph.graph);
     case CU_GRAPH_NODE_TYPE_EMPTY: return cuGraphAddEmptyNode(out, g, deps, nd);
     case CU_GRAPH_NODE_TYPE_WAIT_EVENT: return cuGraphAddEventWaitNode(out, g, deps, nd, p->eventWait.event);
     case CU_GRAPH_NODE_TYPE_EVENT_RECORD: return cuGraphAddEventRecordNode(out, g, deps, nd, p->eventRecord.event);
@@ -1086,6 +1088,11 @@ static CUresult setNodeParams(CUgraphNode m, CUgraphNodeParams *p) {
 CUresult CUDAAPI cuGraphNodeSetParams(CUgraphNode n, CUgraphNodeParams *p) { return setNodeParams(n, p); }
 CUresult CUDAAPI cuGraphExecNodeSetParams(CUgraphExec e, CUgraphNode n, CUgraphNodeParams *p) {
   CUgraphNode m = execNode(e, n);
+  if (!m || m->type != p->type)
+    GD("execset FAIL ptype=%d node=%p ntype=%d owner=%p ownern=%zu order=%zu origin=%p root=%p exec=%p execn=%zu m=%p mtype=%d",
+       (int)p->type, (void*)n, (int)n->type, (void*)n->owner, n->owner ? n->owner->n : 0, (size_t)n->order,
+       (void*)n->origin, (void*)n->root, (void*)e, e->graph->n, (void*)m, m ? (int)m->type : -1);
+  if (p->type == CU_GRAPH_NODE_TYPE_GRAPH) GD("execset GRAPH node=%p child=%p n=%zu", (void*)n, (void*)p->graph.graph, p->graph.graph->n);
   return m ? setNodeParams(m, p) : CUDA_ERROR_INVALID_VALUE;
 }
 
@@ -1127,6 +1134,7 @@ static void updateFrom(CUgraph exec, CUgraph g) {
   graphConditions(exec, g);
 }
 CUresult CUDAAPI cuGraphExecUpdate(CUgraphExec e, CUgraph g, CUgraphExecUpdateResultInfo *info) {
+  GD("execupdate exec=%p g=%p n=%zu", (void*)e, (void*)g, g->n);
   if (info) memset(info, 0, sizeof *info);
   if (!sameTopology(e->graph, g)) {
     if (info) info->result = CU_GRAPH_EXEC_UPDATE_ERROR_TOPOLOGY_CHANGED;
