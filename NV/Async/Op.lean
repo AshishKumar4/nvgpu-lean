@@ -158,6 +158,8 @@ structure MmaT where
   accIn : Option (Nat × Nat) := none
   /-- D's `tcgen05` address: MMAs on the same D accumulate in issue order. -/
   dKey : Nat := 0
+  /-- `.cta_group::2`: the pair's two tensor cores each take half the multiply-adds. -/
+  paired : Bool := false
   deriving Inhabited
 
 instance : Repr MmaT where

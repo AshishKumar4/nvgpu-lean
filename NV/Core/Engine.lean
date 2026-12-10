@@ -198,14 +198,14 @@ structure Counters where
 
 /-- What a kernel's timing is not qualified for: instructions whose effect or time the model does
 not measure. A cluster-launch-control cancel (`UGETNEXTWORKID`) always fails, prefetches
-(`UTMAPF`, `UBLKPF`, `UTMACCTL`) do nothing, and a paired tcgen05 MMA (`.2CTA`) is timed as
-`cta_group::1`'s, which alone was measured (a B200's paired m256n128 runs 23% longer). -/
+(`UTMAPF`, `UBLKPF`, `UTMACCTL`) do nothing, and a paired tcgen05 MMA (`.2CTA`) takes each SM's half at
+`cta_group::1`'s rate, which alone was measured. -/
 def unqualified (k : NV.SASS.Kernel) : List String :=
   let has (f : NV.SASS.Instr → Bool) : Bool := k.code.any f
   (if has (·.opcode == "UGETNEXTWORKID") then ["cluster launch control (UGETNEXTWORKID): every cancel fails"] else []) ++
   (if has (fun i => i.opcode ∈ ["UTMAPF", "UBLKPF", "UTMACCTL"]) then ["prefetches (UTMAPF, UBLKPF, UTMACCTL): not modelled"] else []) ++
   (if has (fun i => i.opcode.startsWith "UTC" && i.hasMod "2CTA" && (i.opcode.splitOn "MMA").length > 1) then
-    ["paired tcgen05 MMA (cta_group::2): timed as cta_group::1"] else [])
+    ["paired tcgen05 MMA (cta_group::2): each SM's half at cta_group::1's rate"] else [])
 
 /-- Two SMs' counters as one: sums, and the later end. -/
 private def Counters.merge (a b : Counters) : Counters :=

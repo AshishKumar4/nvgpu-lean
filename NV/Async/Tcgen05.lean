@@ -515,7 +515,7 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
           (if d < 0 then d + 2 ^ 32 else d).toNat
     dm.map fun v => (if acc == .f16 then v % 2 ^ 16 else v).toUInt32
   return { loads, result, stores := fun d => tmemReqs .st dChunks d, macs := M * N * K, n := N,
-           inBits := ta.width, dKey := x.d
+           inBits := ta.width, dKey := x.d, paired := x.pair.isSome
            accIn := if x.accumulate then some (4 * cs.size + 4 * aT.size, 4 * cT.size) else none }
 
 /-! ## Copies into tensor memory and row shifts (§9.7.18.9)

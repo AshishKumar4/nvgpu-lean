@@ -588,8 +588,11 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
       | 16 => p.tensor.fmaPerCycle16.value
       | 32 => p.tensor.fmaPerCycleTF32.value
       | _ => p.tensor.fmaPerCycle8.value
-    -- At least `tcgen05MinCycles` an MMA, whatever its shape.
-    let busy := max ((m.macs + max perSM 1 - 1) / max perSM 1) p.tensor.tcgen05MinCycles.value
+    -- At least `tcgen05MinCycles` an MMA, whatever its shape. A paired MMA's halves run on the two
+    -- CTAs' tensor cores at once: the issuer's core is busy for its half (inferred; the pair's own
+    -- rate, M-HS-1's `pair_rate_N`, is unmeasured).
+    let macs := if m.paired then (m.macs + 1) / 2 else m.macs
+    let busy := max ((macs + max perSM 1 - 1) / max perSM 1) p.tensor.tcgen05MinCycles.value
     let (s, port) := st.gmma[q]!.reserve t busy
     st := { st with gmma := st.gmma.set! q port, mmas := st.mmas + 1,
                     macs := st.macs.insert m.inBits (st.macs.getD m.inBits 0 + m.macs),
