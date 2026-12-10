@@ -203,15 +203,16 @@ inductive ASrc where
   deriving Inhabited
 
 /-- What a CTA of a cluster holds at launch in its reserved shared memory for
-`tcgen05.alloc.cta_group::2` (inferred): an mbarrier at 0x48 and its phase bit at 0x50; the even CTA
-of the pair allocates once its wait on parity `[0x50]` passes, and the odd one waits on the same
-for the column the even one sends. The state that runs that code as written: an mbarrier
-expecting one arrival, its phase bit 1 in the even CTA (its first wait passes at once) and 0 in
-the odd one (its first wait is for the even one's column). Words, in our mbarrier encoding
+`tcgen05.alloc.cta_group::2` (inferred): an mbarrier and its phase bit (`slots`, the module's
+`Kernel.tmemAllocSlots`: 0x48 and 0x50, or 0x58 and 0x60 where the module's symbols name them so); the
+even CTA of the pair allocates once its wait on the phase bit's parity passes, and the odd one waits
+on the same for the column the even one sends. The state that runs that code as written: an
+mbarrier expecting one arrival, its phase bit 1 in the even CTA (its first wait passes at once) and
+0 in the odd one (its first wait is for the even one's column). Words, in our mbarrier encoding
 (`NV.Async.MBarrierWord`). -/
-def reservedInit (rank : Nat) : Array (Nat × UInt32) :=
+def reservedInit (rank : Nat) (slots : Nat × Nat := (0x48, 0x50)) : Array (Nat × UInt32) :=
   let w := NV.Async.MBarrierWord.encode { phase := 0, pending := 1, expected := 1, tx := 0 }
-  #[(0x48, w.toUInt32), (0x4c, (w >>> 32).toUInt32), (0x50, if rank % 2 == 0 then 1 else 0)]
+  #[(slots.1, w.toUInt32), (slots.1 + 4, (w >>> 32).toUInt32), (slots.2, if rank % 2 == 0 then 1 else 0)]
 
 /-- A byte of the tensor memory of the CTA of cluster rank `rank` (`.cta_group::2`'s peer): the
 `.tmem` space's addresses past `2 ^ 24` are a peer's, rank plus one in bits 24 and up. -/

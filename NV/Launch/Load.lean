@@ -102,7 +102,7 @@ def exportLaunchFiles (p : Params) (dir : System.FilePath) (l : Core.Launch) (ex
   let (cx, cy, cz) := l.clusterShape
   IO.FS.writeFile (dir / "kernel.jsonl") ("\n".intercalate (SASS.Json.kernelLines k).toList ++ "\n")
   let inits := (List.range (cx * cy * cz)).filterMap fun rank =>
-    let ws := Core.reservedInit p (cx * cy * cz) rank
+    let ws := Core.reservedInit p k (cx * cy * cz) rank
     if ws.isEmpty then none
     else some (s!"sharedInit{rank} " ++ " ".intercalate (ws.toList.map fun (o, w) => s!"{o} {w.toNat}"))
   IO.FS.writeFile (dir / "meta.txt") <| "\n".intercalate (

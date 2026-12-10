@@ -564,8 +564,9 @@ private def cdiv (a b : Nat) : Nat := (a + b - 1) / b
 
 /-- What a CTA of cluster rank `rank` holds at launch in its reserved shared memory: on a part with
 tensor memory, in a cluster, the pair allocator's state (`NV.Async.Tcgen05.reservedInit`). -/
-def reservedInit (p : Params) (clusterCtas rank : Nat) : Array (Nat × UInt32) :=
-  if p.features.value.tcgen05 && clusterCtas > 1 then NV.Async.Tcgen05.reservedInit rank else #[]
+def reservedInit (p : Params) (k : Kernel) (clusterCtas rank : Nat) : Array (Nat × UInt32) :=
+  if p.features.value.tcgen05 && clusterCtas > 1 then NV.Async.Tcgen05.reservedInit rank k.tmemAllocSlots
+  else #[]
 
 /-- Where the launch's values sit in constant bank 0, per target:
 `%ntid`, `%nctaid`, the local stack's top, `%dynamic_smem_size`, the reserved shared memory
@@ -937,7 +938,7 @@ private def placeCta (kit : Kit) (sm : Sm) (mem : MemSys) (si id start : Nat)
     sm := { sm with slots := sm.slots.push { w := w0, env, cta := ci,
                                              smsp := q, age := id * nWarps + wi, readyAt := start } }
   mem := mem.addCta si ci cluster rank (k.sharedReserved + k.sharedBytes + l.dynShared)
-    (reservedInit kit.p (cx * cy * cz) rank) k.sharedReserved
+    (reservedInit kit.p k (cx * cy * cz) rank) k.sharedReserved
   sm := { sm with ctas := sm.ctas.push { warps := ws, live := nWarps, id, placedAt := start },
                   resident := sm.resident + 1, placed := sm.placed + 1, next := min sm.next start }
   return (sm, mem, traces)
@@ -2289,7 +2290,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       -- shared memory from the quantum it starts in.
       let (x, y, z) := (id % gx, (id / gx) % gy, id / (gx * gy))
       mem := mem.addCtaL2 si ctasOn[si]! (clusterOfId id) (x % cx + cx * (y % cy + cy * (z % cz))) ctaBytes
-        (reservedInit p (cx * cy * cz) (x % cx + cx * (y % cy + cy * (z % cz))))
+        (reservedInit p k (cx * cy * cz) (x % cx + cx * (y % cy + cy * (z % cz))))
       ctasOn := ctasOn.modify si (· + 1)
       earliest := earliest.modify si fun e => some (min start (e.getD start))
       clusterBars := clusterBars.modify (clusterOfId id) fun cb => { cb with live := cb.live + nWarps }
@@ -2376,7 +2377,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       doneCtas := doneCtas + x.doneCtas
       returned := returned ++ x.returned
       for (psm, pci, cl, rk, bytes) in x.placed do
-        mem := mem.addCtaL2 psm pci cl rk bytes (reservedInit p (cx * cy * cz) rk)
+        mem := mem.addCtaL2 psm pci cl rk bytes (reservedInit p k (cx * cy * cz) rk)
         ctasOn := ctasOn.modify psm (max (pci + 1))
       -- A finished CTA leaves the directory, as it left the worker's copy when it finished: kept,
       -- the directory would grow with the launch's CTAs, and each worker copy it each quantum.

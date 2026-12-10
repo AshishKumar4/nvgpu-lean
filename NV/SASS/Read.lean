@@ -500,7 +500,12 @@ def Module.kernels (m : Module) (want : String → Bool := fun _ => true) : Exce
     let raised := code.foldl (fun m i => if i.opcode != "USETMAXREG" then m else
       i.operands.foldl (fun m o => match o with | .imm n => max m n.toNat | _ => m) m) 0
     let regs := max a.regs calleeRegs
-    return { name, code, regs, regFile := max regs raised, params, paramBytes,
+    let slot (s : String) := (m.data.reserved.find? (·.1 == "__nv_reservedSMEM_" ++ s)).map (·.2)
+    let tmemAllocSlots := match slot "tmem_allocation_pipeline_mbarrier",
+        slot "tmem_allocation_pipeline_mbarrier_parity" with
+      | some b, some q => (b, q)
+      | _, _ => (0x48, 0x50)
+    return { name, code, regs, regFile := max regs raised, params, paramBytes, tmemAllocSlots,
              paramBase := a.paramBase, cluster := a.cluster,
              sharedBytes := a.sharedSection - Elf.reservedShared.value,
              sharedReserved := Elf.reservedShared.value, localBytes := a.minStackBytes,

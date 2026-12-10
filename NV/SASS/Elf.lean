@@ -283,6 +283,9 @@ structure ModuleData where
   /-- Relocations in functions' code (a relocatable module's calls to its own device functions, and
   the return addresses it loads for them): function, offset in it, symbol, type, addend. -/
   textRelas : Array (String × Nat × String × String × Nat) := #[]
+  /-- The reserved shared memory's named slots (`__nv_reservedSMEM_…` symbols of
+  `.nv.shared.reserved.0`): name and offset in the CTA's window. -/
+  reserved : Array (String × Nat) := #[]
   deriving Inhabited
 
 /-- The bytes a section dump shows: words, then a short tail byte by byte (`.nv.global.init` of
@@ -394,6 +397,7 @@ def moduleData (text : String) (ls : Array Substring.Raw := lines text) (base : 
   let mut externs : Array (Nat × String) := #[]
   let mut addrOf : Array (String × Nat) := #[]
   let mut symbols : Array (String × Nat × Nat) := #[]
+  let reserved := (syms.filter (·.1.startsWith "__nv_reservedSMEM_")).map fun (name, sym) => (name, sym.value)
   for (name, sym) in syms do
     if sym.shndx == 0 then
       if name != "(null)" && !name.startsWith "." then
@@ -424,6 +428,6 @@ def moduleData (text : String) (ls : Array Substring.Raw := lines text) (base : 
   if let (some b3, some (_, ws)) := (bank3, banks.find? (·.1 == 3)) then
     data := data.push (b3, (ws.toList.flatMap fun w =>
       (List.range 4).map fun j => (w >>> (8 * j).toUInt32).toUInt8).toArray.extract 0 (sizeOf ".nv.constant3"))
-  return { data, banks, externs, symbols, bank3, textRelas }
+  return { data, banks, externs, symbols, bank3, textRelas, reserved }
 
 end NV.SASS.Elf

@@ -135,6 +135,11 @@ structure Kernel where
   /-- Bytes at the start of each CTA's shared-memory window ahead of the kernel's data, which the
   code addresses from this offset (`NV.SASS.Elf.reservedShared`). -/
   sharedReserved : Nat := 0
+  /-- Where the CTA pair's tensor-memory allocator keeps its mbarrier and that mbarrier's phase bit in
+  the reserved shared memory: the module's `__nv_reservedSMEM_tmem_allocation_pipeline_mbarrier` and
+  `…_parity` symbols where it names them (their place moved between CUDA releases: 0x58 and 0x60
+  beside a `devtool_atexit_pc` at 0x48), else 0x48 and 0x50 (`NV.Async.Tcgen05.reservedInit`). -/
+  tmemAllocSlots : Nat × Nat := (0x48, 0x50)
   /-- Local memory per thread: the stack the kernel and its callees need
   (`EIATTR_MIN_STACK_SIZE`). The stack pointer starts at its top, `c[0x0][0x28]`, and frames are
   allocated downward from it. -/
