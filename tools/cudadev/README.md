@@ -27,7 +27,7 @@ suite runs on them unchanged.
 | `NVGPU_LEAN_CACHE` | where loaded modules are kept, by image and target (default `$XDG_CACHE_HOME/nvgpu-lean`) |
 | `NVGPU_LEAN_DRIVER_VERSION` | the driver version NVML reports |
 | `NVGPU_LEAN_VERBOSE=1` | every external command and error to stderr |
-| `NVGPU_LEAN_TRACE=1` | every driver call made through `cuGetProcAddress` or the runtime's tables that fails, with its error, to stderr (`2`: every call) |
+| `NVGPU_LEAN_TRACE=1` | every driver call made through `cuGetProcAddress` or the runtime's tables that fails, with its error, to stderr (`2`: every call and the emulated NCCL's calls and collectives, each line tagged `#<order> t<thread> d<device>`, the order one count across the process) |
 | `NVGPU_LEAN_CLOCK` | the SM clock in MHz to run the part at (default the part's) |
 | `NVGPU_LEAN_WORKERS` | the threads a launch's SMs are dealt to (default 8; functional results do not depend on it but for interleaving) |
 | `NVGPU_LEAN_RACES=1` | each launch's race check (shared and global memory, async operations' accesses), its races and, timed, its hazards to stderr |
@@ -50,8 +50,9 @@ suite runs on them unchanged.
 | `NVGPU_LEAN_ACCEL_PREPARE=1` | with `NVGPU_LEAN_ACCEL`, no GPU needed: every launch runs in the simulator (timed with `NVGPU_LEAN_TIMED=1`), each kernel is lifted and compiled for the target and the harness built, all into the cache, with each shape's time; a later accelerated run with the same cache compiles nothing and simulates none of the shapes it holds. The launches are the simulator's: a kernel that cannot be lifted is noted and left out of the cache, and the program goes on (its accelerated run fails that launch) |
 | `NVGPU_LEAN_ACCEL_SIMULATE=a,b` | with `NVGPU_LEAN_ACCEL`: kernels whose names hold any of these substrings run in the simulator, as a kernel the lifter cannot take does |
 | `NVGPU_LEAN_ACCEL_TIMEOUT=S` | with `NVGPU_LEAN_ACCEL`: a lifted kernel still running after S seconds (default 300; 0 none) stops its harness and fails its launch, naming it |
-| `NVGPU_LEAN_ACCEL_CHECK=1` | every accelerated launch also simulated from the same memory and the results compared; one that differs is reported with its directory, kept with the simulator's result as `final.bin` (`tools/lift/main.cu` compares against it) |
-| `NVGPU_LEAN_ACCEL_SPILL=1` | accelerated launches take the device's memory through files each time (`global.bin`, `module.bin`) instead of keeping it on the host's GPU between launches (`accel.h`'s resident memory: a launch sends only the 64 KB pages written since, a read fetches only the pages it covers, through a fixed 64 MB shared-memory window) |
+| `NVGPU_LEAN_ACCEL_CHECK=1` | every accelerated launch also simulated from the same memory and the results compared; one that differs is reported with its directory, kept with the simulator's result as `final.bin` (`tools/lift/main.cu` compares against it); a comma-separated list of substrings checks only the kernels whose names hold one |
+| `NVGPU_LEAN_ACCEL_SPILL=1` | accelerated launches take the device's memory through files each time (`global.bin`, `module.bin`) instead of keeping it on the host's GPU between launches (`harness.h`'s resident memory: a launch sends only the 64 KB pages written since, a read fetches only the pages it covers, through a fixed 64 MB shared-memory window; resident launches are pipelined, their failures reported by the next synchronize); a comma-separated list of substrings spills only the kernels whose names hold one, the rest resident |
+| `NVGPU_LEAN_ACCEL_HELPERS=N` | the harness's helper CTAs beside each launch (`all`: as many as fit); none by default |
 
 ## How it works
 
