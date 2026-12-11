@@ -2122,7 +2122,20 @@ def f_hgmma(i):
 
 # ---------------------------------------------------------------------------------------------
 
+# With `.E` a global, generic or local address register is a 64-bit pair even where the listing omits
+# `.64` (`STG.E [R42], R31`, `ATOMG.E.CAS … [R8+0x4]`): Sem's `wideE`.
+WIDE_E = ("LDG", "STG", "LD", "ST", "LDL", "STL", "LDGMC", "QSPC", "ATOMG", "ATOM", "RED", "REDG")
+
+
+def wide_e(i):
+    if "E" not in i["mods"] or i["op"] not in WIDE_E:
+        return i
+    ops = [dict(o, wide=True) if o["k"] == "mem" and o["base"] and o["base"]["f"] == "r" else o for o in i["ops"]]
+    return dict(i, ops=ops)
+
+
 def emit(i):
+    i = wide_e(i)
     fn = H.get(i["op"])
     if fn is None:
         raise Lift(f"opcode {i['op']}{''.join('.' + m for m in i['mods'])} at {i['pc']:#x}")
