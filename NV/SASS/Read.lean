@@ -1,6 +1,7 @@
 import NV.SASS.Syntax
 import NV.SASS.Elf
 import NV.SASS.Text
+import Std.Data.HashMap
 
 /-!
 # Reading disassembled SASS
@@ -332,16 +333,18 @@ def word? (cs : List Char) : Option UInt64 :=
   | '/' :: '*' :: r => (hex? (trimL (r.takeWhile (· != '*')))).map (·.toUInt64)
   | _ => none
 
-/-- Split a `cuobjdump -sass` or `nvdisasm -hex` listing into functions; only the functions `want`
-accepts keep their lines (the others are skipped cheaply: a module may hold many kernels). -/
-def functions (text : String) (want : String → Bool := fun _ => true) : Except String (Array Fn) := do
+/-- Split lines `lo` to `hi` of a `cuobjdump -sass` or `nvdisasm -hex` listing (`lines`) into functions;
+only the functions `want` accepts keep their lines (the others are skipped cheaply: a module may hold
+many kernels). -/
+def functionsOf (ls : Array Substring.Raw) (lo hi : Nat) (want : String → Bool := fun _ => true) :
+    Except String (Array Fn) := do
   let mut fns : Array Fn := #[]
   let mut cur : Option Fn := none
   -- Whether the current function is wanted.
   let mut keep := false
   -- Labels seen since the last instruction; they name the next one.
   let mut pending : List String := []
-  for line in lines text do
+  for line in ls[lo:hi] do
     -- Instruction and encoding lines of functions not wanted are most of a module's listing, and
     -- the only lines that start with a space (headers and `.section` lines start with a tab,
     -- labels at the margin): skipped before any trimming.
@@ -391,18 +394,50 @@ def functions (text : String) (want : String → Bool := fun _ => true) : Except
         cur := some { f with lines := f.lines.modify (f.lines.size - 1) fun l => { l with hi } }
   return fns ++ cur.toArray
 
-/-- The instructions of the functions of a listing `want` accepts, by function name. -/
-def listing (text : String) (want : String → Bool := fun _ => true) :
+/-- `functionsOf` over a whole listing. -/
+def functions (text : String) (want : String → Bool := fun _ => true) : Except String (Array Fn) :=
+  let ls := lines text
+  functionsOf ls 0 ls.size want
+
+/-- The instructions of the functions of lines `lo` to `hi` of a listing `want` accepts, by
+function name. -/
+def listingOf (ls : Array Substring.Raw) (lo hi : Nat) (want : String → Bool := fun _ => true) :
     Except String (Array (String × Array Instr)) := do
-  (← functions text want).mapM fun f => do
+  (← functionsOf ls lo hi want).mapM fun f => do
     let code ← f.lines.mapM (instr f.labels)
     return (f.name, code)
+
+/-- The instructions of the functions of a listing `want` accepts, by function name. -/
+def listing (text : String) (want : String → Bool := fun _ => true) :
+    Except String (Array (String × Array Instr)) :=
+  let ls := lines text
+  listingOf ls 0 ls.size want
+
+/-- Each function's lines in a `cuobjdump -sass` listing's lines: from its `Function : name` header to
+the next. Empty for a listing without those headers (`nvdisasm`'s). -/
+def functionSpans (ls : Array Substring.Raw) : Std.HashMap String (Nat × Nat) := Id.run do
+  let mut out : Std.HashMap String (Nat × Nat) := {}
+  let mut cur : Option (String × Nat) := none
+  for i in [0:ls.size] do
+    let l := ls[i]!
+    if starts l " " then continue
+    let t := l.trim
+    if starts t "Function : " then
+      if let some (n, s) := cur then out := out.insert n (s, i)
+      cur := some ((t.drop "Function : ".length).trim.toString, i)
+  if let some (n, s) := cur then out := out.insert n (s, ls.size)
+  return out
 
 /-- A cubin read once: its listing, its kernels' ELF attributes and its module data, from which
 kernels are made by name as they are needed (`Module.kernels`): a library's cubin holds hundreds
 of kernels, of which a program runs a few. -/
 structure Module where
   sass : String
+  /-- The listing's lines, split once, and each function's among them (`functionSpans`): a kernel made by
+  name reads its own lines, where reading the listing for each made one an XLA program's 100 MB
+  module (hundreds of kernels) take tens of minutes. -/
+  sassLines : Array Substring.Raw
+  spans : Std.HashMap String (Nat × Nat)
   attrs : List (String × Elf.Attrs)
   textBase : Nat
   /-- A hash of the listing: kernels of one module share it (`Kernel.module`). -/
@@ -415,7 +450,8 @@ def Module.of (sass elf : String) (base : Nat := Elf.dataBase) : Module :=
   let ls := lines elf
   let attrs := Elf.parse elf ls
   let texts := attrs.filterMap (·.2.textOffset)
-  { sass, attrs, textBase := texts.foldl min (texts.head?.getD 0), hash := Hashable.hash sass,
+  let sl := lines sass
+  { sass, sassLines := sl, spans := functionSpans sl, attrs, textBase := texts.foldl min (texts.head?.getD 0), hash := Hashable.hash sass,
     data := Elf.moduleData elf ls base, sm := (Elf.sm? elf ls).getD 90 }
 
 /-- A kernel's code with the module's device functions it calls appended (a relocatable module's
@@ -441,7 +477,7 @@ def withCallees (m : Module) (name : String) (code : Array Instr) (codeOffset : 
         order := order.push sym
     i := i + 1
   let callees := order.extract 1 order.size
-  let fns ← if callees.isEmpty then pure #[] else listing m.sass (callees.contains ·)
+  let fns ← if callees.isEmpty then pure #[] else listingOf m.sassLines 0 m.sassLines.size (callees.contains ·)
   -- Each function's place: the kernel at 0, each callee after the code before it.
   let mut base : Array (String × Nat) := #[(name, 0)]
   let mut out := code
@@ -480,9 +516,9 @@ def withCallees (m : Module) (name : String) (code : Array Instr) (codeOffset : 
     out := out.set! k { ins with operands := ops }
   return out
 
-/-- The module's kernels `want` accepts. -/
-def Module.kernels (m : Module) (want : String → Bool := fun _ => true) : Except String (Array Kernel) := do
-  (← listing m.sass want).mapM fun (name, code) => do
+/-- The module's kernels `want` accepts among lines `lo` to `hi` of its listing. -/
+def Module.kernelsIn (m : Module) (lo hi : Nat) (want : String → Bool) : Except String (Array Kernel) := do
+  (← listingOf m.sassLines lo hi want).mapM fun (name, code) => do
     let some a := m.attrs.lookup name | throw s!"{name}: not in the ELF attributes"
     let codeOffset := (a.textOffset.getD m.textBase) - m.textBase
     let own := code.size
@@ -512,6 +548,16 @@ def Module.kernels (m : Module) (want : String → Bool := fun _ => true) : Exce
              sm := m.sm, banks := a.banks.toArray ++ m.data.banks, data := m.data.data,
              externs := m.data.externs, codeOffset,
              module := m.hash }
+
+/-- The module's kernels `want` accepts. -/
+def Module.kernels (m : Module) (want : String → Bool := fun _ => true) : Except String (Array Kernel) :=
+  m.kernelsIn 0 m.sassLines.size want
+
+/-- The module's kernel `name`, from its own lines where the listing marks them. -/
+def Module.kernelNamed (m : Module) (name : String) : Except String (Array Kernel) :=
+  match m.spans.get? name with
+  | some (lo, hi) => m.kernelsIn lo hi (· == name)
+  | none => m.kernels (· == name)
 
 /-- Kernels from a listing and the same cubin's `cuobjdump -elf` text: those named in `names`, or
 all of them. -/

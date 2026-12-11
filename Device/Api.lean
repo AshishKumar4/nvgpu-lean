@@ -173,7 +173,7 @@ def moduleKernel (d : Device) (m : UInt32) (name : String) : Device × String :=
   match d.modules[m.toNat]? with
   | none => (d, s!"no module {m}")
   | some md =>
-    match md.kernels (· == name) with
+    match md.kernelNamed name with
     | .error e => (d, e)
     | .ok #[k] =>
       -- The module's data are in device memory already (`moduleOpen`): a launch does not write
