@@ -124,6 +124,7 @@ static CUresult accelChecked(Op *o);         // accel.h
 static int accelCheckOf(const char *name);   // accel.h
 static int accelLiftFailed;                  // accel.h: the last accelerated launch's kernel was not lifted
 static const char *accelArch(void);          // accel.h
+static int accelFlushed(void);               // accel.h: the pipelined launches answered, and all succeeded
 static int accelTimeOf(const Op *o, uint64_t *cycles);    // accel.h
 static void accelTimeKeep(const Op *o, uint64_t cycles);  // accel.h
 static int accelHostAll(int after);                       // accel.h
@@ -662,9 +663,14 @@ static CUresult synchronize(CUstream s, int context) {
       if (context || !(t->flags & CU_STREAM_NON_BLOCKING)) dependsOn(wait, t->last);
   } else dependsOn(wait, s->last);
   waitBefore(wait);
-  CUresult r = sticky;
   pthread_mutex_unlock(&workLock);
   opFree(wait);
+  // Accelerated launches are pipelined (accel.h's `accelServe`): their answers read here, so a run that
+  // failed on the host's GPU fails the synchronize after it, as an asynchronous error does.
+  if (!accelFlushed()) finished(CUDA_ERROR_LAUNCH_FAILED);
+  pthread_mutex_lock(&workLock);
+  CUresult r = sticky;
+  pthread_mutex_unlock(&workLock);
   return r;
 }
 static CUresult streamSync(CUstream s) { return synchronize(s, 0); }

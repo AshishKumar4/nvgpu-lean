@@ -262,12 +262,32 @@ static struct {
   pid_t pid;
 } server = {NULL, NULL, -1};
 
+// Resident launches are pipelined: a `run` request is sent and the launch returns, its answer read
+// before the harness is next asked anything (`accelDrain`), so the driver exports the next launch
+// while the host's GPU runs this one. Requests sent and answers read, each request's directory and
+// text by its number (at most ACCEL_PENDING outstanding); `accelAsyncFailed`: a pipelined run failed
+// or its answer was lost, which every later launch and synchronize reports, as a real GPU's
+// asynchronous errors are.
+#define ACCEL_PENDING 64
+static unsigned long long accelSent, accelDone;
+static int accelAsyncFailed;
+static struct {
+  char dir[600], req[1600];
+} accelPend[ACCEL_PENDING];
+
 static void accelServerStop(void) {
   if (server.in) fclose(server.in);
   if (server.out) fclose(server.out);
   if (server.pid > 0) waitpid(server.pid, NULL, 0);
   server.in = server.out = NULL;
   server.pid = -1;
+  // Answers not read are gone with the harness, and with them what those runs wrote.
+  if (accelDone < accelSent) {
+    note("the accelerated mode's harness stopped with %llu launches unanswered",
+         (unsigned long long)(accelSent - accelDone));
+    accelAsyncFailed = 1;
+    accelDone = accelSent;
+  }
 }
 
 // The harness's binary (`sdir`/lift-run), built on first use.
@@ -354,17 +374,11 @@ static int accelServer(void) {
   return server.in && server.out;
 }
 
-// The harness answers `request` (`CUBIN DIR`, or resident `run CUBIN DIR G M`) for the launch
-// exported to `dir` (its output in dir/run.log).
-static int accelServe(const char *request, const char *dir) {
-  if (!accelServer()) return 0;
+// The harness's answer to `request` (`CUBIN DIR`, or resident `run CUBIN DIR G M`) for the launch
+// exported to `dir` (its output in dir/run.log): whether the run succeeded.
+static int accelAnswer(const char *request, const char *dir) {
   int code = -1;
   char path[700];
-  if (fprintf(server.in, "%s\n", request) < 0 || fflush(server.in) != 0) {
-    note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
-    accelServerStop();
-    return 0;
-  }
   // A lifted kernel that does not finish (NVGPU_LEAN_ACCEL_TIMEOUT seconds, 300 by default): the
   // harness is stopped and the launch fails naming it, rather than the program waiting for ever; its
   // kernel can be left to the simulator (NVGPU_LEAN_ACCEL_SIMULATE).
@@ -407,6 +421,58 @@ static int accelServe(const char *request, const char *dir) {
   note("the lifted kernel failed (exit %d): %.*s", code, (int)(n - from), out ? out + from : "");
   free(out);
   return 0;
+}
+
+static int accelKeepFiles(const char *dir, char *kept, size_t keptSize);
+
+// The pipelined runs' answers read up to request `upTo` (the lock held): 0 if one of them failed, or
+// one before them did (`accelAsyncFailed`).
+static int accelDrain(unsigned long long upTo) {
+  if (upTo > accelSent) upTo = accelSent;
+  while (accelDone < upTo) {
+    const unsigned long long i = accelDone % ACCEL_PENDING;
+    char dir[600], req[1600];
+    snprintf(dir, sizeof dir, "%s", accelPend[i].dir);
+    snprintf(req, sizeof req, "%s", accelPend[i].req);
+    const int alive = server.pid > 0;
+    accelDone++;
+    if (!alive || !accelAnswer(req, dir)) {
+      accelAsyncFailed = 1;
+      // A pipelined launch's directory is taken again by later launches: its files kept in the cache.
+      char kept[600];
+      if (!strncmp(dir, "/dev/shm/", 9) && accelKeepFiles(dir, kept, sizeof kept))
+        note("the failed launch's files: %s (%s)", kept, req);
+    }
+  }
+  return !accelAsyncFailed;
+}
+
+// Every pipelined run answered (the lock taken here): 0 if one of them failed. A synchronize's, where
+// a program learns of its launches' failures (stream.h).
+static int accelFlushed(void) {
+  if (!accelArch()) return 1;
+  pthread_mutex_lock(&lock);
+  int ok = accelDrain(accelSent);
+  pthread_mutex_unlock(&lock);
+  return ok;
+}
+
+// `request` for the launch exported to `dir` sent, and its answer read before the harness is asked
+// anything else (`accelDrain`); with `wait`, read now, and the result the run's.
+static int accelServe(const char *request, const char *dir, int wait) {
+  if (!accelServer() || accelAsyncFailed) return 0;
+  // At most ACCEL_PENDING outstanding: the oldest answered first.
+  if (accelSent - accelDone >= ACCEL_PENDING && !accelDrain(accelDone + 1)) return 0;
+  if (fprintf(server.in, "%s\n", request) < 0 || fflush(server.in) != 0) {
+    note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
+    accelServerStop();
+    return 0;
+  }
+  const unsigned long long i = accelSent % ACCEL_PENDING;
+  snprintf(accelPend[i].dir, sizeof accelPend[i].dir, "%s", dir);
+  snprintf(accelPend[i].req, sizeof accelPend[i].req, "%s", request);
+  accelSent++;
+  return !wait || accelDrain(accelSent);
 }
 
 // ---- Resident device memory ----
@@ -488,9 +554,10 @@ static int resOn(void) {
 
 static CUdeviceptr resBase(int i) { return gpuBase(gcur) + (i ? G.part->memBytes : 0); }
 
-// One request to the harness and its `ok` (the lock held).
+// One request to the harness and its `ok` (the lock held), the pipelined runs' answers read first.
 static int resAsk(const char *fmt, ...) {
   char ans[16] = "";
+  if (!accelDrain(accelSent)) return 0;
   va_list ap;
   va_start(ap, fmt);
   int bad = vfprintf(server.in, fmt, ap) < 0;
@@ -795,13 +862,26 @@ static double accelNow(void) {
 // The launch `o` exported to a fresh directory `dir` under the cache's accel/ (its kernel.jsonl and
 // meta.txt: what the lifter and the harness read, not the memory), the calling thread's device's
 // global and module memory ranges set. 0 on failure (reported).
-// A resident launch's directory, one per thread and device, kept between its launches (`reuse`), and
-// the kernel whose kernel.jsonl it holds: a launch writes only its constant block and shapes there, and
-// the kernel's file when the kernel changed; nothing is created or removed per launch.
+// A resident launch's directories, RUN_RING per thread and device, taken in turn and kept between
+// launches (`reuse`): a pipelined launch's files stay as the harness reads them while the next
+// launches write the others (`accelServe`), a directory taken again once its last request is
+// answered. Each holds the kernel whose kernel.jsonl it has, and the last full export's shape, memory
+// ranges and constant block: a launch of that kernel and shape over those ranges writes only its
+// parameters into the block (`accelExport`), the Lean side not called; nothing is created or removed
+// per launch.
+#define RUN_RING 4
 static __thread struct {
   char dir[600];
-  int k;
-} runDirs[MAX_GPUS];
+  int k;                       // the kernel whose kernel.jsonl the directory holds (-1: none)
+  uint32_t shape[10];          // grid, block, cluster, dynamic shared bytes
+  char extra[256];             // the memory ranges (meta.txt's last lines)
+  uint8_t *const0;             // const0.bin as exported
+  size_t const0Bytes;
+  uint32_t paramBase, paramBytes;  // where the parameters lie in it, and how many
+  unsigned long long req;      // the harness request that last read the directory (0: none)
+} runDirs[MAX_GPUS][RUN_RING];
+static __thread unsigned runNext[MAX_GPUS];
+static __thread int runCur[MAX_GPUS];  // the directory the calling thread's last launch on a device took
 
 // Where a resident launch's directory lives: in memory (/dev/shm) where there is one, so a launch's few
 // small files touch no disk, else in the cache. This process's are removed as it exits.
@@ -830,14 +910,12 @@ static void accelScratchRemove(void) {
   closedir(d);
 }
 
-// The launch's directory as it fails: its files kept in the cache under a name of their own
-// (`accelLastDir` reports it), the thread's next launch on this device taking a new directory.
-static void accelKeepRunDir(char *dir, size_t dirSize) {
-  if (!runDirs[gcur].dir[0] || strcmp(dir, runDirs[gcur].dir) != 0) return;
-  runDirs[gcur].dir[0] = 0;
-  char kept[600], from[900], to[900];
-  snprintf(kept, sizeof kept, "%s/accel/run-XXXXXX", cacheDir);
-  if (!mkdtemp(kept)) return;
+// A launch directory's files copied into the cache under a name of their own (`kept`): a failed
+// launch's, which `accelLastDir` and its note report.
+static int accelKeepFiles(const char *dir, char *kept, size_t keptSize) {
+  char from[900], to[900];
+  snprintf(kept, keptSize, "%s/accel/run-XXXXXX", cacheDir);
+  if (!mkdtemp(kept)) return 0;
   DIR *d = opendir(dir);
   for (struct dirent *e; d && (e = readdir(d));) {
     if (e->d_name[0] == '.') continue;
@@ -849,30 +927,90 @@ static void accelKeepRunDir(char *dir, size_t dirSize) {
     free(bytes);
   }
   if (d) closedir(d);
+  return 1;
+}
+
+// The launch's directory as it fails: its files kept in the cache (`accelKeepFiles`), the thread's
+// next launch on this device taking a new directory in its place.
+static void accelKeepRunDir(char *dir, size_t dirSize) {
+  int s = runCur[gcur];
+  if (!runDirs[gcur][s].dir[0] || strcmp(dir, runDirs[gcur][s].dir) != 0) return;
+  runDirs[gcur][s].dir[0] = 0;
+  runDirs[gcur][s].k = -1;
+  free(runDirs[gcur][s].const0);
+  runDirs[gcur][s].const0 = NULL;
+  char kept[600];
+  if (!accelKeepFiles(dir, kept, sizeof kept)) return;
   accelRemove(dir);
   snprintf(dir, dirSize, "%s", kept);
+}
+
+// Where kernel.jsonl's first line puts the parameters in the constant block (`"paramBase":N`): read
+// from its first kilobytes, which hold it before the kernel's banks.
+static int accelParamBase(const char *dir, uint32_t *base) {
+  char path[700], head[2048];
+  snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  size_t n = fread(head, 1, sizeof head - 1, f);
+  fclose(f);
+  head[n] = 0;
+  const char *p = strstr(head, "\"paramBase\":");
+  if (!p) return 0;
+  *base = (uint32_t)strtoul(p + strlen("\"paramBase\":"), NULL, 10);
+  return 1;
 }
 
 static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
                        CUdeviceptr *mhi, int reuse) {
   const int k = o->f->k[gcur];
   int withKernel = 1;
-  if (reuse && runDirs[gcur].dir[0]) {
-    snprintf(dir, dirSize, "%s", runDirs[gcur].dir);
-    withKernel = runDirs[gcur].k != k;
-  } else if (reuse) {
-    static int registered;
-    if (!registered && !strcmp(accelScratch(), "/dev/shm")) registered = atexit(accelScratchRemove) == 0;
-    if (!strcmp(accelScratch(), "/dev/shm"))
-      snprintf(dir, dirSize, "/dev/shm/nvgpu-lean-run-%d-XXXXXX", (int)getpid());
-    else
-      snprintf(dir, dirSize, "%s/accel/run-XXXXXX", cacheDir);
-    mkdirs(accelScratch());
-    if (!mkdtemp(dir)) {
-      note("cannot create a directory under %s", accelScratch());
-      return 0;
+  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + G.part->memBytes, *mhi = G.moduleNext;
+  for (Alloc *a = G.allocs; a; a = a->next)
+    if (a->base + a->size > *hi) *hi = a->base + a->size;
+  char extra[256];
+  snprintf(extra, sizeof extra, "globalBase %llu\nglobalSize %llu\nmoduleBase %llu\nmoduleSize %llu",
+           (unsigned long long)*lo, (unsigned long long)(*hi - *lo), (unsigned long long)*mlo,
+           (unsigned long long)(*mhi - *mlo));
+  const uint32_t shape[10] = {o->grid[0], o->grid[1], o->grid[2], o->block[0], o->block[1], o->block[2],
+                              o->cluster[0], o->cluster[1], o->cluster[2], o->smem};
+  __typeof__(&runDirs[0][0]) rd = NULL;
+  if (reuse) {
+    // The next directory in turn, once the harness has answered the request that last read it.
+    runCur[gcur] = (int)(runNext[gcur]++ % RUN_RING);
+    rd = &runDirs[gcur][runCur[gcur]];
+    if (rd->req && !accelDrain(rd->req)) return 0;
+    if (!rd->dir[0]) {
+      static int registered;
+      if (!registered && !strcmp(accelScratch(), "/dev/shm")) registered = atexit(accelScratchRemove) == 0;
+      if (!strcmp(accelScratch(), "/dev/shm"))
+        snprintf(rd->dir, sizeof rd->dir, "/dev/shm/nvgpu-lean-run-%d-XXXXXX", (int)getpid());
+      else
+        snprintf(rd->dir, sizeof rd->dir, "%s/accel/run-XXXXXX", cacheDir);
+      mkdirs(accelScratch());
+      if (!mkdtemp(rd->dir)) {
+        note("cannot create a directory under %s", accelScratch());
+        rd->dir[0] = 0;
+        return 0;
+      }
+      rd->k = -1;
+      rd->const0 = NULL;
     }
-    snprintf(runDirs[gcur].dir, sizeof runDirs[gcur].dir, "%s", dir);
+    snprintf(dir, dirSize, "%s", rd->dir);
+    // This kernel's shape over these ranges exported here before: its constant block with this
+    // launch's parameters is all that differs (`NV.Core.constBank0` writes them at the kernel's
+    // parameter base; the rest of the block, meta.txt and kernel.jsonl are the shape's).
+    if (rd->k == k && rd->const0 && rd->paramBytes == o->paramBytes && !memcmp(rd->shape, shape, sizeof shape) &&
+        !strcmp(rd->extra, extra) && rd->paramBase + rd->paramBytes <= rd->const0Bytes) {
+      char path[700];
+      memcpy(rd->const0 + rd->paramBase, o->params, o->paramBytes);
+      snprintf(path, sizeof path, "%s/const0.bin", dir);
+      return spill(path, rd->const0, rd->const0Bytes);
+    }
+    withKernel = rd->k != k;
+    rd->k = -1;  // until this launch's files are written
+    free(rd->const0);
+    rd->const0 = NULL;
   } else {
     snprintf(dir, dirSize, "%s/accel", cacheDir);
     mkdirs(dir);
@@ -882,14 +1020,6 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
       return 0;
     }
   }
-  if (reuse) runDirs[gcur].k = -1;  // until this launch's kernel file is written
-  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + G.part->memBytes, *mhi = G.moduleNext;
-  for (Alloc *a = G.allocs; a; a = a->next)
-    if (a->base + a->size > *hi) *hi = a->base + a->size;
-  char extra[256];
-  snprintf(extra, sizeof extra, "globalBase %llu\nglobalSize %llu\nmoduleBase %llu\nmoduleSize %llu",
-           (unsigned long long)*lo, (unsigned long long)(*hi - *lo), (unsigned long long)*mlo,
-           (unsigned long long)(*mhi - *mlo));
   enterLean();
   lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);
   memcpy(lean_sarray_cptr(pb), o->params, o->paramBytes);
@@ -905,7 +1035,22 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
     return 0;
   }
   lean_dec(msg);
-  if (reuse) runDirs[gcur].k = k;
+  if (rd) {
+    rd->k = k;
+    // The block kept for the shape's next launches here, if its parameters' place is known.
+    char path[700];
+    size_t n = 0;
+    snprintf(path, sizeof path, "%s/const0.bin", dir);
+    uint8_t *c0 = (uint8_t *)slurp(path, &n);
+    if (c0 && accelParamBase(dir, &rd->paramBase)) {
+      rd->const0 = c0;
+      rd->const0Bytes = n;
+      rd->paramBytes = o->paramBytes;
+      memcpy(rd->shape, shape, sizeof shape);
+      snprintf(rd->extra, sizeof rd->extra, "%s", extra);
+    } else
+      free(c0);
+  }
   return 1;
 }
 
@@ -941,6 +1086,12 @@ static CUresult accelKernel(Op *o) {
     accelLastDir[0] = 0;
     return CUDA_ERROR_LAUNCH_FAILED;
   }
+  // A pipelined launch before this one failed (`accelAsyncFailed`): the device's memory is no longer
+  // known, and every launch after it fails, as on a real GPU after an asynchronous error.
+  if (accelAsyncFailed) {
+    accelLastDir[0] = 0;
+    return CUDA_ERROR_LAUNCH_FAILED;
+  }
   char dir[600];
   CUdeviceptr lo, hi, mlo, mhi;
   CUresult r = CUDA_ERROR_LAUNCH_FAILED;
@@ -968,14 +1119,17 @@ static CUresult accelKernel(Op *o) {
     tp[3] = accelNow();
     char req[1600];
     snprintf(req, sizeof req, "run %s %s %d %d", bin, dir, 2 * gcur, 2 * gcur + 1);
-    if (!accelServe(req, dir)) goto done;
+    // Pipelined: sent, its answer read when the harness is next asked anything (`accelServe`), its
+    // directory not written again until then (`runDirs`).
+    if (!accelServe(req, dir, 0)) goto done;
+    runDirs[gcur][runCur[gcur]].req = accelSent;
     // Any page the launch's memory covers may have changed there: which ones, the harness says when
     // this side next needs them (`resSync`), rather than every page being fetched back.
     sg->unsynced = sm->unsynced = 1;
     r = CUDA_SUCCESS;
     tp[4] = tp[5] = accelNow();
     if (getenv("NVGPU_LEAN_VERBOSE"))
-      fprintf(stderr, "nvgpu-lean: accel %s (resident): export %.6f s, pages sent %.6f s, build %.6f s, run %.6f s\n",
+      fprintf(stderr, "nvgpu-lean: accel %s (resident): export %.6f s, pages sent %.6f s, build %.6f s, sent %.6f s\n",
               f->name, tp[1] - tp[0], tp[2] - tp[1], tp[3] - tp[2], tp[4] - tp[3]);
     goto done;
   }
@@ -992,7 +1146,7 @@ static CUresult accelKernel(Op *o) {
   tp[3] = accelNow();
   char req[1600];
   snprintf(req, sizeof req, "%s %s", bin, dir);
-  if (!accelServe(req, dir)) goto done;
+  if (!accelServe(req, dir, 1)) goto done;
   tp[4] = accelNow();
   size_t n;
   uint8_t *after;
