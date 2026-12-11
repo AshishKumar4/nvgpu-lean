@@ -27,6 +27,7 @@
 // is; this library is never on it), NVGPU_LEAN_ACCEL_KEEP (keep every launch's directory under the
 // cache's accel/, not only a failed one's).
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/stat.h>
@@ -36,7 +37,7 @@ extern lean_object *nvgpu_launch_export(lean_obj_arg d, uint32_t k, uint32_t gx,
                                         uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz,
                                         uint32_t cx, uint32_t cy, uint32_t cz, uint32_t smem,
                                         lean_obj_arg params, lean_obj_arg dir, lean_obj_arg extra,
-                                        lean_object *w);
+                                        uint8_t withKernel, lean_object *w);
 
 #define ACCEL_PAGE 4096
 
@@ -98,28 +99,75 @@ static int accelTakeBack(CUdeviceptr base, const uint8_t *before, const uint8_t 
   return 1;
 }
 
+// A launch's directory, removed: its files (a run's directory holds no others), then itself. Done
+// here, not by a shell, which cost a launch a fork and an exec.
 static void accelRemove(const char *dir) {
   if (getenv("NVGPU_LEAN_ACCEL_KEEP")) return;
-  char cmd[700];
-  snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-  if (system(cmd) != 0) note("could not remove %s", dir);
+  DIR *d = opendir(dir);
+  if (!d) return;
+  char path[900];
+  for (struct dirent *e; (e = readdir(d));) {
+    if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+    snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+    unlink(path);
+  }
+  closedir(d);
+  if (rmdir(dir) != 0) note("could not remove %s", dir);
 }
 
-// A digest of the lifter's sources (`lift.py`, `rt.cuh`, `main.cu`) from `h`: what is built from
-// them is rebuilt when they change.
-static uint64_t accelSources(const char *lift, uint64_t h) {
-  const char *sources[] = {"lift.py", "rt.cuh", "main.cu"};
-  char path[700];
-  for (int i = 0; i < 3; i++) {
-    snprintf(path, sizeof path, "%s/%s", lift, sources[i]);
-    h = fnvFile(path, h);
+// A digest of the lifter's sources (`lift.py`, `rt.cuh`, `main.cu`): what is built from them is rebuilt
+// when they change. Read once a process: they do not change under a running program, and reading them
+// for every launch cost each a quarter of a megabyte hashed.
+static uint64_t accelSources(const char *lift) {
+  static uint64_t h;
+  static int done;
+  if (!done) {
+    const char *sources[] = {"lift.py", "rt.cuh", "main.cu"};
+    char path[700];
+    h = 1469598103934665603ull;
+    for (int i = 0; i < 3; i++) {
+      snprintf(path, sizeof path, "%s/%s", lift, sources[i]);
+      h = fnvFile(path, h);
+    }
+    done = 1;
   }
+  return h;
+}
+
+// Each kernel's digest (its kernel.jsonl's), by device and kernel: a kernel's lift key without reading
+// its file again at every launch.
+typedef struct KernelDigest {
+  int dev, k;
+  uint64_t h;
+  struct KernelDigest *next;
+} KernelDigest;
+static KernelDigest *kernelDigests;
+static pthread_mutex_t kernelDigestLock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint64_t accelKernelDigest(int dev, int k, const char *dir) {
+  pthread_mutex_lock(&kernelDigestLock);
+  for (KernelDigest *e = kernelDigests; e; e = e->next)
+    if (e->dev == dev && e->k == k) {
+      uint64_t h = e->h;
+      pthread_mutex_unlock(&kernelDigestLock);
+      return h;
+    }
+  pthread_mutex_unlock(&kernelDigestLock);
+  char path[700];
+  snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
+  uint64_t h = fnvFile(path, 1469598103934665603ull);
+  KernelDigest *e = malloc(sizeof *e);
+  *e = (KernelDigest){dev, k, h, NULL};
+  pthread_mutex_lock(&kernelDigestLock);
+  e->next = kernelDigests;
+  kernelDigests = e;
+  pthread_mutex_unlock(&kernelDigestLock);
   return h;
 }
 
 // The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
 // `cubin` set to it, lifting and compiling it on first use.
-static int accelCubin(const char *name, const char *dir, unsigned threads, char *cubin, size_t cubinSize) {
+static int accelCubin(const char *name, const char *dir, int k, unsigned threads, char *cubin, size_t cubinSize) {
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
@@ -137,8 +185,9 @@ static int accelCubin(const char *name, const char *dir, unsigned threads, char 
   uint64_t h = fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull);
   h = fnv(&threads, sizeof threads, h);
   h = fnv(opt, strlen(opt), h);
-  snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
-  h = accelSources(lift, fnvFile(path, h));
+  const uint64_t kh = accelKernelDigest(gcur, k, dir), sh = accelSources(lift);
+  h = fnv(&kh, sizeof kh, h);
+  h = fnv(&sh, sizeof sh, h);
   char kdir[600];
   snprintf(kdir, sizeof kdir, "%s/accel/%016llx", cacheDir, (unsigned long long)h);
   snprintf(cubin, cubinSize, "%s/lifted.cubin", kdir);
@@ -227,7 +276,8 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
     return 0;
   }
   char cmd[4096], log[700];
-  uint64_t h = accelSources(lift, fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull));
+  const uint64_t sh = accelSources(lift);
+  uint64_t h = fnv(&sh, sizeof sh, fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull));
   snprintf(sdir, sdirSize, "%s/accel/harness-%016llx", cacheDir, (unsigned long long)h);
   snprintf(bin, binSize, "%s/lift-run", sdir);
   struct stat st;
@@ -714,15 +764,42 @@ static double accelNow(void) {
 // The launch `o` exported to a fresh directory `dir` under the cache's accel/ (its kernel.jsonl and
 // meta.txt: what the lifter and the harness read, not the memory), the calling thread's device's
 // global and module memory ranges set. 0 on failure (reported).
+// A resident launch's directory, one per thread and device, kept between its launches (`reuse`), and
+// the kernel whose kernel.jsonl it holds: a launch writes only its constant block and shapes there, and
+// the kernel's file when the kernel changed; nothing is created or removed per launch.
+static __thread struct {
+  char dir[600];
+  int k;
+} runDirs[MAX_GPUS];
+
+// The launch's directory as it fails: kept under a name of its own (`accelLastDir` reports it), the
+// thread's next launch on this device taking a new one.
+static void accelKeepRunDir(char *dir, size_t dirSize) {
+  if (!runDirs[gcur].dir[0] || strcmp(dir, runDirs[gcur].dir) != 0) return;
+  char kept[600];
+  snprintf(kept, sizeof kept, "%s/accel/run-XXXXXX", cacheDir);
+  if (mkdtemp(kept) && rmdir(kept) == 0 && rename(dir, kept) == 0) snprintf(dir, dirSize, "%s", kept);
+  runDirs[gcur].dir[0] = 0;
+}
+
 static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
-                       CUdeviceptr *mhi) {
-  snprintf(dir, dirSize, "%s/accel", cacheDir);
-  mkdirs(dir);
-  snprintf(dir, dirSize, "%s/accel/run-XXXXXX", cacheDir);
-  if (!mkdtemp(dir)) {
-    note("cannot create a directory under %s/accel", cacheDir);
-    return 0;
+                       CUdeviceptr *mhi, int reuse) {
+  const int k = o->f->k[gcur];
+  int withKernel = 1;
+  if (reuse && runDirs[gcur].dir[0]) {
+    snprintf(dir, dirSize, "%s", runDirs[gcur].dir);
+    withKernel = runDirs[gcur].k != k;
+  } else {
+    snprintf(dir, dirSize, "%s/accel", cacheDir);
+    mkdirs(dir);
+    snprintf(dir, dirSize, "%s/accel/run-XXXXXX", cacheDir);
+    if (!mkdtemp(dir)) {
+      note("cannot create a directory under %s/accel", cacheDir);
+      return 0;
+    }
+    if (reuse) snprintf(runDirs[gcur].dir, sizeof runDirs[gcur].dir, "%s", dir);
   }
+  if (reuse) runDirs[gcur].k = -1;  // until this launch's kernel file is written
   *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + G.part->memBytes, *mhi = G.moduleNext;
   for (Alloc *a = G.allocs; a; a = a->next)
     if (a->base + a->size > *hi) *hi = a->base + a->size;
@@ -737,7 +814,7 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
                                                  o->grid[2], o->block[0], o->block[1], o->block[2],
                                                  o->cluster[0], o->cluster[1], o->cluster[2], o->smem,
                                                  pb, lean_mk_string(dir), lean_mk_string(extra),
-                                                 lean_io_mk_world()));
+                                                 (uint8_t)withKernel, lean_io_mk_world()));
   if (!msg) return 0;
   if (lean_string_size(msg) != 1) {
     note("%s", lean_string_cstr(msg));
@@ -745,6 +822,7 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
     return 0;
   }
   lean_dec(msg);
+  if (reuse) runDirs[gcur].k = k;
   return 1;
 }
 
@@ -761,8 +839,8 @@ static int accelPrepareKernel(Op *o) {
   char dir[600], bin[700], sdir[600];
   CUdeviceptr lo, hi, mlo, mhi;
   if (!accelHarness(sdir, sizeof sdir, bin, sizeof bin)) return 0;
-  if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi)) return 0;
-  int ok = accelCubin(o->f->name, dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
+  if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, 0)) return 0;
+  int ok = accelCubin(o->f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
   if (ok) accelRemove(dir);
   return ok;
 }
@@ -785,20 +863,22 @@ static CUresult accelKernel(Op *o) {
   CUresult r = CUDA_ERROR_LAUNCH_FAILED;
   lean_object *g = NULL, *m = NULL;
   char path[700], bin[700];
-  if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi)) goto done;
-  tp[1] = accelNow();
   // A kernel NVGPU_LEAN_ACCEL_SPILL names, beside resident memory: that memory brought here first, the
   // launch run from files, and every page sent again before the next resident launch.
   const int spilled = resOn() && (accelListed("NVGPU_LEAN_ACCEL_SPILL", f->name) || accelCheckOf(f->name));
+  // A resident launch's directory is its thread's for the device, kept between launches (`runDirs`).
+  const int reuse = resOn() && !spilled;
+  if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, reuse)) goto done;
+  tp[1] = accelNow();
   if (spilled && !accelHostAll(0)) goto done;
-  if (resOn() && !spilled) {
+  if (reuse) {
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which
     // then holds every page.
     if (!resStart() || !resCover(0, hi - lo, G.part->memBytes) || !resCover(1, mhi - mlo, MODULE_BYTES)) goto done;
     ResSeg *sg = &res.seg[gcur][0], *sm = &res.seg[gcur][1];
     if (!resMove(0, 0, sg->size / RES_PAGE, 1) || !resMove(1, 0, sm->size / RES_PAGE, 1)) goto done;
     tp[2] = accelNow();
-    if (!accelCubin(f->name, dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+    if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
       accelLiftFailed = 1;
       goto done;
     }
@@ -822,7 +902,7 @@ static CUresult accelKernel(Op *o) {
   snprintf(path, sizeof path, "%s/module.bin", dir);
   if (!spill(path, lean_sarray_cptr(m), mhi - mlo)) goto done;
   tp[2] = accelNow();
-  if (!accelCubin(f->name, dir, o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+  if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
     accelLiftFailed = 1;
     goto done;
   }
@@ -859,7 +939,10 @@ static CUresult accelKernel(Op *o) {
 done:
   if (g) lean_dec(g);
   if (m) lean_dec(m);
-  if (r == CUDA_SUCCESS && !accelCheckOf(f->name)) accelRemove(dir);
+  if (reuse) {
+    if (r != CUDA_SUCCESS) accelKeepRunDir(dir, sizeof dir);
+  } else if (r == CUDA_SUCCESS && !accelCheckOf(f->name))
+    accelRemove(dir);
   snprintf(accelLastDir, sizeof accelLastDir, "%s", dir);
   return r;
 }

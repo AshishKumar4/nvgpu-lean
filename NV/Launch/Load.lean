@@ -122,17 +122,19 @@ def constWithBanks (l : Core.Launch) : ByteArray := Id.run do
       b := b.push w.toUInt8 |>.push (w >>> 8).toUInt8 |>.push (w >>> 16).toUInt8 |>.push (w >>> 24).toUInt8
   return b
 
-/-- `exportLaunch`'s files but the global memory's: `const0.bin`, `kernel.jsonl` and `meta.txt`,
-`extra` its further lines (the global memory's segments). -/
-def exportLaunchFiles (p : Params) (dir : System.FilePath) (l : Core.Launch) (extra : List String) :
-    IO Unit := do
+/-- `exportLaunch`'s files but the global memory's: `const0.bin`, `kernel.jsonl` (unless `withKernel`
+is false: the directory holds this kernel's already) and `meta.txt`, `extra` its further lines (the
+global memory's segments). -/
+def exportLaunchFiles (p : Params) (dir : System.FilePath) (l : Core.Launch) (extra : List String)
+    (withKernel : Bool := true) : IO Unit := do
   IO.FS.createDirAll dir
   let k := l.kernel
   IO.FS.writeBinFile (dir / "const0.bin") (constWithBanks l)
   let (gx, gy, gz) := l.grid
   let (bx, by_, bz) := l.block
   let (cx, cy, cz) := l.clusterShape
-  IO.FS.writeFile (dir / "kernel.jsonl") ("\n".intercalate (SASS.Json.kernelLines k).toList ++ "\n")
+  if withKernel then
+    IO.FS.writeFile (dir / "kernel.jsonl") ("\n".intercalate (SASS.Json.kernelLines k).toList ++ "\n")
   let inits := (List.range (cx * cy * cz)).filterMap fun rank =>
     let ws := Core.reservedInit p k (cx * cy * cz) rank
     if ws.isEmpty then none

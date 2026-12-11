@@ -391,12 +391,13 @@ def launchMesh (ds : Array Device) (g : UInt32) (k gx gy gz bx by_ bz cx cy cz s
 
 /-- The launch `launch` would run, exported for the accelerated backend into `dir`
 (`Launch.exportLaunchFiles`: its constant bank 0, kernel and shapes, the device memory's segments
-`extra`'s lines); the device is unchanged. An error message, empty on success. -/
+`extra`'s lines; the kernel's file only when `withKernel` is nonzero, the directory holding it
+otherwise); the device is unchanged. An error message, empty on success. -/
 @[export nvgpu_launch_export]
 def launchExport (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params : ByteArray)
-    (dir extra : String) : IO String := do
+    (dir extra : String) (withKernel : UInt8) : IO String := do
   let some l := launchOf d k gx gy gz bx by_ bz cx cy cz smem params true | return s!"no kernel {k}"
-  NV.Launch.exportLaunchFiles d.p dir l (extra.splitOn "\n" |>.filter (· != ""))
+  NV.Launch.exportLaunchFiles d.p dir l (extra.splitOn "\n" |>.filter (· != "")) (withKernel != 0)
   return ""
 
 /-- The texture and surface objects, as the driver records them (`tools/cudadev/tex.h`): per
