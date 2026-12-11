@@ -389,10 +389,12 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
 }
 
 // The work pool's helper CTAs (`rt.cuh`) a run may add: none unless NVGPU_LEAN_ACCEL_HELPERS asks for
-// some (a number, or `all` for as many as the GPU holds beside the launch). With any, cuDNN's
-// matmul_dq never finished on an L4 (a deadlock in the pool not yet found, under every runtime since
-// the pool came in) while it ran in a second without; and a launch's own warps share its jobs among
-// themselves without them (`helpCta`). `--helpers N` sets it for one run.
+// some (a number, or `all` for as many as the GPU holds beside the launch). They need the whole grid
+// resident, which a cooperative launch promises by the occupancy the driver reports; a kernel lifted
+// before its barriers were named as immediates (`lift.py`'s `bar_id`) reserved all 16, held one CTA an
+// SM where that occupancy said three, and its issuers waited for ever on helpers that never started
+// (cuDNN's matmul_dq on an L4). A launch's own warps share its jobs among themselves without them
+// (`helpCta`), and on the tier's kernels they bought no measurable time. `--helpers N` sets it for one run.
 static long long helpersDefault() {
   const char* v = getenv("NVGPU_LEAN_ACCEL_HELPERS");
   if (!v) return 0;
