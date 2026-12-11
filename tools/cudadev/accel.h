@@ -305,6 +305,7 @@ static int accelServer(void) {
 static int accelServe(const char *request, const char *dir) {
   if (!accelServer()) return 0;
   int code = -1;
+  char path[700];
   if (fprintf(server.in, "%s\n", request) < 0 || fflush(server.in) != 0) {
     note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
     accelServerStop();
@@ -319,6 +320,14 @@ static int accelServe(const char *request, const char *dir) {
   if (seconds > 0 && poll(&pf, 1, seconds * 1000) == 0) {
     note("the lifted kernel ran past %d s (NVGPU_LEAN_ACCEL_TIMEOUT); its harness is stopped (%s): name the "
          "kernel in NVGPU_LEAN_ACCEL_SIMULATE to run it in the simulator", seconds, dir);
+    // Kept in the cache too (accel/ran-past.log: when, and the request, whose cubin is the kernel's): a
+    // child process's notes are often its parent's to keep or drop.
+    snprintf(path, sizeof path, "%s/accel/ran-past.log", cacheDir);
+    FILE *log = fopen(path, "a");
+    if (log) {
+      fprintf(log, "%ld pid %d after %d s: %s\n", (long)time(NULL), (int)getpid(), seconds, request);
+      fclose(log);
+    }
     if (server.pid > 0) kill(server.pid, SIGKILL);
     accelServerStop();
     return 0;
@@ -328,7 +337,6 @@ static int accelServe(const char *request, const char *dir) {
     accelServerStop();
     return 0;
   }
-  char path[700];
   snprintf(path, sizeof path, "%s/run.log", dir);
   if (code == 0) {
     if (getenv("NVGPU_LEAN_VERBOSE")) {
