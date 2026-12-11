@@ -12,7 +12,7 @@
 // device's clock is the simulator's (`accelTimeOf`). A fault the lifted kernel detects, or a kernel
 // the lifter cannot translate, fails the launch.
 //
-// Resident (unless NVGPU_LEAN_ACCEL_CHECK or NVGPU_LEAN_ACCEL_SPILL): the harness keeps each
+// Resident (unless NVGPU_LEAN_ACCEL_CHECK=1 or NVGPU_LEAN_ACCEL_SPILL=1): the harness keeps each
 // emulated device's memory, its allocations and its module data, on the host's GPU between
 // launches, and the device memory here (the Lean store) is brought up to date only where the host
 // reads it. Each 64 KB page is current here, on the host's GPU, or both: a launch first sends the
@@ -393,8 +393,18 @@ static int accelSpillAll(void) {
   return v && !strcmp(v, "1");
 }
 
+// NVGPU_LEAN_ACCEL_CHECK=1: every launch checked against the simulator (`accelChecked`); else
+// comma-separated substrings naming the kernels checked so, the rest resident.
+static int accelCheckAll(void) {
+  const char *v = getenv("NVGPU_LEAN_ACCEL_CHECK");
+  return v && !strcmp(v, "1");
+}
+static int accelCheckOf(const char *name) {
+  return accelCheckAll() || accelListed("NVGPU_LEAN_ACCEL_CHECK", name);
+}
+
 static int resOn(void) {
-  return accelArch() && !getenv("NVGPU_LEAN_ACCEL_CHECK") && !accelSpillAll();
+  return accelArch() && !accelCheckAll() && !accelSpillAll();
 }
 
 static CUdeviceptr resBase(int i) { return gpuBase(gcur) + (i ? G.part->memBytes : 0); }
@@ -771,7 +781,7 @@ static CUresult accelKernel(Op *o) {
   tp[1] = accelNow();
   // A kernel NVGPU_LEAN_ACCEL_SPILL names, beside resident memory: that memory brought here first, the
   // launch run from files, and every page sent again before the next resident launch.
-  const int spilled = resOn() && accelListed("NVGPU_LEAN_ACCEL_SPILL", f->name);
+  const int spilled = resOn() && (accelListed("NVGPU_LEAN_ACCEL_SPILL", f->name) || accelCheckOf(f->name));
   if (spilled && !accelHostAll(0)) goto done;
   if (resOn() && !spilled) {
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which
@@ -841,16 +851,18 @@ static CUresult accelKernel(Op *o) {
 done:
   if (g) lean_dec(g);
   if (m) lean_dec(m);
-  if (r == CUDA_SUCCESS && !getenv("NVGPU_LEAN_ACCEL_CHECK")) accelRemove(dir);
+  if (r == CUDA_SUCCESS && !accelCheckOf(f->name)) accelRemove(dir);
   snprintf(accelLastDir, sizeof accelLastDir, "%s", dir);
   return r;
 }
 
-// NVGPU_LEAN_ACCEL_CHECK: every accelerated launch run by the simulator too, from the same memory,
-// and the two results compared. A launch that differs is reported with its directory (kept, with
+// NVGPU_LEAN_ACCEL_CHECK (`accelCheckOf`): an accelerated launch run by the simulator too, from the
+// same memory, and the two results compared. A launch that differs is reported with its directory (kept, with
 // the simulator's result as final.bin, which `tools/lift/lift-run` compares against); the
-// simulator's result is the one kept. Slow: it simulates every launch.
+// simulator's result is the one kept. Slow: it simulates every launch it checks.
 static CUresult accelChecked(Op *o) {
+  // Beside resident memory, that memory brought here first (`accelKernel` spills a checked kernel).
+  if (resOn() && !accelHostAll(0)) return CUDA_ERROR_LAUNCH_FAILED;
   CUdeviceptr lo = gpuBase(gcur), hi = lo;
   for (Alloc *a = G.allocs; a; a = a->next)
     if (a->base + a->size > hi) hi = a->base + a->size;

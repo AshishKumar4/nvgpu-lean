@@ -121,6 +121,7 @@ static CUresult captureOp(CUstream s, Op *o);  // graph.h
 static CUresult runExec(Op *o);              // graph.h
 static CUresult accelKernel(Op *o);          // accel.h
 static CUresult accelChecked(Op *o);         // accel.h
+static int accelCheckOf(const char *name);   // accel.h
 static int accelLiftFailed;                  // accel.h: the last accelerated launch's kernel was not lifted
 static const char *accelArch(void);          // accel.h
 static int accelTimeOf(const Op *o, uint64_t *cycles);    // accel.h
@@ -257,7 +258,7 @@ static CUresult runKernel(Op *o) {
   }
   if (r == CUDA_SUCCESS && !simulated) {
     accelLiftFailed = 0;
-    r = getenv("NVGPU_LEAN_ACCEL_CHECK") ? accelChecked(o) : accelKernel(o);
+    r = accelCheckOf(o->f->name) ? accelChecked(o) : accelKernel(o);
     if (r == CUDA_SUCCESS && timed) G.lean = nvgpu_device_wait(G.lean, c0 + start + cycles);
     // A kernel the lifter cannot take (its lift failed, `accelLiftFailed`) is the simulator's instead,
     // as a launch it runs in an accelerated program is, so the program goes on (a test's binary64
