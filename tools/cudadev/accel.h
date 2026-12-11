@@ -224,10 +224,14 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
     }
     return 0;
   }
-  // The compile, kept by what it compiles (the lifted source, the runtime it includes, the target
-  // and the flags) under accel/cubins: a lifter change that leaves a kernel's CUDA as it was
+  // The compile, kept by what it compiles (the lifted source, the runtime it includes, the target,
+  // the flags and the compiler) under accel/cubins: a lifter change that leaves a kernel's CUDA as it was
   // recompiles nothing, where a key of the lifter's sources recompiled every kernel.
-  uint64_t c = fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull);
+  // The compiler's own identity too (its --version, read once a process): a cache shared across
+  // toolkits (a node's kept store) never serves one nvcc's cubin for another's.
+  static uint64_t nvccId;
+  if (!nvccId) nvccId = toolDigest(nvcc, 1469598103934665603ull) | 1;
+  uint64_t c = fnv(accelArch(), strlen(accelArch()), nvccId);
   c = fnv(opt, strlen(opt), fnv(flags, strlen(flags), c));
   snprintf(path, sizeof path, "%s/lifted.cu", kdir);
   c = fnvFile(path, c);

@@ -295,16 +295,51 @@ static CUresult prepare(const char *w, int kind) {
   return CUDA_ERROR_INVALID_IMAGE;
 }
 
-// The module's listings in its cache directory (named by its image's hash and the device's target,
-// found there if any process prepared them before), else from its image: prepared in a work
-// directory beside it and renamed into place, so processes sharing the cache see a directory
+// A digest of a command's output (`--version`'s), or of nothing when it fails.
+static uint64_t toolDigest(const char *tool, uint64_t h) {
+  char cmd[800], line[256];
+  snprintf(cmd, sizeof cmd, "'%s' --version 2>/dev/null", tool);
+  FILE *p = popen(cmd, "r");
+  if (!p) return h;
+  while (fgets(line, sizeof line, p)) h = fnv(line, strlen(line), h);
+  pclose(p);
+  return h;
+}
+
+// The tools a module's listings come from (`prepare`: the toolkit's ptxas and cuobjdump, and the cuobjdumps
+// NVGPU_LEAN_CUOBJDUMP_OLD and _NEW name), as a digest read once a process. A listing's directory is named
+// by it too: a cache shared across bundles and toolkits (a node's kept store) never serves one
+// cuobjdump's listing where another's would differ (CUDA 12 and 13 print some addresses differently).
+static uint32_t listingTools(void) {
+  static uint32_t d;
+  static int done;
+  if (!done) {
+    char path[700];
+    uint64_t h = 0xcbf29ce484222325ull;
+    snprintf(path, sizeof path, "%s/bin/ptxas", toolkit);
+    h = toolDigest(path, h);
+    snprintf(path, sizeof path, "%s/bin/cuobjdump", toolkit);
+    h = toolDigest(path, h);
+    const char *old = getenv("NVGPU_LEAN_CUOBJDUMP_OLD"), *fresh = getenv("NVGPU_LEAN_CUOBJDUMP_NEW");
+    if (old && *old) h = toolDigest(old, h);
+    if (fresh && *fresh) h = toolDigest(fresh, h);
+    d = (uint32_t)(h ^ (h >> 32));
+    done = 1;
+  }
+  return d;
+}
+
+// The module's listings in its cache directory (named by its image's hash, the device's target and the
+// listing tools', found there if any process prepared them before), else from its image: prepared in
+// a work directory beside it and renamed into place, so processes sharing the cache see a directory
 // complete or not at all.
 static CUresult prepareModule(CUmodule m) {
   if (m->ready) return CUDA_SUCCESS;
   if (m->failed) return m->failed;
   if (!m->dir[0])
-    snprintf(m->dir, sizeof m->dir, "%s/%016llx-%s", cacheDir,
-             (unsigned long long)fnv(m->image, m->size, 0xcbf29ce484222325ull ^ m->size), G.part->target);
+    snprintf(m->dir, sizeof m->dir, "%s/%016llx-%s-%08x", cacheDir,
+             (unsigned long long)fnv(m->image, m->size, 0xcbf29ce484222325ull ^ m->size), G.part->target,
+             listingTools());
   if (exists(m->dir, "m.elf")) {
     m->ready = 1;
     free(m->copy);
