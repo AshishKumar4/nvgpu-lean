@@ -2045,6 +2045,24 @@ def f_utma(i):
             f"TensorMapView _m = mapAt(ctx, U64(UR({b}), UR({b + 1}))); {call}; }}")
 
 
+@form("UTMAREDG")
+def f_utmaredg(i):
+    # `UTMAREDG.nD.op [URa], [URb]` (cp.reduce.async.bulk.tensor): `UTMASTG`'s operands, each element of
+    # the box reduced into the tensor (`tmaRed`; Async's `utma`).
+    ops, mods = i["ops"], i["mods"]
+    a, _ = ur_mem(ops[0])
+    b, _ = ur_mem(ops[1])
+    names = ["ADD", "MIN", "MAX", "INC", "DEC", "AND", "OR", "XOR"]
+    dims = next((int(m[:-1]) for m in mods if m.endswith("D") and m[:-1].isdigit()), None)
+    opn = next((k for k, m in enumerate(names) if m in mods), None)
+    extra = [m for m in mods if not (m.endswith("D") and m[:-1].isdigit()) and m not in names]
+    if dims is None or opn is None or extra:
+        raise Lift(f"UTMAREDG {mods}")
+    coords = ", ".join(f"(int32_t)UR({a + 1 + j})" for j in range(dims))
+    return (f"if (lane == __ffs(__EXEC__) - 1) {{ int32_t _c[5] = {{{coords}}}; "
+            f"TensorMapView _m = mapAt(ctx, U64(UR({b}), UR({b + 1}))); tmaRed(ctx, _m, _c, UR({a}), {opn}); }}")
+
+
 @form("HGMMA", "QGMMA", "IGMMA")
 def f_hgmma(i):
     ops, mods = i["ops"], i["mods"]

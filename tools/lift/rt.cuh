@@ -886,7 +886,7 @@ __device__ inline void mbExch(const Ctx& x, uint32_t a, uint64_t v) {
 
 struct TensorMapView {
   uint64_t addr; uint64_t dims[5]; uint64_t strides[4]; uint32_t box[5]; uint32_t es[5];
-  int rank; int esz; int swizzle; bool ok;
+  int rank; int esz; int swizzle; int dt; bool ok;  // dt: the element type's code (`decodeMap`)
 };
 
 __device__ __forceinline__ uint64_t leAt(const uint8_t* p, int off, int bytes) {
@@ -910,7 +910,7 @@ __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   const int esz[] = {1, 2, 4, 4, 8, 8, 2, 4, 4, 8, 2, 0, 0, 0, 0, 0};
   uint32_t dt = mapBits(p, 71, 4);
   m.ok = mapBits(p, 75, 2) == 0 && mapBits(p, 83, 4) == 0 && mapBits(p, 64, 1) == 0;
-  m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.swizzle = (int)mapBits(p, 77, 2);
+  m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.swizzle = (int)mapBits(p, 77, 2); m.dt = (int)dt;
   m.addr = leAt(p, 0, 8);
   for (int i = 0; i < 5; ++i) m.dims[i] = (uint64_t)mapBits(p, 256 + 32 * i, 32) + 1;
   for (int i = 0; i < 4; ++i)
@@ -1963,6 +1963,58 @@ static __device__ __noinline__ void tmaStore(const Ctx& x, const TensorMapView& 
   c.m = m; c.kind = 1; c.smem = smem; c.ranks = 0;
   for (int i = 0; i < 5; ++i) c.c[i] = coords[i];
   runJob(x, j, warp, 0, 1, 1u << lane, [] {}, (uint32_t*)nullptr, true, [](unsigned long long) {});
+  __threadfence();
+}
+
+// `UTMAREDG.nD.op`: each element of the box in shared memory at `smem` reduced into the tensor, `op`
+// as `redElem`'s, the element type the map's (`tensorRedType`: u32 any; s32, u64 add, min, max; u64
+// and, or, xor; s64 min, max; f32 add; f16 and bf16 add); elements outside the tensor are skipped, as
+// a store's (`TensorMap.tile`). Complete when issued. Issued by one lane.
+static __device__ __noinline__ void tmaRed(const Ctx& x, const TensorMapView& m, const int32_t* coords, uint32_t smem,
+                                           int op) {
+  if (!m.ok) return;
+  const BoxShape b = boxShape(m);
+  const uint32_t off0 = smem & 0xffffffu;
+  const uint8_t* own = sharedAt(x, smem) - off0;
+  for (uint32_t row = 0; row < b.rows; ++row) {
+    int64_t base;
+    if (!boxRow(m, b, coords, row, &base)) continue;
+    for (uint32_t e = 0; e < b.cnt[0]; ++e) {
+      const int64_t xe = (int64_t)coords[0] + e;
+      if (xe < 0 || xe >= (int64_t)m.dims[0]) continue;
+      uint8_t* g = gptr(x, (uint64_t)(base + xe * m.esz));
+      const uint8_t* s = own + tmaSwizzle(m.swizzle, off0 + row * b.rowBytes + e * m.esz);
+      switch (m.dt) {
+        case 2: redElem<unsigned>((unsigned*)g, *(const unsigned*)s, op); break;
+        case 3:
+          if (op <= 2) redElem<int>((int*)g, *(const int*)s, op);
+          else atomicOr(x.fault, 8u);
+          break;
+        case 4:
+          if (op <= 2 || op >= 5) redElem<unsigned long long>((unsigned long long*)g, *(const unsigned long long*)s, op);
+          else atomicOr(x.fault, 8u);
+          break;
+        case 5:
+          if (op == 1) atomicMin((long long*)g, *(const long long*)s);
+          else if (op == 2) atomicMax((long long*)g, *(const long long*)s);
+          else atomicOr(x.fault, 8u);
+          break;
+        case 6:
+          if (op == 0) atomicAdd((__half*)g, *(const __half*)s);
+          else atomicOr(x.fault, 8u);
+          break;
+        case 7: case 8:
+          if (op == 0) atomicAdd((float*)g, *(const float*)s);
+          else atomicOr(x.fault, 8u);
+          break;
+        case 10:
+          if (op == 0) atomicAdd((__nv_bfloat16*)g, *(const __nv_bfloat16*)s);
+          else atomicOr(x.fault, 8u);
+          break;
+        default: atomicOr(x.fault, 8u);
+      }
+    }
+  }
   __threadfence();
 }
 
