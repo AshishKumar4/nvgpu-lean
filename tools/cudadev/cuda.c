@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -1350,6 +1351,22 @@ static __thread struct TraceCall {
 } traceStack[256];
 static __thread int traceDepth;
 static int tracing;  // 1: failing calls; 2: every call; -1: off
+static unsigned long long traceSeq;
+
+// NVGPU_LEAN_TRACE=2's tag on each line (driver calls here, NCCL's in nccl.c): the line's place in the
+// process's one order across threads, the OS thread, and the thread's current emulated device; so the
+// order of two devices' calls and stream work can be read off the log. 0 (and `buf` empty) when off.
+int nvgpuLeanTraceTag(char *buf, size_t n) {
+  if (!tracing) {
+    const char *t = getenv("NVGPU_LEAN_TRACE");
+    tracing = t && t[0] == '2' ? 2 : t && t[0] ? 1 : -1;
+  }
+  buf[0] = 0;
+  if (tracing < 2) return 0;
+  snprintf(buf, n, "#%llu t%ld d%d ", __atomic_add_fetch(&traceSeq, 1, __ATOMIC_RELAXED),
+           (long)syscall(SYS_gettid), gcur);
+  return 1;
+}
 static unsigned char traceVoid[TRACED];
 
 void *nvgpu_trace_enter(long i, void *ret) {
@@ -1360,8 +1377,10 @@ void *nvgpu_trace_enter(long i, void *ret) {
 void *nvgpu_trace_leave(int result) {
   traceDepth--;
   long i = traceStack[traceDepth].i;
+  char tag[64];
+  nvgpuLeanTraceTag(tag, sizeof tag);
   if (traceVoid[i]) {
-    if (tracing > 1) fprintf(stderr, "nvgpu-lean: %*s%s returned\n", 2 * traceDepth, "", traceName[i]);
+    if (tracing > 1) fprintf(stderr, "nvgpu-lean: %s%*s%s returned\n", tag, 2 * traceDepth, "", traceName[i]);
     return traceStack[traceDepth].ret;
   }
   if (result != CUDA_SUCCESS || tracing > 1) {
@@ -1377,7 +1396,7 @@ void *nvgpu_trace_leave(int result) {
       snprintf(from, sizeof from, " (from %s+0x%lx)", base ? base + 1 : di.dli_fname,
                (unsigned long)((char *)ret - (char *)di.dli_fbase));
     }
-    fprintf(stderr, "nvgpu-lean: %*s%s -> %s%s%s%s\n", 2 * traceDepth, "", traceName[i], name,
+    fprintf(stderr, "nvgpu-lean: %s%*s%s -> %s%s%s%s\n", tag, 2 * traceDepth, "", traceName[i], name,
             failed ? ": " : "", failed ? lastError : "", from);
   }
   return traceStack[traceDepth].ret;

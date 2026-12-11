@@ -21,6 +21,7 @@ APIs (symmetric memory, ncclDevComm) are not provided. */
 #include <cuda.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,6 +53,22 @@ CUresult nvgpuLeanWrite(CUdeviceptr dst, const void *src, size_t n);
 uint64_t nvgpuLeanDeviceNs(int g);
 void nvgpuLeanDeviceWaitNs(int g, uint64_t ns);
 uint64_t nvgpuLeanCollectiveNs(int g, int kind, int ranks, uint64_t bytes);
+int nvgpuLeanTraceTag(char *buf, size_t n);
+
+// A line of NVGPU_LEAN_TRACE=2's log (cuda.c's tag first): NCCL's calls and its collectives' work on
+// their streams, in the one order the driver's calls are logged in.
+static void ncclTrace(const char *fmt, ...) {
+  char tag[64];
+  if (!nvgpuLeanTraceTag(tag, sizeof tag)) return;
+  va_list ap;
+  va_start(ap, fmt);
+  flockfile(stderr);
+  fprintf(stderr, "nvgpu-lean: %sNCCL ", tag);
+  vfprintf(stderr, fmt, ap);
+  fputc('\n', stderr);
+  funlockfile(stderr);
+  va_end(ap);
+}
 
 // ---- Values: each type's bytes to double and back ----
 
@@ -460,6 +477,9 @@ static void runTask(void *p) {
   size_t bytes = t->count * typeBytes(t->type);
   pthread_mutex_lock(&c->lock);
   t->seq = t->kind == K_SEND ? m->sendSeq[t->root]++ : t->kind == K_RECV ? m->recvSeq[t->root]++ : m->seq++;
+  // Its stream reached it: from here it waits for its peers' matching work, if they have not.
+  ncclTrace("comm %p rank %d: %s #%llu starts on its stream", (void *)m, m->rank, kindNames[t->kind],
+            (unsigned long long)t->seq);
   if (t->kind == K_SEND) {
     Staged *s = calloc(1, sizeof *s);
     s->from = m->rank;
@@ -520,6 +540,8 @@ static void runTask(void *p) {
     }
   }
   pthread_mutex_unlock(&c->lock);
+  ncclTrace("comm %p rank %d: %s #%llu done (%d)", (void *)m, m->rank, kindNames[t->kind],
+            (unsigned long long)t->seq, (int)r);
   if (r != ncclSuccess) {
     m->asyncError = r;
     fprintf(stderr, "nvgpu-lean NCCL: rank %d: a collective failed (%d)\n", m->rank, r);
@@ -542,6 +564,8 @@ static __thread Pending *pending, **pendingTail;  // the list's end (NULL: the l
 static ncclResult_t launch(Task *t, CUstream s) {
   CUstreamCaptureStatus st = CU_STREAM_CAPTURE_STATUS_NONE;
   t->captured = cuStreamIsCapturing(s, &st) == CUDA_SUCCESS && st != CU_STREAM_CAPTURE_STATUS_NONE;
+  ncclTrace("comm %p rank %d: %s enqueued on stream %p%s", (void *)t->comm, t->comm->rank, kindNames[t->kind],
+            (void *)s, t->captured ? " (captured into its graph)" : "");
   return cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS ? ncclSuccess : ncclUnhandledCudaError;
 }
 
@@ -577,6 +601,7 @@ static ncclResult_t submit(int kind, const void *send, void *recv, size_t count,
 
 ncclResult_t ncclGroupStart(void) {
   groupDepth++;
+  ncclTrace("group start (depth %d)", groupDepth);
   return ncclSuccess;
 }
 
@@ -585,6 +610,7 @@ static ncclResult_t resolveSplits(void);
 ncclResult_t ncclGroupEnd(void) {
   if (groupDepth == 0) return ncclInvalidUsage;
   if (--groupDepth > 0) return ncclSuccess;
+  ncclTrace("group end: its calls enqueued");
   ncclResult_t r = resolveSplits();
   // Sends first: a receive in the same group may wait on its stream for one of them. Each task's
   // kind is read before any is launched: a launched task may run, and be freed, at once.
@@ -634,6 +660,7 @@ ncclResult_t ncclCommInitRank(ncclComm_t *comm, int nranks, ncclUniqueId id, int
   Clique *c = cliqueOf(&id, nranks);
   if (!c) return ncclInvalidUsage;
   *comm = commNew(c, rank);
+  ncclTrace("comm %p init: rank %d of %d, device %d", (void *)*comm, rank, nranks, (*comm)->device);
   return ncclSuccess;
 }
 
