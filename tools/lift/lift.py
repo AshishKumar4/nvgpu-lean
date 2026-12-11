@@ -1156,8 +1156,11 @@ def f_p2r(i):
 
 @form("R2P")
 def f_r2p(i):
+    # `R2P PR, Ra, mask`: P0-P6 under the mask take Ra's bits; `Ra.B1`-`.B3`, that byte's (`Sem`'s "R2P").
     o = i["ops"]
-    return (f"{{ uint32_t _a = {val(o[1])}, _m = {val(o[2])}; "
+    sfx = o[1].get("sfx") or []
+    sh = next((s for b, s in (("B1", 8), ("B2", 16), ("B3", 24)) if b in sfx), 0)
+    return (f"{{ uint32_t _a = {val(o[1])} >> {sh}, _m = {val(o[2])}; "
             + " ".join(f"if ((_m >> {b}) & 1u) p[{b}] = ((_a >> {b}) & 1u) != 0u;" for b in range(7)) + " }")
 
 
