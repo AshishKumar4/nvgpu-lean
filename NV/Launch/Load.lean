@@ -90,13 +90,45 @@ def storeBytes (s : Store) : ByteArray := Id.run do
   for i in [0:s.size] do b := b.push (s.readByte i)
   return b
 
+/-- Where `const0.bin` holds the kernel's own constant banks after bank 0 (`kernel.jsonl`'s: bank 0
+excluded, a bank's last entry kept), in bank order: the first's offset (past the parameters,
+256-aligned) and each bank's offset and words, a bank's slot its words rounded up to 16 bytes.
+`tools/lift/lift.py`'s `bank_layout` places them the same, and a lifted kernel reads them there at
+run time: its source, and so its compile, holds none of their values, which for a module's
+relocated addresses (bank 4) differ from process to process. -/
+def bankLayout (k : SASS.Kernel) : Nat × Array (Nat × Array UInt32) := Id.run do
+  let base := (max 0x400 (k.paramBase + k.paramBytes + 16) + 255) / 256 * 256
+  let banks := k.banks.foldl (init := #[]) fun acc (b, ws) =>
+    if b == 0 then acc else (acc.filter (·.1 != b)).push (b, ws)
+  let mut off := base
+  let mut out := #[]
+  for (_, ws) in banks.qsort (·.1 < ·.1) do
+    out := out.push (off, ws)
+    off := off + (4 * max ws.size 1 + 15) / 16 * 16
+  return (base, out)
+
+/-- Constant bank 0 at launch (`constBank0`) and, past it (`bankLayout`), the kernel's own banks:
+the harness's `const0.bin`. A kernel with no banks of its own has bank 0 alone. -/
+def constWithBanks (l : Core.Launch) : ByteArray := Id.run do
+  let c := storeBytes (Core.constBank0 l)
+  let (base, banks) := bankLayout l.kernel
+  if banks.isEmpty then return c
+  -- Bank 0 up to the first bank: the kernel addresses no parameter past its own (`paramBytes`).
+  let mut b := c.extract 0 base
+  for _ in [b.size:base] do b := b.push 0
+  for (off, ws) in banks do
+    for _ in [b.size:off] do b := b.push 0
+    for w in ws do
+      b := b.push w.toUInt8 |>.push (w >>> 8).toUInt8 |>.push (w >>> 16).toUInt8 |>.push (w >>> 24).toUInt8
+  return b
+
 /-- `exportLaunch`'s files but the global memory's: `const0.bin`, `kernel.jsonl` and `meta.txt`,
 `extra` its further lines (the global memory's segments). -/
 def exportLaunchFiles (p : Params) (dir : System.FilePath) (l : Core.Launch) (extra : List String) :
     IO Unit := do
   IO.FS.createDirAll dir
   let k := l.kernel
-  IO.FS.writeBinFile (dir / "const0.bin") (storeBytes (Core.constBank0 l))
+  IO.FS.writeBinFile (dir / "const0.bin") (constWithBanks l)
   let (gx, gy, gz) := l.grid
   let (bx, by_, bz) := l.block
   let (cx, cy, cz) := l.clusterShape

@@ -58,9 +58,9 @@ struct Ctx {
 
 __device__ __forceinline__ uint64_t U64(uint32_t lo, uint32_t hi) { return (uint64_t)lo | ((uint64_t)hi << 32); }
 __device__ __forceinline__ uint32_t ld32c(const Ctx& x, uint32_t off) { return *(const uint32_t*)(x.const0 + off); }
-// A word of a kernel's own constant bank of `n` words (`Sem.resolveBanks`: misaligned or past the
-// end reads 0).
-#define CBANK(w, n, off) (((off) % 4u == 0u && (off) / 4u < (n)) ? (w)[(off) / 4u] : 0u)
+// A word of a kernel's own constant bank of `n` words, which the launch's constant block holds from
+// `at` (`NV.Launch.bankLayout`; `Sem.resolveBanks`: misaligned or past the end reads 0).
+#define CBANK(at, n, off) (((off) % 4u == 0u && (off) / 4u < (n)) ? C32((at) + (off)) : 0u)
 __device__ __forceinline__ uint8_t* gptr(const Ctx& x, uint64_t a) {
   if (a - x.paramAddr < x.paramSpan) return (uint8_t*)(x.const0 + x.paramBase + (a - x.paramAddr));
   return (uint8_t*)(a + (uint64_t)(a >= x.hiBase ? x.hiDelta : x.globalDelta));

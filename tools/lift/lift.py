@@ -98,8 +98,21 @@ def val(o):
     raise Lift(f"operand {k}")
 
 
-# The kernel's constant banks other than 0 (`Kernel.banks`, the export's header), by bank.
+# The kernel's constant banks other than 0 (`Kernel.banks`, the export's header), by bank, and where
+# each sits in the launch's `const0.bin` past bank 0 (`bank_layout`).
 BANKS = {}
+BANK_AT = {}
+
+
+def bank_layout(meta):
+    """`NV.Launch.bankLayout`: the banks in bank order from past the parameters (256-aligned), each
+    slot its words rounded up to 16 bytes. The lifted kernel reads them there at run time (`C32`), so
+    its source holds none of their values: a module's relocated addresses (bank 4) differ from process
+    to process, and the compile is kept by the source (`accelCubin`)."""
+    off = (max(0x400, meta["paramBase"] + meta["paramBytes"] + 16) + 255) // 256 * 256
+    for b in sorted(BANKS):
+        BANK_AT[b] = off
+        off += (4 * max(len(BANKS[b]), 1) + 15) // 16 * 16
 
 
 def cword(o, add):
@@ -112,11 +125,11 @@ def cword(o, add):
         return f"C32({rname(o['base'])} + {o['off'] + add:#x}u)"
     if b not in BANKS:
         raise Lift(f"constant bank {b}, not the kernel's")
+    n = len(BANKS[b])
     if o["base"] is None:
         a = o["off"] + add
-        ws = BANKS[b]
-        return f"{ws[a // 4] if a % 4 == 0 and 0 <= a < 4 * len(ws) else 0:#x}u"
-    return f"CBANK(bank{b}, {len(BANKS[b])}u, {rname(o['base'])} + {o['off'] + add:#x}u)"
+        return f"C32({BANK_AT[b] + a:#x})" if a % 4 == 0 and 0 <= a < 4 * n else "0u"
+    return f"CBANK({BANK_AT[b]:#x}u, {n}u, {rname(o['base'])} + {o['off'] + add:#x}u)"
 
 
 def valN(o):
@@ -2203,6 +2216,7 @@ def main():
     HAS_BREAK = any(i["op"] == "BREAK" for i in prog)
     CODE_OFFSET = meta.get("codeOffset", 0)
     BANKS.update({int(b): ws for b, ws in meta.get("banks", {}).items()})
+    bank_layout(meta)
     RET_SITES.update(i["pc"] + 16 for i in prog if i["op"] == "CALL")
     bars = [i["ops"][0] for i in prog if i["op"] == "BAR" and i["ops"]]
     if all(o["k"] == "imm" for o in bars):
@@ -2244,8 +2258,6 @@ def main():
     print(f"#define LIFT_LOCALWIN {0x2f8 if meta['sm'] >= 100 else 0x20:#x}")
     print('#include "rt.cuh"')
     print("using namespace lift;")
-    for b, ws in sorted(BANKS.items()):
-        print(f"__device__ const uint32_t bank{b}[{max(len(ws), 1)}] = {{{', '.join(str(w) for w in ws) or '0'}}};")
     print(f"constexpr uint32_t SM = {meta['sm']};")
     print(f"constexpr uint32_t PARAM_BASE = {meta['paramBase']}u, PARAM_BYTES = {meta['paramBytes']}u;")
     print("extern \"C\" __global__ void __launch_bounds__(LIFT_THREADS, 1) lifted(Ctx ctx0) {")
