@@ -1144,9 +1144,16 @@ def f_mufu(i):
 def f_f2fp(i):
     # `F2FP.{BF16|F16}.F32.PACK_AB Rd, Ra, Rb`: Ra to the high half, Rb to the low, to nearest even.
     mods = i["mods"]
+    o = i["ops"]
+    if mods[:3] == ["TF32", "F32", "PACK_B"] and set(mods[3:]) <= {"RZ"}:
+        # `F2FP.TF32.F32.PACK_B[.RZ] Rd, Rb`: one binary32 rounded to tf32 in its 32-bit container (Sem's
+        # cvt to tf32): to nearest even, or toward zero; a NaN the canonical one.
+        x = fsrc(o[1])
+        keep = "_x" if "RZ" in mods else "(_x + 0xfffu + ((_x >> 13) & 1u))"
+        return wr(o[0], f"([](uint32_t _x) {{ return (_x & 0x7fffffffu) > 0x7f800000u ? 0x7fffe000u : "
+                        f"{keep} & 0xffffe000u; }}({x}))")
     if "PACK_AB" not in mods or "RELU" in mods:
         raise Lift(f"F2FP {mods}")
-    o = i["ops"]
     if "BF16" in mods:
         cv = "__bfloat16_as_ushort(__float2bfloat16_rn(__uint_as_float({})))"
     elif "F16" in mods or mods == ["PACK_AB"]:
