@@ -902,6 +902,14 @@ static CUresult runGraph(CUgraph g) {
 }
 static CUresult runExec(Op *o) {
   CUresult r = resetConds(o->graph);
+  // Timed: the graph's launch costs the device an empty graph's launch before its first node
+  // (`Device.graphStartOf`), once, its kernels' own gaps then as eager launches'.
+  if (r == CUDA_SUCCESS && !functional) {
+    pthread_mutex_lock(&lock);
+    enterLean();
+    if (G.lean) G.lean = nvgpu_device_wait(G.lean, nvgpu_device_cycles(lend()) + nvgpu_device_graph_start(lend()));
+    pthread_mutex_unlock(&lock);
+  }
   return r == CUDA_SUCCESS ? runGraph(o->graph) : r;
 }
 

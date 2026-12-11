@@ -441,6 +441,12 @@ def cycles (d : Device) : UInt64 := d.cycles.toUInt64
 @[export nvgpu_device_launch_start]
 def launchStartOf (d : Device) : UInt64 := (launchStart d.p).toUInt64
 
+/-- A graph launch's cycles before its first node runs (`launch.emptyGraphPs`: an empty graph's launch,
+measured end to end), which a timed graph launch adds to the device's clock once. -/
+@[export nvgpu_device_graph_start]
+def graphStartOf (d : Device) : UInt64 :=
+  (d.p.launch.emptyGraphPs.value * d.p.clockMHz.value / 1000000).toUInt64
+
 /-- The device idle until its `upTo`-th cycle (a collective's end, waited for on the device). -/
 @[export nvgpu_device_wait]
 def wait (d : Device) (upTo : UInt64) : Device := { d with cycles := max d.cycles upTo.toNat }
