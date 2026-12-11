@@ -566,16 +566,19 @@ def f_warpgroup(i):
     # Warpgroup MMAs complete when issued (`hgmma`): `ARRIVE` and `DEPBAR` have nothing to wait for.
     # `WAIT` after `ARRIVE` is the warpgroup's own barrier, its four warps' arrivals (`Async`'s
     # `WARPGROUP`: the simulator's barrier 16 + warp / 4): an epilogue's stmatrix stores by every warp
-    # of the group before one warp's TMA store of the tile (cuBLAS's Hopper GEMMs). It takes a named
-    # barrier from 15 down, one per warpgroup, that no `BAR` of the kernel names.
+    # of the group before one warp's TMA store of the tile (cuBLAS's Hopper GEMMs). It takes the lowest
+    # named barrier no `BAR` of the kernel names, one per warpgroup, each named as an immediate (a
+    # `switch` on the warpgroup): ptxas reserves barriers up to the highest the kernel names, and each
+    # reserved barrier costs the kernel resident CTAs (`bar_id`).
     if "WAIT" not in i["mods"]:
         return ""
-    free = [b for b in range(15, -1, -1) if b not in KERNEL_BARS]
-    if THREADS > 128 * len(free):
+    free = [b for b in range(16) if b not in KERNEL_BARS]
+    groups = (THREADS + 127) // 128
+    if groups > len(free):
         raise Lift("WARPGROUP.WAIT: no free named barrier for each warpgroup")
-    pick = "{" + ", ".join(f"{b}u" for b in free[:(THREADS + 127) // 128]) + "}"
-    return (f'{{ const uint32_t _wg[] = {pick}; asm volatile("barrier.sync %0, %1;" :: "r"(_wg[warp / 4]), '
-            f'"r"(128u) : "memory"); __syncwarp(LIVE); }}')
+    cases = " ".join(f'case {g}: asm volatile("barrier.sync {free[g]}, 128;" ::: "memory"); break;'
+                     for g in range(groups))
+    return f"{{ switch (warp / 4) {{ {cases} }} __syncwarp(LIVE); }}"
 
 
 @form("USETMAXREG")
@@ -593,6 +596,20 @@ def bar_field(o, k):
     return f"({val(o)} & 0xfu)" if k == 0 else f"(({val(o)} >> 16) & 0xfffu)"
 
 
+def bar_id(o):
+    """A `BAR`'s barrier as an inline-PTX operand: an immediate as one (`"n"`), so ptxas reserves only the
+    barriers the kernel names; a register's, which may be any of the 16, as a register (`"r"`). A kernel
+    whose barriers ptxas must take to be all 16 gets one CTA an SM on an L4, though the occupancy the
+    driver reports (and a cooperative launch trusts) counts three."""
+    if ops_imm(o):
+        return f'"n"({o["v"] & 0xf})'
+    return f'"r"({bar_field(o, 0)})'
+
+
+def ops_imm(o):
+    return o["k"] == "imm"
+
+
 @form("BAR")
 def f_bar(i):
     ops = i["ops"]
@@ -600,7 +617,7 @@ def f_bar(i):
     if "ARV" in i["mods"]:
         if len(ops) < 2:
             raise Lift("BAR.ARV without a thread count")
-        return f'asm volatile("barrier.arrive %0, %1;" :: "r"({bid}), "r"({bar_field(ops[1], 1)}) : "memory");'
+        return f'asm volatile("barrier.arrive %0, %1;" :: {bar_id(ops[0])}, "r"({bar_field(ops[1], 1)}) : "memory");'
     if "RED" in i["mods"]:
         # `BAR.RED.{POPC,AND,OR}[.DEFER_BLOCKING] id[, count], Pc` (`NV.SASS.Sem`): `barrier.red`
         # over the participating threads' Pc, its answer (a count, or 1/0) to `B2R.RESULT`; the
@@ -608,7 +625,7 @@ def f_bar(i):
         red = next((m for m in ("POPC", "AND", "OR") if m in i["mods"]), None)
         if red is None or len(ops) not in (2, 3):
             raise Lift("BAR.RED form")
-        args = [f'"r"((uint32_t)({pred(ops[-1])}))', f'"r"({bid})']
+        args = [f'"r"((uint32_t)({pred(ops[-1])}))', bar_id(ops[0])]
         cnt = ""
         if len(ops) == 3:
             args.append(f'"r"({bar_field(ops[1], 1)})')
@@ -627,8 +644,8 @@ def f_bar(i):
     # election) see every lane, as the kernel's do.
     sync = "__syncwarp(LIVE);"
     if len(ops) > 1:
-        return f'asm volatile("barrier.sync %0, %1;" :: "r"({bid}), "r"({bar_field(ops[1], 1)}) : "memory"); {sync}'
-    return f'asm volatile("barrier.sync %0;" :: "r"({bid}) : "memory"); {sync}'
+        return f'asm volatile("barrier.sync %0, %1;" :: {bar_id(ops[0])}, "r"({bar_field(ops[1], 1)}) : "memory"); {sync}'
+    return f'asm volatile("barrier.sync %0;" :: {bar_id(ops[0])} : "memory"); {sync}'
 
 
 @form("B2R")
