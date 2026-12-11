@@ -370,6 +370,17 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   return exact ? 0 : k.clock && fault == 0 ? 5 : 3;
 }
 
+// The work pool's helper CTAs (`rt.cuh`) a run may add: none unless NVGPU_LEAN_ACCEL_HELPERS asks for
+// some (a number, or `all` for as many as the GPU holds beside the launch). With any, cuDNN's
+// matmul_dq never finished on an L4 (a deadlock in the pool not yet found, under every runtime since
+// the pool came in) while it ran in a second without; and a launch's own warps share its jobs among
+// themselves without them (`helpCta`). `--helpers N` sets it for one run.
+static long long helpersDefault() {
+  const char* v = getenv("NVGPU_LEAN_ACCEL_HELPERS");
+  if (!v) return 0;
+  return strcmp(v, "all") == 0 ? -1 : atoll(v);
+}
+
 int main(int argc, char** argv) {
   CK(cudaFree(nullptr));  // the primary context, which the driver calls below share
   if (argc == 2 && std::string(argv[1]) == "--serve") {
@@ -469,7 +480,7 @@ int main(int argc, char** argv) {
         code = loadKernel(cubin, &k);
         if (code == 0) it = kernels.emplace(cubin, k).first;
       }
-      if (code == 0) code = runDir(it->second, dir, true, 0, -1, resident, gSeg, mSeg);
+      if (code == 0) code = runDir(it->second, dir, true, 0, helpersDefault(), resident, gSeg, mSeg);
       if (f) fclose(f);
       runLog = stdout;
       printf("exit %d\n", code);
@@ -482,7 +493,7 @@ int main(int argc, char** argv) {
   if (argc < 3) { fprintf(stderr, "usage: lift-run CUBIN EXPORT_DIR [REPS | --out] [--helpers N] | --serve\n"); return 2; }
   bool out1 = false;
   int reps = 20;
-  long long helpersMax = -1;
+  long long helpersMax = helpersDefault();
   for (int i = 3; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--out") out1 = true;
