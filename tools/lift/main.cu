@@ -45,6 +45,7 @@
 #include <vector>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // rt.cuh's types (`Ctx`, the work pool's) do not depend on the block size; its device functions
@@ -72,8 +73,10 @@ static bool readFile(const std::string& p, std::vector<uint8_t>* v) {
   return ok;
 }
 
-static std::map<std::string, std::vector<unsigned long long>> readMeta(const std::string& p) {
-  std::map<std::string, std::vector<unsigned long long>> m;
+using Meta = std::map<std::string, std::vector<unsigned long long>>;
+
+static Meta readMetaFile(const std::string& p) {
+  Meta m;
   std::ifstream f(p);
   std::string line;
   while (std::getline(f, line)) {
@@ -83,6 +86,25 @@ static std::map<std::string, std::vector<unsigned long long>> readMeta(const std
     unsigned long long v;
     while (s >> v) m[k].push_back(v);
   }
+  return m;
+}
+
+// A meta.txt's lines, kept by its path and parsed again only when its bytes changed: the driver's
+// resident launches of one shape reuse a directory whose meta.txt it does not rewrite, and parsing it
+// cost each such run about as much as running a small kernel (reading its few hundred bytes does not).
+static Meta readMeta(const std::string& p) {
+  struct Kept { std::vector<uint8_t> bytes; Meta m; };
+  static std::map<std::string, Kept> kept;
+  std::vector<uint8_t> bytes;
+  FILE* f = fopen(p.c_str(), "rb");
+  if (!f) return Meta();  // the caller reports what it lacks, as for readMetaFile's empty map
+  uint8_t buf[4096];
+  for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) bytes.insert(bytes.end(), buf, buf + n);
+  fclose(f);
+  auto it = kept.find(p);
+  if (it != kept.end() && it->second.bytes == bytes) return it->second.m;
+  Meta m = readMetaFile(p);
+  kept[p] = Kept{std::move(bytes), m};
   return m;
 }
 
