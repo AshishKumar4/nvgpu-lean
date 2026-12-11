@@ -344,7 +344,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   uint32_t fault; CK(cudaMemcpy(&fault, dFault, 4, cudaMemcpyDeviceToHost));
   if (onDevice) {
     fprintf(runLog, "fault flags %#x, kernel time %.3f ms\n", fault, first);
-    fprintf(runLog, "phases: read %.1f ms (meta %.1f, files %.1f of %zu bytes), setup %.1f ms, run %.1f ms, out %.1f ms\n",
+    fprintf(runLog, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out %.3f ms\n",
             tRead, tMeta, tFiles, const0.size(), tSetup, tRun, msSince(t0) - tRead - tSetup - tRun);
     return fault == 0 ? 0 : 4;
   }
@@ -364,7 +364,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       if (!save("out-module.bin", m)) return 1;
     }
     fprintf(runLog, "fault flags %#x, kernel time %.3f ms\n", fault, first);
-    fprintf(runLog, "phases: read %.1f ms (meta %.1f, files %.1f of %zu bytes), setup %.1f ms, run %.1f ms, out %.1f ms\n",
+    fprintf(runLog, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out %.3f ms\n",
             tRead, tMeta, tFiles, const0.size() + global.size() + module.size(), tSetup, tRun,
             msSince(t0) - tRead - tSetup - tRun);
     return fault == 0 ? 0 : 4;

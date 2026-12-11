@@ -803,14 +803,54 @@ static __thread struct {
   int k;
 } runDirs[MAX_GPUS];
 
-// The launch's directory as it fails: kept under a name of its own (`accelLastDir` reports it), the
-// thread's next launch on this device taking a new one.
+// Where a resident launch's directory lives: in memory (/dev/shm) where there is one, so a launch's few
+// small files touch no disk, else in the cache. This process's are removed as it exits.
+static const char *accelScratch(void) {
+  static char base[600];
+  if (!base[0]) {
+    struct stat st;
+    if (stat("/dev/shm", &st) == 0 && S_ISDIR(st.st_mode) && access("/dev/shm", W_OK) == 0)
+      snprintf(base, sizeof base, "/dev/shm");
+    else
+      snprintf(base, sizeof base, "%s/accel", cacheDir);
+  }
+  return base;
+}
+
+static void accelScratchRemove(void) {
+  char prefix[64], path[700];
+  snprintf(prefix, sizeof prefix, "nvgpu-lean-run-%d-", (int)getpid());
+  DIR *d = opendir("/dev/shm");
+  if (!d) return;
+  for (struct dirent *e; (e = readdir(d));)
+    if (!strncmp(e->d_name, prefix, strlen(prefix))) {
+      snprintf(path, sizeof path, "/dev/shm/%s", e->d_name);
+      accelRemove(path);
+    }
+  closedir(d);
+}
+
+// The launch's directory as it fails: its files kept in the cache under a name of their own
+// (`accelLastDir` reports it), the thread's next launch on this device taking a new directory.
 static void accelKeepRunDir(char *dir, size_t dirSize) {
   if (!runDirs[gcur].dir[0] || strcmp(dir, runDirs[gcur].dir) != 0) return;
-  char kept[600];
-  snprintf(kept, sizeof kept, "%s/accel/run-XXXXXX", cacheDir);
-  if (mkdtemp(kept) && rmdir(kept) == 0 && rename(dir, kept) == 0) snprintf(dir, dirSize, "%s", kept);
   runDirs[gcur].dir[0] = 0;
+  char kept[600], from[900], to[900];
+  snprintf(kept, sizeof kept, "%s/accel/run-XXXXXX", cacheDir);
+  if (!mkdtemp(kept)) return;
+  DIR *d = opendir(dir);
+  for (struct dirent *e; d && (e = readdir(d));) {
+    if (e->d_name[0] == '.') continue;
+    snprintf(from, sizeof from, "%s/%s", dir, e->d_name);
+    snprintf(to, sizeof to, "%s/%s", kept, e->d_name);
+    size_t n = 0;
+    char *bytes = slurp(from, &n);
+    if (bytes) spill(to, bytes, n);
+    free(bytes);
+  }
+  if (d) closedir(d);
+  accelRemove(dir);
+  snprintf(dir, dirSize, "%s", kept);
 }
 
 static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
@@ -820,6 +860,19 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   if (reuse && runDirs[gcur].dir[0]) {
     snprintf(dir, dirSize, "%s", runDirs[gcur].dir);
     withKernel = runDirs[gcur].k != k;
+  } else if (reuse) {
+    static int registered;
+    if (!registered && !strcmp(accelScratch(), "/dev/shm")) registered = atexit(accelScratchRemove) == 0;
+    if (!strcmp(accelScratch(), "/dev/shm"))
+      snprintf(dir, dirSize, "/dev/shm/nvgpu-lean-run-%d-XXXXXX", (int)getpid());
+    else
+      snprintf(dir, dirSize, "%s/accel/run-XXXXXX", cacheDir);
+    mkdirs(accelScratch());
+    if (!mkdtemp(dir)) {
+      note("cannot create a directory under %s", accelScratch());
+      return 0;
+    }
+    snprintf(runDirs[gcur].dir, sizeof runDirs[gcur].dir, "%s", dir);
   } else {
     snprintf(dir, dirSize, "%s/accel", cacheDir);
     mkdirs(dir);
@@ -828,7 +881,6 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
       note("cannot create a directory under %s/accel", cacheDir);
       return 0;
     }
-    if (reuse) snprintf(runDirs[gcur].dir, sizeof runDirs[gcur].dir, "%s", dir);
   }
   if (reuse) runDirs[gcur].k = -1;  // until this launch's kernel file is written
   *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + G.part->memBytes, *mhi = G.moduleNext;
@@ -923,7 +975,7 @@ static CUresult accelKernel(Op *o) {
     r = CUDA_SUCCESS;
     tp[4] = tp[5] = accelNow();
     if (getenv("NVGPU_LEAN_VERBOSE"))
-      fprintf(stderr, "nvgpu-lean: accel %s (resident): export %.3f s, pages sent %.3f s, build %.3f s, run %.3f s\n",
+      fprintf(stderr, "nvgpu-lean: accel %s (resident): export %.6f s, pages sent %.6f s, build %.6f s, run %.6f s\n",
               f->name, tp[1] - tp[0], tp[2] - tp[1], tp[3] - tp[2], tp[4] - tp[3]);
     goto done;
   }

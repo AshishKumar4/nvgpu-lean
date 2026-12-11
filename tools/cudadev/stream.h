@@ -331,7 +331,7 @@ static CUresult runKernel(Op *o) {
   else if (getenv("NVGPU_LEAN_VERBOSE")) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     uint64_t c1 = G.lean ? nvgpu_device_cycles(lend()) : c0;
-    fprintf(stderr, "nvgpu-lean: launch of %s, grid %u %u %u, block %u %u %u, cluster %u %u %u, %u bytes of dynamic shared memory: %.3f s, %llu cycles\n",
+    fprintf(stderr, "nvgpu-lean: launch of %s, grid %u %u %u, block %u %u %u, cluster %u %u %u, %u bytes of dynamic shared memory: %.6f s, %llu cycles\n",
             f->name, o->grid[0], o->grid[1], o->grid[2], o->block[0], o->block[1], o->block[2], o->cluster[0],
             o->cluster[1], o->cluster[2], o->smem,
             (double)(t1.tv_sec - t0.tv_sec) + 1e-9 * (double)(t1.tv_nsec - t0.tv_nsec),
