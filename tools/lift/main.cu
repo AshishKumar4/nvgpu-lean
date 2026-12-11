@@ -93,7 +93,7 @@ __global__ void scatterWords(uint8_t* base, const uint32_t* pairs, uint32_t n) {
 }
 
 // A lifted kernel loaded from its cubin.
-struct Kernel { CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock; };
+struct Kernel { CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock, tmem; };
 
 static int loadKernel(const std::string& cubin, Kernel* k) {
   CUmodule m;
@@ -104,17 +104,34 @@ static int loadKernel(const std::string& cubin, Kernel* k) {
   uint32_t v[4];
   CU(cuMemcpyDtoH(v, info, sizeof v));
   k->threads = v[0]; k->clock = v[1] != 0; k->paramBase = v[2]; k->paramBytes = v[3];
+  // Tensor memory only for a kernel that says it uses it (`lift_tmem`).
+  CUdeviceptr tm;
+  k->tmem = cuModuleGetGlobal(&tm, &n, m, "lift_tmem") == CUDA_SUCCESS;
   return 0;
 }
 
 // Device memory freed when the run ends.
+// A run's device buffers, by role: kept between runs and grown when a run needs more, so a run
+// allocates and frees nothing (a cudaFree waits for the device: ten of them a launch cost each launch
+// of a short kernel more than the kernel). Every buffer is written before a run reads it.
+static std::vector<std::pair<void*, size_t>> arenaKept;
 struct Arena {
-  std::vector<void*> ps;
-  ~Arena() { for (void* p : ps) cudaFree(p); }
+  int next = 0;
   template <class T> cudaError_t alloc(T** p, size_t n) {
-    cudaError_t e = cudaMalloc((void**)p, n ? n : 1);
-    if (e == cudaSuccess) ps.push_back(*p);
-    return e;
+    auto& kept = arenaKept;
+    const int i = next++;
+    if ((int)kept.size() <= i) kept.resize(i + 1, {nullptr, 0});
+    n = n ? n : 1;
+    if (kept[i].second < n) {
+      if (kept[i].first) cudaFree(kept[i].first);
+      kept[i] = {nullptr, 0};
+      const size_t want = std::max(n, kept[i].second * 2);
+      cudaError_t e = cudaMalloc(&kept[i].first, want);
+      if (e != cudaSuccess) return e;
+      kept[i].second = want;
+    }
+    *p = (T*)kept[i].first;
+    return cudaSuccess;
   }
 };
 
@@ -244,7 +261,8 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   std::vector<unsigned long long> bars0(clusters, (unsigned long long)(csize * warps) << 20);
   unsigned long long* dBars; CK(arena.alloc(&dBars, 8 * clusters));
   ctx.clusterBars = dBars;
-  uint8_t* dTmem; CK(arena.alloc(&dTmem, lift::TMEM_BYTES * ctas));
+  uint8_t* dTmem = nullptr;
+  if (k.tmem) CK(arena.alloc(&dTmem, lift::TMEM_BYTES * ctas));
   ctx.tmemAll = dTmem;
   int perSM = 0;
   CU(cuOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, k.f, (int)threads, dyn));
@@ -301,7 +319,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     }
     CK(cudaMemset(dFault, 0, 4));
     CK(cudaMemcpy(dBars, bars0.data(), 8 * clusters, cudaMemcpyHostToDevice));
-    CK(cudaMemset(dTmem, 0, lift::TMEM_BYTES * ctas));
+    if (dTmem) CK(cudaMemset(dTmem, 0, lift::TMEM_BYTES * ctas));
     // The pool empty: no job published (no ring entry's position matches), every slot at generation 0.
     CK(cudaMemcpy(dPool, &pool0, sizeof pool0, cudaMemcpyHostToDevice));
     CK(cudaMemset(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1)));

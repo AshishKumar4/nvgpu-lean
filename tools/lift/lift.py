@@ -2267,6 +2267,10 @@ def main():
     print("}")
     # What the harness (main.cu) reads from the kernel's cubin.
     print("extern \"C\" __device__ __attribute__((used)) const uint32_t lift_info[4] = {LIFT_THREADS, LIFT_CLOCK, PARAM_BASE, PARAM_BYTES};")
+    # A kernel with tcgen05's instructions says so: the harness gives tensor memory to it only (each run
+    # zeroing 256 KB a CTA cost every other kernel's launch that much).
+    if any(i["op"].startswith("UTC") or i["op"] in ("LDTM", "STTM") for i in prog):
+        print("extern \"C\" __device__ __attribute__((used)) const uint32_t lift_tmem = 1;")
 
 
 def tables(out):
