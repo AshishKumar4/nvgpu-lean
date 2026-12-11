@@ -119,6 +119,10 @@ static int accelServer(void) {
   fcntl(fromServer[0], F_SETFD, FD_CLOEXEC);
   server.in = fdopen(toServer[1], "w");
   server.out = fdopen(fromServer[0], "r");
+  // Unbuffered: pipelined runs' answers arrive together, and an answer read ahead into a stdio buffer
+  // would be invisible to the poll that waits for it (`accelAnswer`), which would then time out on an
+  // answer already here. Each answer is a few bytes.
+  if (server.out) setvbuf(server.out, NULL, _IONBF, 0);
   return server.in && server.out;
 }
 
