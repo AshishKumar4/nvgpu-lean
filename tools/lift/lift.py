@@ -398,6 +398,8 @@ def f_bra(i):
 # call (RET_SITES, set by `main`).
 RET_SITES = set()
 CODE_OFFSET = 0
+# An indirect branch's targets (`BRX`): with no table of them in the export, every instruction.
+BRX_SITES = set()
 
 
 @form("CALL")
@@ -435,6 +437,19 @@ def f_ret(i):
     # Lanes returning to different sites go apart.
     return split(i, [], f"{{ const uint32_t _t = {ops[1]['pc']:#x}u + {to}; act = __match_any_sync(act, _t); "
                         f"switch (_t) {{ {cases} default: __trap(); }} }}")
+
+
+@form("BRX")
+def f_brx(i):
+    # `BRX Ra off`: each lane to the instruction at its next pc + Ra:Ra+1 + off (Sem's "BRX"), lanes
+    # going to different instructions apart; a target that is no instruction faults the launch.
+    o = i["ops"]
+    if len(o) < 2 or o[0]["k"] != "reg" or o[0]["r"]["f"] != "r" or o[1]["k"] != "imm":
+        raise Lift("BRX form")
+    t = f"({i['pc'] + 16:#x}ull + U64({val(o[0])}, {rhi(o[0]['r'])}) + {o[1]['v'] & 0xffffffffffffffff:#x}ull)"
+    cases = " ".join(f"case {pc:#x}ull: goto L_{pc:x};" for pc in sorted(BRX_SITES))
+    return split(i, [], f"{{ const uint64_t _t = {t}; act = __match_any_sync(act, _t); "
+                        f"switch (_t) {{ {cases} default: atomicOr(&FAULT, 128u); LIFT_EXIT }} }}")
 
 
 @form("BSSY")
@@ -2182,7 +2197,9 @@ def main():
     if all(o["k"] == "imm" for o in bars):
         KERNEL_BARS.clear()
         KERNEL_BARS.update(o["v"] & 0xffffffff for o in bars)
-    targets = {o["pc"] for i in prog for o in i["ops"] if o["k"] == "target"} | RET_SITES
+    if any(i["op"] == "BRX" for i in prog):
+        BRX_SITES.update(i["pc"] for i in prog)
+    targets = {o["pc"] for i in prog for o in i["ops"] if o["k"] == "target"} | RET_SITES | BRX_SITES
     out = []
     errors = []
     for i in prog:
