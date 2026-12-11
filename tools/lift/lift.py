@@ -1129,7 +1129,7 @@ def f_fsel(i):
 @form("MUFU")
 def f_mufu(i):
     fn = {"EX2": "mufuEx2", "RCP": "mufuRcp", "RSQ": "mufuRsq", "LG2": "mufuLg2", "SQRT": "mufuSqrt",
-          "RCP64H": "mufuRcp64h", "RSQ64H": "mufuRsq64h"}.get(i["mods"][0] if i["mods"] else "")
+          "RCP64H": "mufuRcp64h", "RSQ64H": "mufuRsq64h", "TANH": "mufuTanh"}.get(i["mods"][0] if i["mods"] else "")
     if fn is None or len(i["mods"]) != 1:
         raise Lift(f"MUFU {i['mods']}")
     o = i["ops"]

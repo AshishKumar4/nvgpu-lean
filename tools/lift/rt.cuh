@@ -334,6 +334,13 @@ __device__ inline uint32_t mufuEx2(uint32_t x) {
   return fmul32(true, scale, 0x3f800000u | mufuFrac(P, sum));
 }
 
+// `MUFU.TANH` (Approx.tanh): binary32 tanh correctly rounded, through binary64's tanh, whose error
+// (an ulp of binary64) can round otherwise only for an input that close to a binary32 midpoint.
+__device__ inline uint32_t mufuTanh(uint32_t x) {
+  if (isNaN32(x)) return 0x7fffffffu;
+  return __float_as_uint(__double2float_rn(tanh((double)__uint_as_float(x))));
+}
+
 // `MUFU.RCP` (MufuWord.rcp).
 __device__ inline uint32_t mufuRcp(uint32_t x) {
   LIFT_NATIVE_MUFU("rcp", x)
