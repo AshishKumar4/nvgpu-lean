@@ -1142,9 +1142,9 @@ __device__ __forceinline__ uint32_t sat32(uint32_t u) {
 // ---------------------------------------------------------------------------------------------
 // The work pool. An instruction whose work the simulator does in one step (a warpgroup or
 // tensor-memory MMA, a TMA or bulk copy) is a job of independent tasks: an MMA's tiles of 16 output
-// rows, a copy's 4 KB of rows. With no helpers the issuer runs every task itself. With helpers (CTAs
-// appended to the grid on the SMs the launch leaves idle; main.cu launches the grid cooperatively,
-// so they are all resident) the issuer publishes the job on the ring, works its tasks beside them
+// rows, a copy's 4 KB of rows. With no helpers, or for a copy, the issuer runs every task itself. With
+// helpers (CTAs appended to the grid on the SMs the launch leaves idle; main.cu launches the grid
+// cooperatively, so they are all resident) the issuer publishes an MMA job on the ring, works its tasks beside them
 // when it is a whole warp, and waits for all of them, so the instruction still completes when it
 // issues. Every output word or byte is one task's, computed from the same inputs by the same
 // functions wherever it runs, so the results do not depend on who ran which task.
@@ -1643,7 +1643,10 @@ static __device__ __noinline__ void runJob(const Ctx& x, const Job& j, uint32_t 
     back(0);
     return;
   }
-  if (x.helpers == 0) {
+  // A copy job runs on its issuer alone even beside helpers: run by helpers, the lifted Mosaic
+  // recurrence kernels' results varied from run to run (a race between their copies and the kernels'
+  // own waits not yet found), and an MMA's software tiles, not its copies, are what helpers speed up.
+  if (x.helpers == 0 || j.kind == 1) {
     // In order, so a row of tiles decodes its A once.
     const uint32_t blocks = j.kind == 0 ? (j.mma.cols + j.mma.tileCols - 1) / j.mma.tileCols : 1;
     for (uint32_t t = 0; t < j.tasks; ++t) runTask(j, t, r, n, x.stage, sync, own, t % blocks != 0);
@@ -1652,6 +1655,10 @@ static __device__ __noinline__ void runJob(const Ctx& x, const Job& j, uint32_t 
   const uint32_t slot = x.cta * LIFT_WARPS + warp, leader = __ffs(mask) - 1;
   Slot* s = x.slots + slot;
   unsigned long long gen = 0;
+  // What the issuing lanes wrote for the job (a warpgroup MMA's starting accumulators in `buf`) is
+  // the helpers' before it is published: each lane's writes fenced, then every lane past them.
+  __threadfence();
+  sync();
   if (r == 0) {
     s->job = j;
     s->done = 0;
