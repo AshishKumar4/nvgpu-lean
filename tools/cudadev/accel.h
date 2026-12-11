@@ -370,8 +370,31 @@ static struct {
   ResSeg seg[MAX_GPUS][2];
 } res;
 
+// Whether `name` holds one of the comma-separated substrings of environment variable `var`.
+static int accelListed(const char *var, const char *name) {
+  const char *list = getenv(var);
+  for (const char *p = list; p && *p;) {
+    size_t n = strcspn(p, ",");
+    if (n > 0) {
+      char part[256];
+      snprintf(part, sizeof part, "%.*s", (int)(n < 255 ? n : 255), p);
+      if (strstr(name, part)) return 1;
+    }
+    p += n + (p[n] == ',');
+  }
+  return 0;
+}
+
+// NVGPU_LEAN_ACCEL_SPILL=1: every launch run from its memory spilled to files (global.bin, module.bin),
+// which a failed launch's directory keeps; else comma-separated substrings naming the kernels run so,
+// the rest resident: a resident run's lifted kernel that faults is found again with its memory kept.
+static int accelSpillAll(void) {
+  const char *v = getenv("NVGPU_LEAN_ACCEL_SPILL");
+  return v && !strcmp(v, "1");
+}
+
 static int resOn(void) {
-  return accelArch() && !getenv("NVGPU_LEAN_ACCEL_CHECK") && !getenv("NVGPU_LEAN_ACCEL_SPILL");
+  return accelArch() && !getenv("NVGPU_LEAN_ACCEL_CHECK") && !accelSpillAll();
 }
 
 static CUdeviceptr resBase(int i) { return gpuBase(gcur) + (i ? G.part->memBytes : 0); }
@@ -728,19 +751,7 @@ static int accelPrepareKernel(Op *o) {
 
 // NVGPU_LEAN_ACCEL_SIMULATE: comma-separated substrings; a kernel whose name holds one is left to the
 // simulator, as one the lifter cannot take (a lifted kernel that does not finish on the host's GPU).
-static int accelSimulated(const char *name) {
-  const char *list = getenv("NVGPU_LEAN_ACCEL_SIMULATE");
-  for (const char *p = list; p && *p;) {
-    size_t n = strcspn(p, ",");
-    if (n > 0) {
-      char part[256];
-      snprintf(part, sizeof part, "%.*s", (int)(n < 255 ? n : 255), p);
-      if (strstr(name, part)) return 1;
-    }
-    p += n + (p[n] == ',');
-  }
-  return 0;
-}
+static int accelSimulated(const char *name) { return accelListed("NVGPU_LEAN_ACCEL_SIMULATE", name); }
 
 static CUresult accelKernel(Op *o) {
   double tp[6];
@@ -758,7 +769,11 @@ static CUresult accelKernel(Op *o) {
   char path[700], bin[700];
   if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi)) goto done;
   tp[1] = accelNow();
-  if (resOn()) {
+  // A kernel NVGPU_LEAN_ACCEL_SPILL names, beside resident memory: that memory brought here first, the
+  // launch run from files, and every page sent again before the next resident launch.
+  const int spilled = resOn() && accelListed("NVGPU_LEAN_ACCEL_SPILL", f->name);
+  if (spilled && !accelHostAll(0)) goto done;
+  if (resOn() && !spilled) {
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which
     // then holds every page.
     if (!resStart() || !resCover(0, hi - lo, G.part->memBytes) || !resCover(1, mhi - mlo, MODULE_BYTES)) goto done;
@@ -817,7 +832,7 @@ static CUresult accelKernel(Op *o) {
   }
   ok = accelTakeBack(mlo, lean_sarray_cptr(m), after, n);
   free(after);
-  if (ok) r = CUDA_SUCCESS;
+  if (ok && (!spilled || accelHostAll(1))) r = CUDA_SUCCESS;
   tp[5] = accelNow();
   if (getenv("NVGPU_LEAN_VERBOSE"))
     fprintf(stderr, "nvgpu-lean: accel %s: export %.3f s, memory out %.3f s (%.1f MB), build %.3f s, run %.3f s, "
