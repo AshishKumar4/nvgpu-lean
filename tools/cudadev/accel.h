@@ -422,10 +422,27 @@ static int accelServe(const char *request, const char *dir) {
 typedef struct {
   uint64_t size, pages;
   uint8_t *host, *gpu;
+  // The pages `host` marks lie in [hostLo, hostHi) (none when hostLo >= hostHi): a launch sends
+  // them looking at that range only, where scanning every page of a device whose program reserved
+  // most of its memory (XLA's allocator: a million pages) cost each launch a millisecond.
+  uint64_t hostLo, hostHi;
   // Runs on the host's GPU may have written pages since `gpu` was last brought up to date: the
   // harness's `dirty` names them when this side next needs them (`resSync`).
   int unsynced;
 } ResSeg;
+
+// Pages [p0, p1) of `q` marked as this side's to send.
+static void resMarkHost(ResSeg *q, uint64_t p0, uint64_t p1) {
+  if (p0 >= p1) return;
+  memset(q->host + p0, 1, p1 - p0);
+  if (q->hostLo >= q->hostHi) {
+    q->hostLo = p0;
+    q->hostHi = p1;
+  } else {
+    if (p0 < q->hostLo) q->hostLo = p0;
+    if (p1 > q->hostHi) q->hostHi = p1;
+  }
+}
 static struct {
   pid_t server;   // the harness process the segments live in (0: none yet)
   uint8_t *stage;
@@ -513,7 +530,7 @@ static int resStart(void) {
         note("the accelerated mode's harness stopped with device memory only it held");
         return 0;
       }
-      if (res.server) memset(q->host, 1, q->pages);
+      if (res.server) resMarkHost(q, 0, q->pages);
       q->size = 0;
     }
   // The window's name is gone once the harness has it mapped: nothing is left in /dev/shm.
@@ -582,6 +599,16 @@ static int resMove(int i, uint64_t p0, uint64_t p1, int toGpu) {
   if (!toGpu && !resSync(i)) return 0;
   if (p1 > q->pages) p1 = q->pages;
   uint8_t *mine = toGpu ? q->host : q->gpu;
+  // Sending: only the range `host` marks, which is then empty if all of it was looked at.
+  if (toGpu) {
+    const uint64_t a0 = p0, a1 = p1;
+    if (q->hostLo >= q->hostHi) return 1;
+    if (p0 < q->hostLo) p0 = q->hostLo;
+    if (p1 > q->hostHi) p1 = q->hostHi;
+    if (a0 <= q->hostLo && a1 >= q->hostHi) q->hostLo = q->hostHi = 0;
+    else if (a0 <= q->hostLo && a1 > q->hostLo) q->hostLo = a1 < q->hostHi ? a1 : q->hostHi;
+    else if (a1 >= q->hostHi && a0 < q->hostHi) q->hostHi = a0 > q->hostLo ? a0 : q->hostLo;
+  }
   for (uint64_t p = p0; p < p1;) {
     if (!mine[p]) {
       p++;
@@ -639,7 +666,7 @@ static int resWrote(CUdeviceptr a, size_t n, int before) {
     memset(q->gpu + p0, 0, p1 - p0);
     return 1;
   }
-  memset(q->host + p0, 1, p1 - p0);
+  resMarkHost(q, p0, p1);
   return 1;
 }
 
