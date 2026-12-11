@@ -398,8 +398,9 @@ def f_bra(i):
 # call (RET_SITES, set by `main`).
 RET_SITES = set()
 CODE_OFFSET = 0
-# An indirect branch's targets (`BRX`): with no table of them in the export, every instruction.
-BRX_SITES = set()
+# An indirect branch's targets (`BRX`), by its pc: the instructions its jump table can name, a word of
+# a constant bank (where ptxas puts a switch's table) that lands on one (`brx_sites`).
+BRX_SITES = {}
 
 
 @form("CALL")
@@ -447,7 +448,10 @@ def f_brx(i):
     if len(o) < 2 or o[0]["k"] != "reg" or o[0]["r"]["f"] != "r" or o[1]["k"] != "imm":
         raise Lift("BRX form")
     t = f"({i['pc'] + 16:#x}ull + U64({val(o[0])}, {rhi(o[0]['r'])}) + {o[1]['v'] & 0xffffffffffffffff:#x}ull)"
-    cases = " ".join(f"case {pc:#x}ull: goto L_{pc:x};" for pc in sorted(BRX_SITES))
+    sites = BRX_SITES.get(i["pc"])
+    if not sites:
+        raise Lift("BRX with no jump table in the constant banks")
+    cases = " ".join(f"case {pc:#x}ull: goto L_{pc:x};" for pc in sorted(sites))
     return split(i, [], f"{{ const uint64_t _t = {t}; act = __match_any_sync(act, _t); "
                         f"switch (_t) {{ {cases} default: atomicOr(&FAULT, 128u); LIFT_EXIT }} }}")
 
@@ -2197,9 +2201,16 @@ def main():
     if all(o["k"] == "imm" for o in bars):
         KERNEL_BARS.clear()
         KERNEL_BARS.update(o["v"] & 0xffffffff for o in bars)
-    if any(i["op"] == "BRX" for i in prog):
-        BRX_SITES.update(i["pc"] for i in prog)
-    targets = {o["pc"] for i in prog for o in i["ops"] if o["k"] == "target"} | RET_SITES | BRX_SITES
+    pcs = {i["pc"] for i in prog}
+    for i in prog:
+        if i["op"] == "BRX" and len(i["ops"]) > 1 and i["ops"][1]["k"] == "imm":
+            # Ra:Ra+1 a table word, sign-extended: a target where it lands on an instruction.
+            off = i["ops"][1]["v"]
+            words = {w for ws in BANKS.values() for w in ws}
+            BRX_SITES[i["pc"]] = {t for w in words
+                                  if (t := (i["pc"] + 16 + (w - (1 << 32) if w >> 31 else w) + off) % (1 << 64)) in pcs}
+    targets = ({o["pc"] for i in prog for o in i["ops"] if o["k"] == "target"} | RET_SITES
+               | {t for s in BRX_SITES.values() for t in s})
     out = []
     errors = []
     for i in prog:
