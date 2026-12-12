@@ -319,11 +319,11 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   // warps last reached in the run log (a lifted kernel that hangs where the simulator does not).
   const char* traceEnv = getenv("NVGPU_LEAN_ACCEL_TRACE");
   const int traceSeconds = traceEnv ? atoi(traceEnv) : 0;
-  const uint64_t traceWarps = (ctas + helpers) * warps;
+  const uint64_t traceWarps = (ctas + helpers) * warps, traceBytes = 4ull * lift::TRACE_WORDS * traceWarps;
   uint32_t* traceHost = nullptr;
   if (traceSeconds > 0) {
-    CK(cudaHostAlloc((void**)&traceHost, 4 * traceWarps, cudaHostAllocMapped));
-    memset(traceHost, 0, 4 * traceWarps);
+    CK(cudaHostAlloc((void**)&traceHost, traceBytes, cudaHostAllocMapped));
+    memset(traceHost, 0, traceBytes);
     uint32_t* d; CK(cudaHostGetDevicePointer((void**)&d, traceHost, 0));
     ctx.trace = d;
   }
@@ -412,12 +412,33 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       const auto t = std::chrono::steady_clock::now();
       while (cudaStreamQuery(0) == cudaErrorNotReady)
         if (std::chrono::steady_clock::now() - t > std::chrono::seconds(traceSeconds)) {
-          // Per pc, the warps there (of the last wave launched: earlier ones finished).
+          // Per pc, the warps there (of the last wave launched: earlier ones finished); each warp not
+          // out, the mbarrier it last waited on, read now (a copy on a stream of its own runs beside the
+          // kernel).
           std::map<uint32_t, uint64_t> at;
-          for (uint64_t w = 0; w < traceWarps; ++w) at[traceHost[w]]++;
+          const uint32_t* tr = traceHost;
+          for (uint64_t w = 0; w < traceWarps; ++w) at[tr[lift::TRACE_WORDS * w]]++;
           fprintf(runLog, "still running after %d s (NVGPU_LEAN_ACCEL_TRACE); warps by the last branch target reached:\n",
                   traceSeconds);
           for (const auto& [pc, n] : at) fprintf(runLog, "  %#06x: %llu\n", pc, (unsigned long long)n);
+          cudaStream_t side;
+          CK(cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking));
+          for (uint64_t w = 0; w < traceWarps; ++w) {
+            const uint32_t* e = tr + lift::TRACE_WORDS * w;
+            if (e[0] == 0xffffffffu) continue;
+            unsigned long long word = 0;
+            const bool waited = e[2] != 0 || e[1] != 0;
+            if (waited) {
+              CK(cudaMemcpyAsync(&word, dShared + e[2], 8, cudaMemcpyDeviceToHost, side));
+              CK(cudaStreamSynchronize(side));
+            }
+            fprintf(runLog, "  block %llu warp %llu at %#06x", (unsigned long long)(w / warps),
+                    (unsigned long long)(w % warps), e[0]);
+            if (waited)
+              fprintf(runLog, ", last waited for parity %u of the mbarrier at CTA %llu offset %#x, now %#018llx",
+                      e[1], (unsigned long long)(e[2] / sharedBytes), (unsigned)(e[2] % sharedBytes), word);
+            fprintf(runLog, "\n");
+          }
           fflush(runLog);
           _exit(6);
         } else usleep(10000);

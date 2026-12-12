@@ -1836,7 +1836,7 @@ def f_syncs(i):
                 f"const bool _d0 = (uint32_t)(*(volatile unsigned long long*)_w >> 63) != ({val(ops[2])} >> 31); "
                 f"const bool _done = __any_sync(__EXEC__, _d0); "
                 f"if (_done) (void)ldAcq(_w); "
-                f"if (__all_sync(__EXEC__, !_done)) helpCta(ctx, warp, lane, __EXEC__); "
+                f"if (__all_sync(__EXEC__, !_done)) {{ TRACE_WAIT(_w, {val(ops[2])} >> 31); helpCta(ctx, warp, lane, __EXEC__); }} "
                 + wrP(ops[0], "_done") + " }")
     if "ARRIVE" in mods:
         tx = f"{val(ops[2])}" if ops[2]["k"] == "reg" and ops[2]["r"]["i"] != 255 else "0u"

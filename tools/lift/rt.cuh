@@ -24,6 +24,8 @@
 
 namespace lift {
 
+constexpr uint32_t TRACE_WORDS = 3;
+
 struct Ctx {
   uint8_t* sharedAll;      // every CTA's shared window, `sharedBytes` apart
   uint8_t* shared;         // this CTA's
@@ -57,8 +59,10 @@ struct Ctx {
   unsigned long long* ring;  // published jobs, `ringSize` positions
   uint32_t ringSize;
   uint32_t* stage;         // this warp's (the issuer's) stage in shared memory (`STAGE_WORDS`)
-  // NVGPU_LEAN_ACCEL_TRACE: per warp of the launch, the pc of the last branch target it reached, in host
-  // memory the harness reads while the kernel runs (null: none kept).
+  // NVGPU_LEAN_ACCEL_TRACE: per warp of the launch, in host memory the harness reads while the kernel
+  // runs (null: none kept), `TRACE_WORDS` words: the pc of the last branch target it reached, and of the
+  // last mbarrier wait it polled unfinished, the parity it waited for and the barrier's byte offset in
+  // `sharedAll`.
   volatile uint32_t* trace;
 };
 
@@ -2539,7 +2543,11 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
     return lift::gptr(ctx, _a);                                                                  \
   }((uint64_t)(a)))
 #define G(a) lift::gptr(ctx, (a))
-#define TRACE(pc) do { if (ctx.trace) ctx.trace[blockIdx.x * ((blockDim.x * blockDim.y * blockDim.z + 31) / 32) + warp] = (pc); } while (0)
+#define TRACE_AT (lift::TRACE_WORDS * (blockIdx.x * ((blockDim.x * blockDim.y * blockDim.z + 31) / 32) + warp))
+#define TRACE(pc) do { if (ctx.trace) ctx.trace[TRACE_AT] = (pc); } while (0)
+#define TRACE_WAIT(w, parity) do { if (ctx.trace) {                                                        \
+    ctx.trace[TRACE_AT + 1] = (parity);                                                                   \
+    ctx.trace[TRACE_AT + 2] = (uint32_t)((const uint8_t*)(w) - ctx.sharedAll); } } while (0)
 #define FAULT (*ctx.fault)
 // `Exec.sharedWindowHi`: the high word of generic shared addresses (`NV.Windows.shared`).
 #define SWINHI 0x7ff1u
