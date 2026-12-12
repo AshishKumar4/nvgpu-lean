@@ -1402,12 +1402,13 @@ __device__ inline uint32_t kindDot(const MmaJob& j, const uint32_t* a, const uin
 template <class Sync>
 static __device__ __noinline__ void kindTask(const Ctx& x, const MmaJob& j, uint32_t* buf, uint32_t row0, uint32_t col0,
                                 uint32_t nr, uint32_t nc, uint32_t r, uint32_t n, uint32_t* st, Sync sync,
-                                uint32_t* own) {
+                                uint32_t* own, bool aStaged = false) {
   const uint32_t ea = elemBytes(j.ty), eb = elemBytes(j.tyB), K = 32 / ea;
   uint32_t* A = st;
   uint32_t* B = st + 128;
   sync();
-  for (uint32_t w = r; w < 8 * (nr + nc); w += n) {
+  // `aStaged`: A's rows are in the stage already (a warpgroup MMA's A from registers, `hgmmaRS`).
+  for (uint32_t w = aStaged ? 8 * nr + r : r; w < 8 * (nr + nc); w += n) {
     const bool isA = w < 8 * nr;
     const uint32_t e = isA ? ea : eb, per = 4 / min(e, 4u), q = isA ? w : w - 8 * nr, mn = q / 8;
     uint32_t v = 0;
@@ -1864,17 +1865,33 @@ static __device__ __noinline__ void hgmma(const Ctx& x, InType ty, uint64_t da, 
   });
 }
 
-// `HGMMA.64xNx16.F32[.BF16] Rd, Ra, gdesc[...]`: as `hgmma`, A from registers (`wgmma`'s RS
-// form): this lane's four, each two halves of A's fragment (`Wgmma.aPos`, `mma.sync`'s), negated
-// by the operand's sign. The warp runs every tile itself, A decoded once into its stage.
+// `HGMMA.64xNx16.F32[.BF16] Rd, Ra, gdesc[...]` and `HGMMA.64xNx8.F32.TF32`: as `hgmma`, A from
+// registers (`wgmma`'s RS form): this lane's four, each two halves of A's fragment (`Wgmma.aPos`,
+// `mma.sync`'s), or with TF32 one value each, negated by the operand's sign. The warp runs every
+// tile itself, A decoded once into its stage.
 template <int N>
 static __device__ __noinline__ void hgmmaRS(const Ctx& x, InType ty, const uint32_t* areg, uint64_t db, bool bK,
                                bool negA, bool negB, bool scaleD, uint32_t* acc, uint32_t lane, uint32_t warp,
                                uint32_t mask) {
   if (mask != 0xffffffffu) { if (lane == __ffs(mask) - 1) atomicOr(x.fault, 32u); return; }
+  const uint32_t g = lane / 4, q = lane % 4;
+  if (ty == TF32) {
+    // Value v at row g + 8·(v mod 2), column q + 4·(v/2) (`Wgmma.aPos` of 32-bit values), staged as
+    // stored, 8 words a row (`kindTask`'s A), each tile then decoded with B from its descriptor.
+    uint32_t* st = x.stage;
+    for (int v = 0; v < 4; ++v) st[8 * (g + 8 * (v % 2)) + q + 4 * (v / 2)] = areg[v] ^ (negA ? 0x80000000u : 0u);
+    MmaJob m;
+    m.da = 0; m.db = db; m.aRow0 = 0; m.aSplit = NONE; m.bSplit = NONE;
+    m.rows = 16; m.cols = N; m.tileCols = 8; m.dl = 0; m.dc = 0; m.M = 64;
+    m.ty = (uint8_t)TF32; m.tyB = (uint8_t)TF32; m.aK = 1; m.bK = bK; m.negA = 0; m.negB = negB; m.acc = scaleD;
+    m.toTmem = 0; m.pair = 0; m.ws = 0; m.sat = 0; m.meta = NONE; m.aTmem = NONE;
+    m.alignFrac = 25; m.outFrac = 23; m.posZero = 0;
+    for (uint32_t t = 0; t < N / 8; ++t)
+      kindTask(x, m, (uint32_t*)nullptr, 0u, 8 * t, 16u, 8u, lane, 32u, st, [] { __syncwarp(); }, acc, true);
+    return;
+  }
   uint32_t a[4];
   for (int r = 0; r < 4; ++r) a[r] = areg[r] ^ (negA ? 0x80008000u : 0u);
-  const uint32_t g = lane / 4, q = lane % 4;
   if (nativeMma(mmaModel(90, false), false)) {
     for (uint32_t nb = 0; nb < N / 8; ++nb) {
       uint32_t b[2], d[4];

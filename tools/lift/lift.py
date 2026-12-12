@@ -1001,10 +1001,11 @@ def plain_float(i, allowed=("FTZ",)):
 ROUND = {"RN": "rn", "RP": "ru", "RM": "rd", "RZ": "rz"}
 
 
-def arith32(i, name, n):
+def arith32(i, name, n, scale=None):
     """`FADD`/`FMUL`/`FFMA` with `.FTZ`, `.SAT` and a rounding (`.RP`, `.RM`, `.RZ`; round to
     nearest even without one): CUDA's `__f{add,mul,maf}_r?`, inputs and result flushed under
-    `.FTZ`, the result then clamped to [0, 1] under `.SAT` (`sat32`)."""
+    `.FTZ`, the result then clamped to [0, 1] under `.SAT` (`sat32`). `scale`: the result multiplied
+    by it and rounded again before `.SAT` (FMUL's `.D2`..`.M8`)."""
     mods = i["mods"]
     rnd = [m for m in mods if m in ROUND]
     extra = [m for m in mods if m not in ROUND and m not in ("FTZ", "SAT")]
@@ -1019,6 +1020,10 @@ def arith32(i, name, n):
     e = f"__float_as_uint(__{name}_{r}({', '.join(f'__uint_as_float({x})' for x in srcs)}))"
     if ftz:
         e = f"flush32({e})"
+    if scale:
+        e = f"__float_as_uint(__fmul_{r}(__uint_as_float({e}), {scale}))"
+        if ftz:
+            e = f"flush32({e})"
     return wr(o[0], f"sat32({e})" if "SAT" in mods else e)
 
 
@@ -1027,9 +1032,15 @@ def f_ffma(i):
     return arith32(i, "fmaf", 3)
 
 
+# FMUL's product scales (`NV.SASS.Sem`): `.D2`/`.D4`/`.D8` by 2^-1..2^-3, `.M2`/`.M4`/`.M8` by 2^1..2^3.
+FMUL_SCALE = {"D2": "0.5f", "D4": "0.25f", "D8": "0.125f", "M2": "2.0f", "M4": "4.0f", "M8": "8.0f"}
+
+
 @form("FMUL")
 def f_fmul(i):
-    return arith32(i, "fmul", 2)
+    sc = [m for m in i["mods"] if m in FMUL_SCALE]
+    return arith32(dict(i, mods=[m for m in i["mods"] if m not in FMUL_SCALE]), "fmul", 2,
+                   FMUL_SCALE[sc[0]] if sc else None)
 
 
 @form("FADD")
@@ -2166,7 +2177,7 @@ def f_hgmma(i):
     d = ops[0]["r"]["i"]
     # A from registers (the RS form): the descriptor operand after it.
     rs = ops[1]["k"] == "reg"
-    if rs and (i["op"] != "HGMMA" or tys[key][0] not in ("F16", "BF16")):
+    if rs and (i["op"] != "HGMMA" or tys[key][0] not in ("F16", "BF16", "TF32")):
         raise Lift(f"{i['op']} with A from registers")
     g = ops[2 if rs else 1]
     if g["k"] != "gdesc":
