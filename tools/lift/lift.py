@@ -1975,12 +1975,13 @@ def f_ldsm(i):
             f"const uint32_t _a = (uint32_t){addr(ao)}; {decl}{' '.join(body)} }} }}")
 
 
-@form("UTCHMMA", "UTCQMMA", "UTCIMMA")
+@form("UTCHMMA", "UTCQMMA", "UTCIMMA", "UTCOMMA")
 def f_utchmma(i):
     ops, mods = i["ops"], i["mods"]
-    # The kind: `.kind::f16` (and tf32), `::f8f6f4`, `::i8` (`utcmma`).
-    kind = {"UTCHMMA": 0, "UTCQMMA": 1, "UTCIMMA": 2}[i["op"]]
-    if [m for m in mods if m not in ("2CTA", "WS")]:
+    # The kind: `.kind::f16` (and tf32), `::f8f6f4`, `::i8`; with scale factors `::mxf8f6f4` (UTCQMMA,
+    # one factor a row) or `::mxf4`/`::mxf4nvf4` (UTCOMMA, two a row, four with `.4X`) (`utcmma`).
+    kind = {"UTCHMMA": 0, "UTCQMMA": 1, "UTCIMMA": 2, "UTCOMMA": 4}[i["op"]]
+    if [m for m in mods if m not in ("2CTA", "WS", "4X")] or ("4X" in mods and i["op"] != "UTCOMMA"):
         raise Lift(f"{i['op']} {mods}")
     ws = "WS" in mods
     # `.WS`'s collector-buffer hints on B (`.B_KEEP`, ...) change no result.
@@ -1997,8 +1998,18 @@ def f_utchmma(i):
         raise Lift(f"{i['op']} operands")
     idx = ops[4]["r"]["i"]
     rest = ops[5:]
+    # A block-scaled MMA's factors: A's at `URs`, B's at `URs+1` (each plus the offset).
+    sfa = sfb = "NONE"
+    vec = 0
     if rest and rest[0]["k"] == "udesc":
-        raise Lift(f"{i['op']} with scale factors")
+        if rest[0].get("kind") != "tmem" or rest[0]["r"]["f"] != "ur" or kind not in (1, 4):
+            raise Lift(f"{i['op']} scale-factor operand")
+        u, off = rest[0]["r"]["i"], rest[0]["off"] & 0xffffffff
+        sfa, sfb = f"(UR({u}) + {off:#x}u)", f"(UR({u + 1}) + {off:#x}u)"
+        kind, vec = (3, 1) if kind == 1 else (4, 4 if "4X" in mods else 2)
+        rest = rest[1:]
+    elif kind == 4:
+        raise Lift("UTCOMMA without scale factors")
     # `.WS`'s zero-column mask: a pair of uniform registers before enable-input-d.
     mask = "0ull"
     if ws and rest and rest[0]["k"] == "reg" and rest[0]["r"]["f"] == "ur":
@@ -2011,7 +2022,36 @@ def f_utchmma(i):
     meta = "0u" if ops[3]["r"]["i"] == 255 else tmem_op(ops[3])
     return (f"if (lane == __ffs(__EXEC__) - 1) "
             f"utcmma(ctx, {da}, U64(UR({b}), UR({b + 1})), {d}, UR({idx}), {acc}, {pair}, "
-            f"lane, warp, {str(ws).lower()}, {mask}, {meta}, {kind}u, {a_at});")
+            f"lane, warp, {str(ws).lower()}, {mask}, {meta}, {kind}u, {a_at}, {sfa}, {sfb}, {vec}u);")
+
+
+@form("UTCCP")
+def f_utccp(i):
+    # `UTCCP.T.S[.shape][.U6x16P32|.U4x16P64][.2CTA] tmem[URd], gdesc[URs]` (`utccp`, `NV.SASS.Async`).
+    mods = i["mods"]
+    shapes = {"4dp256bit": 1, "128dp128bit": 2, "2x64dp128bit_lw02_lw13": 3, "2x64dp128bit_lw01_lw23": 4,
+              "4x32dp128bit": 5}
+    known = {"T", "S", "2CTA", "U6x16P32", "U4x16P64", *shapes}
+    if not ("T" in mods and "S" in mods) or [m for m in mods if m not in known]:
+        raise Lift(f"UTCCP {mods}")
+    shape = next((v for m, v in shapes.items() if m in mods), 0)
+    unpack = 1 if "U6x16P32" in mods else 2 if "U4x16P64" in mods else 0
+    ops = i["ops"]
+    if ops[1]["k"] != "gdesc" or ops[1].get("mods"):
+        raise Lift("UTCCP source")
+    s = ops[1]["r"]["i"]
+    return (f"if (lane == __ffs(__EXEC__) - 1) utccp(ctx, {tmem_op(ops[0])}, U64(UR({s}), UR({s + 1})), {shape}u, "
+            f"{unpack}u, {'true' if '2CTA' in mods else 'false'});")
+
+
+@form("UTCSHIFT")
+def f_utcshift(i):
+    # `UTCSHIFT.DOWN[.2CTA] tmem[URd]` (`utcshift`, `NV.SASS.Async`).
+    mods = i["mods"]
+    if "DOWN" not in mods or [m for m in mods if m not in ("DOWN", "2CTA")]:
+        raise Lift(f"UTCSHIFT {mods}")
+    return (f"if (lane == __ffs(__EXEC__) - 1) utcshift(ctx, {tmem_op(i['ops'][0])}, "
+            f"{'true' if '2CTA' in mods else 'false'});")
 
 
 @form("UTCBAR")

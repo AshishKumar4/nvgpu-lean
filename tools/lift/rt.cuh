@@ -714,7 +714,12 @@ __device__ inline uint64_t blockAt(const Datapath& d, const uint32_t* a, const u
 // ---------------------------------------------------------------------------------------------
 // Warpgroup MMA (NV.Async.Wgmma), 16-bit inputs from shared memory, f32 accumulator.
 
-enum InType { F16 = 0, BF16 = 1, TF32 = 2, E4M3 = 3, E5M2 = 4, S8 = 5, U8 = 6 };
+enum InType { F16 = 0, BF16 = 1, TF32 = 2, E4M3 = 3, E5M2 = 4, S8 = 5, U8 = 6, E2M3 = 7, E3M2 = 8, E2M1 = 9 };
+__device__ __forceinline__ bool isInt(uint32_t t) { return t == S8 || t == U8; }
+// FP6 and FP4 (`tcgen05.mma .kind::f8f6f4` and the block-scaled kinds): their bits, sub-byte in
+// shared memory; read one to a byte (`subRaw`).
+__device__ __forceinline__ bool isSub(uint32_t t) { return t >= E2M3; }
+__device__ __forceinline__ uint32_t subWidth(uint32_t t) { return t == E2M1 ? 4 : 6; }
 
 // An operand element's bytes, and its codec and fraction bits (`Codec.of`, `NV.Num.Format`).
 __device__ __forceinline__ uint32_t elemBytes(uint32_t t) { return t == TF32 ? 4 : t >= E4M3 ? 1 : 2; }
@@ -724,11 +729,15 @@ __device__ __forceinline__ Codec codecOf(uint32_t t) {
     case TF32: return codecPad(8, 10, 13);
     case E4M3: { Codec c = codecIeee(4, 3); c.ieee = false; c.nanOnly = true; return c; }
     case E5M2: return codecIeee(5, 2);
+    // The OCP FP6 and FP4 formats have neither infinities nor NaNs (`Format.special .finite`).
+    case E2M3: { Codec c = codecIeee(2, 3); c.ieee = false; return c; }
+    case E3M2: { Codec c = codecIeee(3, 2); c.ieee = false; return c; }
+    case E2M1: { Codec c = codecIeee(2, 1); c.ieee = false; return c; }
     default: return codecIeee(5, 10);
   }
 }
 __device__ __forceinline__ int manOf(uint32_t t) {
-  return t == BF16 ? 7 : t == E4M3 ? 3 : t == E5M2 ? 2 : 10;
+  return t == BF16 ? 7 : t == E4M3 || t == E2M3 ? 3 : t == E5M2 || t == E3M2 ? 2 : t == E2M1 ? 1 : 10;
 }
 
 // `Swizzle.apply` for wgmma's descriptor modes (`Desc.decode`: 1 b128, 2 b64, 3 b32).
@@ -1193,6 +1202,12 @@ struct MmaJob {
   uint32_t meta;            // sparse A (`tcgen05.mma.sp`): the metadata's lane and column; NONE, dense
   uint32_t sel;             // its sparsity selector
   uint32_t aTmem;           // A in tensor memory (`UTCHMMA tmem[...]`): its lane and column; NONE
+  // A block-scaled kind (`tcgen05.mma .kind::mxf8f6f4`, `mxf4`, `mxf4nvf4`) or FP6/FP4 operands
+  // (`scaledTask`): `kdim` the instruction's K; `packed` FP4 two to a byte (`mxf4*`); the scale
+  // factors' tensor-memory addresses (`sfa`, `sfb`), `vec` of them a row from byte `idA` / `idB` of
+  // their words, UE4M3 when `sfE4` (else UE8M0). Every other MMA sets `scaled` and `packed` 0.
+  uint8_t scaled, packed, kdim, vec, idA, idB, sfE4, pad8;
+  uint32_t sfa, sfb;
 };
 
 // A copy: a TMA box (`kind` 0 load, 1 store) or bytes (`kind` 2).
@@ -1270,7 +1285,7 @@ __device__ inline uint32_t mmaRaw(const Ctx& x, const MmaJob& j, bool isA, uint3
     p = sharedAt(x, (rank << 24) | descAddr(isA ? j.da : j.db, isA ? j.aK : j.bK, (int)mn, k, x.fault, esz));
   }
   uint32_t v = shLoad(x, p, esz);
-  if ((isA ? j.negA : j.negB) && t < S8) v ^= 1u << (8 * esz - 1);
+  if ((isA ? j.negA : j.negB) && !isInt(t)) v ^= 1u << (8 * esz - 1);
   return v;
 }
 // Elements (mn, k0) to (mn, k0 + 7) of a K-major 16-bit operand in shared memory, encoded into
@@ -1378,7 +1393,7 @@ template <int K>
 __device__ inline uint32_t kindDot(const MmaJob& j, const uint32_t* a, const uint32_t* b, const Datapath& dp,
                                    const Codec& ca, const Codec& cb, uint32_t acc) {
   const uint32_t ea = elemBytes(j.ty), eb = elemBytes(j.tyB);
-  if (j.ty >= S8) {
+  if (isInt(j.ty)) {
     int64_t sum = (int32_t)acc;
 #pragma unroll
     for (int s = 0; s < K; ++s) {
@@ -1430,6 +1445,246 @@ static __device__ __noinline__ void kindTask(const Ctx& x, const MmaJob& j, uint
   }
 }
 
+// Element (mn, k) of an FP6 or FP4 operand (`Tcgen05.Inst.op`), its bits, negated by the operand's
+// sign: K-major in shared memory, 16 to a 16-byte chunk at bit `width · (k % 16)`, or packed (`mxf4*`)
+// 32 to a chunk, two to a byte, low first; A in tensor memory one to a byte (an FP4 one in bits 2-5,
+// an FP6 one in 0-5), or packed two to a byte, low first.
+__device__ inline uint32_t subRaw(const Ctx& x, const MmaJob& j, bool isA, uint32_t mn, int k) {
+  const uint32_t t = isA ? j.ty : j.tyB, w = subWidth(t), mask = (1u << w) - 1u;
+  uint32_t v;
+  if (isA && j.aTmem != NONE) {
+    const uint32_t bits = j.packed ? 4 : 8, per = 32 / bits;
+    const uint32_t lane = j.aTmem >> 16, col = (j.aTmem & 0xffffu) + (uint32_t)k / per;
+    const uint32_t word = __ldcg((const unsigned*)tmemAt(
+        x, j.pair && mn >= 128 ? ((x.clusterRank + 2) << 24) + tmemByte(lane + mn - 128, col)
+                               : tmemByte(j.pair ? lane + mn : rowLane(j.M, lane, mn), col)));
+    v = (word >> (bits * ((uint32_t)k % per))) & ((1u << bits) - 1u);
+    if (bits == 8) v = (v >> (t == E2M1 ? 2 : 0)) & mask;
+  } else {
+    const uint32_t perChunk = j.packed ? 32 : 16;
+    uint32_t split = isA ? j.aSplit : j.bSplit, rank = x.clusterRank;
+    if (mn >= split) { mn -= split; rank += 1; }
+    const uint32_t chunk = descAddr(isA ? j.da : j.db, true, (int)mn, (int)(16 * ((uint32_t)k / perChunk)), x.fault, 1);
+    const uint32_t bit = w * ((uint32_t)k % perChunk);
+    const uint8_t* p = sharedAt(x, (rank << 24) | chunk);
+    uint32_t pair = shLoad(x, p + bit / 8, 1);
+    if (bit % 8 + w > 8) pair |= shLoad(x, p + bit / 8 + 1, 1) << 8;
+    v = (pair >> (bit % 8)) & mask;
+  }
+  if (isA ? j.negA : j.negB) v ^= 1u << (w - 1);
+  return v;
+}
+
+// Scale factor `idx` of row `R` of A (`isA`) or of column `C` of B as row `R`'s lane quarter sees it
+// (`Tcgen05.sfaByte`, `sfbByte`): a pair's rows from 128 on read the peer's tensor memory.
+__device__ inline uint32_t sfByte(const Ctx& x, const MmaJob& j, bool isA, uint32_t R, uint32_t C, uint32_t idx) {
+  const uint32_t a = isA ? j.sfa : j.sfb, l0 = a >> 16, c0 = a & 0xffffu, rr = R % 128;
+  const uint32_t lane = isA ? l0 + rr : l0 + 32 * (rr / 32) + C % 32, col = isA ? c0 + rr / 32 : c0 + C / 32;
+  const uint32_t b = tmemByte(lane, col);
+  const uint32_t w = __ldcg((const unsigned*)tmemAt(x, R >= 128 ? ((x.clusterRank + 2) << 24) + b : b));
+  return (w >> (8 * ((isA ? j.idA : j.idB) + idx))) & 0xffu;
+}
+
+// An operand code (`encode`) times a UE8M0 scale factor (`BlockFormat.value`): its exponent moved by
+// the factor's, NaN under the NaN factor; zeros and an infinite element as they are.
+__device__ __forceinline__ uint32_t scaleCode(uint32_t e, uint32_t s) {
+  if (s == 0xffu) return 0x1000000u;
+  if (e >> 23) return e;
+  return (uint32_t)((int32_t)e + (((int32_t)s - 127) << 12));
+}
+
+// `Scaled.term`: a finite value `m · 2^e` (signed `m`) and its raw exponent; false for NaN.
+struct STerm { int64_t m; int32_t e, raw; };
+__device__ __forceinline__ bool termE2M1(uint32_t b, STerm* t) {
+  const uint32_t ef = (b >> 1) & 3u, fr = b & 1u;
+  const int64_t m = ef ? 2 + fr : fr;
+  t->m = (b >> 3) & 1u ? -m : m;
+  t->e = ef ? (int32_t)ef - 2 : -1;
+  t->raw = t->e + 1;
+  return true;
+}
+__device__ __forceinline__ bool termScale(uint32_t b, bool e4, STerm* t) {
+  if (!e4) {
+    if (b == 0xffu) return false;
+    t->m = 1; t->e = (int32_t)b - 127; t->raw = t->e;
+    return true;
+  }
+  b &= 0x7fu;
+  const uint32_t ef = b >> 3, fr = b & 7u;
+  if (ef == 15 && fr == 7) return false;
+  t->m = ef ? 8 + fr : fr;
+  t->e = ef ? (int32_t)ef - 10 : -9;
+  t->raw = t->e + 3;
+  return true;
+}
+// `m · 2^e` in units of `2^q`, toward zero (`Scaled.trunc`).
+__device__ __forceinline__ __int128 sTrunc(__int128 m, int32_t e, int32_t q) {
+  if (m == 0) return 0;
+  if (e >= q) return e - q >= 100 ? (m < 0 ? -((__int128)1 << 100) : ((__int128)1 << 100)) : m * ((__int128)1 << (e - q));
+  if (q - e >= 120) return 0;
+  return m < 0 ? -((-m) >> (q - e)) : m >> (q - e);
+}
+// Units of `2^q` toward zero into binary32, `+0` for zero (`Scaled.toF32`).
+__device__ inline uint32_t sToF32(__int128 u, int32_t q) {
+  if (u == 0) return 0u;
+  const bool neg = u < 0;
+  unsigned __int128 mag = neg ? (unsigned __int128)(-u) : (unsigned __int128)u;
+  int64_t e = q;
+  while (mag >> 63) { mag >>= 1; e += 1; }
+  const Datapath d = prepareF32(25, -133, 23, false, 0, 0);
+  const uint32_t r = (uint32_t)roundOut(d, neg, (uint64_t)mag, e);
+  return r == 0x80000000u ? 0u : r;
+}
+
+// `Scaled.dot`: `Σ a[k]·b[k]·sa[k / blk]·sb[k / blk] + c` over 64 E2M1 values (`a`, `b`, one to a
+// byte) with scale factors of UE4M3 (`e4`, `nvfp4`: groups of 4) or UE8M0, `c` binary32 bits: the
+// B200's block-scaled FP4 datapath (`NV.Num.Scaled`).
+__device__ inline uint32_t scaledDot(const uint8_t* a, const uint8_t* b, const uint32_t* sa, const uint32_t* sb,
+                                     uint32_t blk, bool e4, uint32_t c) {
+  const uint32_t nan = 0x7fffffffu;
+  int64_t pm[64];
+  int32_t pe[64], praw[64], psr[64];
+  for (int k = 0; k < 64; ++k) {
+    STerm x, y, s, t;
+    termE2M1(a[k], &x);
+    termE2M1(b[k], &y);
+    if (!termScale(sa[k / blk], e4, &s) || !termScale(sb[k / blk], e4, &t)) return nan;
+    pm[k] = x.m * y.m * s.m * t.m;
+    pe[k] = x.e + y.e + s.e + t.e;
+    praw[k] = x.raw + y.raw + s.raw + t.raw;
+    psr[k] = s.raw + t.raw;
+  }
+  const uint32_t cef = (c >> 23) & 0xffu, cfr = c & 0x7fffffu;
+  const bool cneg = c >> 31;
+  if (cef == 0xffu) return cfr ? nan : (cneg ? 0xff800000u : 0x7f800000u);
+  const int64_t cm0 = cef ? (int64_t)(cfr | 0x800000u) : (int64_t)cfr;
+  const int64_t cm = cneg ? -cm0 : cm0;
+  const int32_t ce = cef ? (int32_t)cef - 150 : -149, craw = ce + 23;
+  bool anyP = false;
+  int32_t r = 0, sMax = 0;
+  bool anyS = false;
+  for (int k = 0; k < 64; ++k)
+    if (pm[k]) {
+      if (!anyP || praw[k] > r) r = praw[k];
+      if (!anyS || psr[k] > sMax) sMax = psr[k];
+      anyP = anyS = true;
+    }
+  if (!anyP) return cm == 0 ? 0u : c;
+  // The exact sum of products [g0, g1) at their smallest exponent.
+  auto groupSum = [&](int g0, int g1, int64_t* m, int32_t* e) {
+    bool any = false;
+    int32_t e0 = 0;
+    for (int k = g0; k < g1; ++k)
+      if (pm[k] && (!any || pe[k] < e0)) { e0 = pe[k]; any = true; }
+    int64_t sum = 0;
+    if (any)
+      for (int k = g0; k < g1; ++k)
+        if (pm[k]) sum += pm[k] * ((int64_t)1 << (pe[k] - e0));
+    *m = sum; *e = e0;
+  };
+  if (cm != 0 && craw >= r) {
+    const int32_t q = craw - 35;
+    __int128 u = sTrunc(cm, ce, q);
+    for (int g = 0; g < 64; g += 16) { int64_t m; int32_t e; groupSum(g, g + 16, &m, &e); u += sTrunc(m, e, q); }
+    return sToF32(u, q);
+  }
+  const int32_t q = max((cm != 0 ? max(r, craw) : r) - 39, sMax - 35);
+  if (e4) {
+    __int128 u = sTrunc(cm, ce, q);
+    for (int g = 0; g < 64; g += 4) { int64_t m; int32_t e; groupSum(g, g + 4, &m, &e); u += sTrunc(m, e, q); }
+    return sToF32(u, q);
+  }
+  __int128 bv[4];
+  int32_t bs[4];
+  bool hasS[4];
+  const __int128 c0 = sTrunc(cm, ce, q);
+  __int128 u = c0;
+  for (int g = 0; g < 4; ++g) {
+    int64_t m; int32_t e;
+    groupSum(16 * g, 16 * g + 16, &m, &e);
+    bool hasR = false;
+    int32_t gr = 0;
+    hasS[g] = false;
+    bs[g] = 0;
+    for (int k = 16 * g; k < 16 * g + 16; ++k)
+      if (pm[k]) {
+        if (!hasR || praw[k] > gr) gr = praw[k];
+        if (!hasS[g] || psr[k] > bs[g]) bs[g] = psr[k];
+        hasR = hasS[g] = true;
+      }
+    const int32_t q2 = hasR && cm != 0 && craw >= gr ? max(q, craw - 35) : q;
+    bv[g] = sTrunc(m, e, q2) * ((__int128)1 << (q2 - q));
+    u += bv[g];
+  }
+  const uint32_t out = sToF32(u, q);
+  if ((out & 0x7fffffffu) == 0 || (out & 0x7fffffffu) >= 0x800000u) return out;
+  // A subnormal result: the groups of a lower scale pair below 2^-174 drop out.
+  const __int128 threshold = q < -174 ? ((__int128)1 << min(-174 - q, 120)) : 1;
+  u = c0;
+  for (int g = 0; g < 4; ++g) {
+    const __int128 ab = bv[g] < 0 ? -bv[g] : bv[g];
+    if (!(hasS[g] && bs[g] < sMax && ab < threshold)) u += bv[g];
+  }
+  return sToF32(u, q);
+}
+
+// The operand byte `scaledTask` stages for element (mn, k): an 8-bit element as stored (`mmaRaw`), an
+// FP6 or FP4 one's bits (`subRaw`).
+__device__ __forceinline__ uint32_t elemByte(const Ctx& x, const MmaJob& j, bool isA, uint32_t mn, int k) {
+  return isSub(isA ? j.ty : j.tyB) ? subRaw(x, j, isA, mn, k) : mmaRaw(x, j, isA, mn, k);
+}
+
+// An MMA tile of FP6/FP4 operands or of a block-scaled kind (`tcgen05.mma .kind::f8f6f4` with
+// sub-byte types, `::mxf8f6f4`, `::mxf4`, `::mxf4nvf4`): A's rows and B's columns staged one
+// element a byte (K of them), each output then `f8f32`'s block (32 products: an UE8M0 factor moves
+// each element's exponent, `BlockFormat.value`) or `scaledDot` (64 packed FP4 products).
+template <class Sync>
+static __device__ __noinline__ void scaledTask(const Ctx& x, const MmaJob& j, uint32_t* buf, uint32_t row0,
+                                               uint32_t col0, uint32_t nr, uint32_t nc, uint32_t r, uint32_t n,
+                                               uint32_t* st, Sync sync, uint32_t* own) {
+  const uint32_t K = j.kdim, W = K / 4;
+  uint32_t* A = st;
+  uint32_t* B = st + 16 * W;
+  sync();
+  for (uint32_t w = r; w < W * (nr + nc); w += n) {
+    const bool isA = w < W * nr;
+    const uint32_t q = isA ? w : w - W * nr, mn = q / W, k0 = 4 * (q % W);
+    const uint32_t row = isA ? j.aRow0 + row0 + mn : col0 + mn;
+    uint32_t v = 0;
+    for (uint32_t i = 0; i < 4; ++i) v |= elemByte(x, j, isA, row, (int)(k0 + i)) << (8 * i);
+    (isA ? A : B)[q] = v;
+  }
+  sync();
+  const Codec ca = codecOf(j.ty), cb = codecOf(j.tyB);
+  const Datapath dp = prepareF32(25, -133, 23, false, manOf(j.ty), manOf(j.tyB));
+  for (uint32_t o = r; o < 16 * j.tileCols; o += n) {
+    uint32_t i, k;
+    tilePos(o, &i, &k);
+    if (i >= nr || k >= nc) continue;
+    const uint32_t v = 4 * ((col0 + k) / 8) + (o / 32) % 4;
+    uint32_t* d = own ? own + v : mmaOut(x, j, buf, row0 + i, col0 + k);
+    const uint32_t c = !j.acc ? 0u : own ? *d : __ldcg(d);
+    const uint8_t* ar = (const uint8_t*)(A + W * i);
+    const uint8_t* br = (const uint8_t*)(B + W * k);
+    const uint32_t R = row0 + i, C = col0 + k;
+    if (j.packed) {
+      uint32_t sa[4], sb[4];
+      for (uint32_t q = 0; q < j.vec; ++q) { sa[q] = sfByte(x, j, true, R, C, q); sb[q] = sfByte(x, j, false, R, C, q); }
+      *d = scaledDot(ar, br, sa, sb, 64 / j.vec, j.sfE4, c);
+      continue;
+    }
+    uint32_t xs[32], ys[32];
+    const uint32_t sa = j.scaled ? sfByte(x, j, true, R, C, 0) : 0, sb = j.scaled ? sfByte(x, j, false, R, C, 0) : 0;
+    for (int s2 = 0; s2 < 32; ++s2) {
+      xs[s2] = encode(ca, ar[s2]);
+      ys[s2] = encode(cb, br[s2]);
+      if (j.scaled) { xs[s2] = scaleCode(xs[s2], sa); ys[s2] = scaleCode(ys[s2], sb); }
+    }
+    const uint32_t res = (uint32_t)blockAtN<32>(dp, xs, ys, c);
+    *d = res == 0x80000000u ? 0u : res;
+  }
+}
+
 // MMA task `t`, a tile, run by `n` lanes of one warp (`r` this lane's rank, `sync` the warp's
 // barrier) with its operands decoded once into the warp's stage `st`; `aKept`: the stage holds the
 // tile's A already (the warp's previous task was the same rows'). `own`: the lanes'
@@ -1449,6 +1704,10 @@ static __device__ __noinline__ void mmaTask(const Ctx& x, const MmaJob& j, uint3
   // `accPos`), rows and columns past the tile's edge zero and not stored.
   if (j.meta != NONE) {
     sparseTask(x, j, buf, row0, col0, nr, nc, r, n, st, sync, c, dp);
+    return;
+  }
+  if (j.scaled || j.packed || isSub(j.ty) || isSub(j.tyB)) {
+    scaledTask(x, j, buf, row0, col0, nr, nc, r, n, st, sync, own);
     return;
   }
   if (j.ty > BF16) {
@@ -1847,6 +2106,7 @@ static __device__ __noinline__ void hgmma(const Ctx& x, InType ty, uint64_t da, 
   m.da = da; m.db = db; m.aRow0 = 16 * (warp % 4); m.aSplit = NONE; m.bSplit = NONE;
   m.rows = 16; m.cols = N; m.tileCols = 8; m.dl = 0; m.dc = 0; m.M = 64;
   m.ty = (uint8_t)ty; m.aK = aK; m.bK = bK; m.negA = negA; m.negB = negB; m.acc = scaleD; m.toTmem = 0; m.pair = 0;
+  m.scaled = 0; m.packed = 0;
   m.meta = NONE; m.aTmem = NONE; m.tyB = (uint8_t)tyB; m.sat = 0;
   m.alignFrac = ty >= E4M3 ? 13 : 25; m.outFrac = ty >= E4M3 ? 13 : 23; m.posZero = 0;
   // Value v of this lane is output `lane + 32·(v mod 4)` of block `v/4`.
@@ -1884,6 +2144,7 @@ static __device__ __noinline__ void hgmmaRS(const Ctx& x, InType ty, const uint3
     m.da = 0; m.db = db; m.aRow0 = 0; m.aSplit = NONE; m.bSplit = NONE;
     m.rows = 16; m.cols = N; m.tileCols = 8; m.dl = 0; m.dc = 0; m.M = 64;
     m.ty = (uint8_t)TF32; m.tyB = (uint8_t)TF32; m.aK = 1; m.bK = bK; m.negA = 0; m.negB = negB; m.acc = scaleD;
+    m.scaled = 0; m.packed = 0;
     m.toTmem = 0; m.pair = 0; m.ws = 0; m.sat = 0; m.meta = NONE; m.aTmem = NONE;
     m.alignFrac = 25; m.outFrac = 23; m.posZero = 0;
     for (uint32_t t = 0; t < N / 8; ++t)
@@ -1911,6 +2172,7 @@ static __device__ __noinline__ void hgmmaRS(const Ctx& x, InType ty, const uint3
   m.da = 0; m.db = db; m.aRow0 = 0; m.aSplit = NONE; m.bSplit = NONE;
   m.rows = 16; m.cols = N; m.tileCols = 8; m.dl = 0; m.dc = 0; m.M = 64;
   m.ty = (uint8_t)ty; m.tyB = (uint8_t)ty; m.aK = 1; m.bK = bK; m.negA = 0; m.negB = negB; m.acc = scaleD;
+  m.scaled = 0; m.packed = 0;
   m.toTmem = 0; m.pair = 0; m.ws = 0; m.sat = 0; m.meta = NONE; m.aTmem = NONE;
   m.alignFrac = 25; m.outFrac = 23; m.posZero = 0;
   for (uint32_t t = 0; t < N / 8; ++t)
@@ -1927,26 +2189,41 @@ static __device__ __noinline__ void hgmmaRS(const Ctx& x, InType ty, const uint3
 // Others set the fault flag.
 static __device__ __noinline__ void utcmma(const Ctx& x, uint64_t da, uint64_t db, uint32_t d, uint32_t idesc, bool accumulate,
                               bool pair, uint32_t lane, uint32_t warp, bool ws = false, uint64_t zeroMask = 0,
-                              uint32_t meta = 0, uint32_t kind = 0, uint32_t aTmem = NONE) {
+                              uint32_t meta = 0, uint32_t kind = 0, uint32_t aTmem = NONE, uint32_t sfa = NONE,
+                              uint32_t sfb = NONE, uint32_t vec = 0) {
   auto f = [&](int lo, int w) { return (idesc >> lo) & ((1u << w) - 1); };
-  uint32_t dtype = f(4, 2), atype = f(7, 3), btype = f(10, 3);
+  // `kind` 3 `.kind::mxf8f6f4`, 4 `::mxf4` or `::mxf4nvf4` (`UTCOMMA`): block-scaled, their factors at
+  // `sfa`, `sfb`, `vec` a row; their descriptor `IDesc.decodeScaled`'s.
+  const bool scaled = kind >= 3, packed = kind == 4;
+  uint32_t dtype = scaled ? 1 : f(4, 2), atype = f(7, 3), btype = packed ? f(10, 2) : f(10, 3);
   bool negA = f(13, 1), negB = f(14, 1), transA = f(15, 1), transB = f(16, 1);
-  uint32_t N = f(17, 6) << 3, M = f(24, 5) << 4;
+  uint32_t N = f(17, 6) << 3, M = scaled ? f(27, 2) << 7 : f(24, 5) << 4;
+  const uint32_t idA = f(29, 2), idB = f(4, 2), sfCode = kind == 3 ? f(23, 1) : f(23, 2);
+  const bool sfBad = scaled && (f(26, 1) || f(31, 1) || (packed && f(3, 1)) || (kind == 3 ? sfCode != 1 : sfCode > 1) ||
+                                idA + vec > 4 || idB + vec > 4 || vec == 0 || idA % vec || idB % vec || ws ||
+                                (pair ? M != 256 : M != 128) || sfa == NONE || sfb == NONE);
   // `.ws`: M 32, 64 or 128, N 64, 128 or 256, a zero-column mask that zeroes or shifts nothing.
   const bool wsBad = ws && (pair || (M != 32 && M != 64 && M != 128) || (N != 64 && N != 128 && N != 256) ||
                             ((zeroMask >> 39) & 1) || ((zeroMask >> 56) & 63));
   const bool sparse = f(2, 1);
+  // The f8f6f4 kinds' types (Table 52): E4M3 0, E5M2 1, E2M3 3, E3M2 4, E2M1 5; `mxf4*`'s E2M1 1.
+  auto f8 = [](uint32_t t) { return t <= 1 || (t >= 3 && t <= 5); };
   const bool spBad = sparse ? ws || pair || f(0, 2) > 1 || (meta >> 16) != (d >> 16) : meta != 0;
   // The kind's types (Table 51): f16 0, bf16 1, tf32 2, alike; E4M3 0, E5M2 1, in any mix; u8 0,
   // s8 1, in any mix. FP6 and FP4 inputs, an f16 D and `.satfinite` on a float kind fault.
   const bool typeBad = kind == 0 ? atype > 2 || btype != atype || dtype != 1 || f(3, 1)
-                     : kind == 1 ? atype > 1 || btype > 1 || dtype != 1 || f(3, 1)
+                     : kind == 1 ? !f8(atype) || !f8(btype) || dtype != 1 || f(3, 1)
+                     : kind == 3 ? !f8(atype) || !f8(btype)
+                     : kind == 4 ? atype != 1 || btype != 1
                                  : atype > 1 || btype > 1 || dtype != 2 || negA || negB;
   // A in tensor memory: in D's lanes; not with `.ws` or a pair of M = 128. A shared-memory
   // descriptor's version (bits 46-48, "fixed constant 0b001") may be 0, taken as 1, as the engine
   // takes it (`Tcgen05.sdesc`, inferred): Mosaic GPU's descriptors (dew_gmm's) leave it 0.
   const bool aBad = aTmem != NONE && (ws || (pair && M == 128) || (aTmem >> 16) != (d >> 16));
-  bool bad = wsBad || spBad || typeBad || aBad || (sparse && (kind != 0 || atype == 2)) || f(30, 2) ||
+  // FP6 and FP4 operands are K-major (`Inst.op`).
+  const bool subBad = (kind == 1 || kind == 3) && ((atype >= 3 && transA) || (btype >= 3 && transB));
+  bool bad = wsBad || spBad || typeBad || aBad || sfBad || subBad || (sparse && (kind != 0 || atype == 2)) ||
+             (!scaled && f(30, 2)) ||
              (ws ? false : pair ? (M != 256 && M != 128) : (M != 64 && M != 128)) || N < 8 || N > 256 ||
              (aTmem == NONE && (((da >> 61) & 1) || ((da >> 46) & 7) > 1)) || ((db >> 61) & 1) ||
              ((db >> 46) & 7) > 1;
@@ -1962,15 +2239,84 @@ static __device__ __noinline__ void utcmma(const Ctx& x, uint64_t da, uint64_t d
   m.da = da; m.db = db; m.aRow0 = 0; m.aSplit = pair ? M / 2 : NONE; m.bSplit = pair ? N / 2 : NONE;
   m.rows = M; m.cols = N; m.tileCols = 16; m.dl = dl; m.dc = dc; m.M = M;
   auto ty = [&](uint32_t t) {
-    return (uint8_t)(kind == 0 ? (t == 2 ? TF32 : t == 1 ? BF16 : F16) : kind == 1 ? (t == 1 ? E5M2 : E4M3) : (t == 1 ? S8 : U8));
+    return (uint8_t)(kind == 0 ? (t == 2 ? TF32 : t == 1 ? BF16 : F16)
+                     : kind == 1 || kind == 3 ? (t == 1 ? E5M2 : t == 3 ? E2M3 : t == 4 ? E3M2 : t == 5 ? E2M1 : E4M3)
+                     : kind == 4 ? E2M1 : (t == 1 ? S8 : U8));
   };
-  m.ty = ty(atype); m.tyB = ty(btype); m.sat = f(3, 1);
+  m.ty = ty(atype); m.tyB = ty(btype); m.sat = scaled ? 0 : f(3, 1);
+  m.scaled = scaled; m.packed = packed; m.kdim = packed ? 64 : 32; m.vec = (uint8_t)vec;
+  m.idA = (uint8_t)idA; m.idB = (uint8_t)idB; m.sfE4 = packed && sfCode == 0; m.sfa = sfa; m.sfb = sfb;
   // The B200's datapaths: binary32 alignment; a zero FP8 sum +0 (`Blackwell.f8f32`).
-  m.alignFrac = 25; m.outFrac = 23; m.posZero = kind == 1;
+  m.alignFrac = 25; m.outFrac = 23; m.posZero = kind == 1 || kind == 3;
   m.aK = !transA; m.bK = !transB; m.negA = negA; m.negB = negB;
   m.acc = accumulate; m.toTmem = 1; m.pair = pair; m.ws = ws;
   m.meta = sparse ? meta : NONE; m.sel = f(0, 2); m.aTmem = aTmem;
   runJob(x, j, warp, 0, 1, 1u << lane, [] {}, (uint32_t*)nullptr, false, [](unsigned long long) {});
+  __threadfence();
+}
+
+// `UTCCP` (`Tcgen05.Cp.op`): source row `r`'s 16-byte chunks, those of row `r` of a K-major operand of
+// bytes through the descriptor `sd`, each unpacked (`unpack` 1: sixteen 6-bit elements, one to a byte;
+// 2: sixteen 4-bit ones, in bits 2-5 of theirs) and stored in each of the row's lanes from `dst`'s
+// column on. `shape`: 0 `.128x256b`, 1 `.4x256b`, 2 `.128x128b`, 3 `.64x128b.warpx2::02_13`, 4
+// `::01_23`, 5 `.32x128b.warpx4` (`CpShape.lanes`). `pair` copies the peer's shared memory into its
+// tensor memory too. Complete when issued, as `utcmma`. Issued by one lane.
+static __device__ __noinline__ void utccp(const Ctx& x, uint32_t dst, uint64_t sd, uint32_t shape, uint32_t unpack,
+                                          bool pair) {
+  const uint32_t rows = shape == 0 || shape == 2 ? 128 : shape == 1 ? 4 : shape <= 4 ? 64 : 32;
+  const uint32_t n = shape <= 1 ? 2 : 1, c0 = dst & 0xffffu;
+  if (c0 + 4 * n > 512 || ((sd >> 46) & 7) > 1 || ((sd >> 52) & 1) || ((sd >> 61) & 1)) {
+    atomicOr(x.fault, 32u);
+    return;
+  }
+  for (uint32_t cta = 0; cta < (pair ? 2u : 1u); ++cta)
+    for (uint32_t r = 0; r < rows; ++r) {
+      uint32_t ls[4], nl = 1;
+      ls[0] = r;
+      if (shape == 1) ls[0] = 32 * r;
+      else if (shape == 3) { ls[1] = r + 64; nl = 2; }
+      else if (shape == 4) { ls[0] = 64 * (r / 32) + r % 32; ls[1] = ls[0] + 32; nl = 2; }
+      else if (shape == 5) { ls[1] = r + 32; ls[2] = r + 64; ls[3] = r + 96; nl = 4; }
+      for (uint32_t j = 0; j < n; ++j) {
+        const uint32_t a = descAddr(sd, true, (int)r, (int)(16 * j), x.fault, 1) & ~15u;
+        const unsigned* src = (const unsigned*)sharedAt(x, ((x.clusterRank + cta) << 24) | a);
+        uint32_t w[4];
+        for (int q = 0; q < 4; ++q) w[q] = __ldcg(src + q);
+        if (unpack) {
+          const uint32_t bits = unpack == 1 ? 6 : 4, sh = unpack == 1 ? 0 : 2;
+          const unsigned __int128 v = (unsigned __int128)w[0] | (unsigned __int128)w[1] << 32 |
+                                      (unsigned __int128)w[2] << 64 | (unsigned __int128)w[3] << 96;
+          for (int q = 0; q < 4; ++q) {
+            uint32_t o = 0;
+            for (int e = 0; e < 4; ++e)
+              o |= ((uint32_t)(v >> (bits * (4 * q + e))) & ((1u << bits) - 1)) << sh << (8 * e);
+            w[q] = o;
+          }
+        }
+        for (uint32_t k = 0; k < nl; ++k) {
+          const uint32_t b = tmemByte(ls[k], c0 + 4 * j);
+          uint32_t* t = (uint32_t*)tmemAt(x, cta ? ((x.clusterRank + 2) << 24) + b : b);
+          for (int q = 0; q < 4; ++q) t[q] = w[q];
+        }
+      }
+    }
+  __threadfence();
+}
+
+// `UTCSHIFT.DOWN` (`Tcgen05.shiftOp`): at `dst`'s column and the seven after, in each lane quarter,
+// lane `32 q + i` takes lane `32 q + i + 1`'s word for i < 31, the quarter's last lane its own; the
+// peer's tensor memory too with `pair`. Issued by one lane.
+static __device__ __noinline__ void utcshift(const Ctx& x, uint32_t dst, bool pair) {
+  const uint32_t l0 = dst >> 16, c0 = dst & 0xffffu;
+  if (l0 % 32 || l0 >= 128 || c0 + 8 > 512) { atomicOr(x.fault, 32u); return; }
+  for (uint32_t cta = 0; cta < (pair ? 2u : 1u); ++cta)
+    for (uint32_t q = 0; q < 4; ++q)
+      for (uint32_t i = 0; i < 31; ++i)
+        for (uint32_t c = 0; c < 8; ++c) {
+          const uint32_t to = tmemByte(32 * q + i, c0 + c), from = tmemByte(32 * q + i + 1, c0 + c);
+          const uint32_t peer = (x.clusterRank + 2) << 24;
+          *(uint32_t*)tmemAt(x, cta ? peer + to : to) = *(const uint32_t*)tmemAt(x, cta ? peer + from : from);
+        }
   __threadfence();
 }
 
