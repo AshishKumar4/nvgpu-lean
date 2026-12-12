@@ -243,15 +243,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     CK(cudaMemcpy(dGlobal, global.data(), global.size(), cudaMemcpyHostToDevice));
   }
   CK(arena.alloc(&dShared, sharedBytes * ctas));
-  CK(arena.alloc(&dConst, const0.size() + 256));
-  // The bank's tail zero: a tensor map read from the parameter block's last bytes reads zeros past
-  // them, as the simulator's (`Core.stageGlobal`).
-  CK(cudaMemset(dConst + const0.size(), 0, 256));
-  CK(arena.alloc(&dFault, 4));
-  CK(cudaMemcpy(dConst, const0.data(), const0.size(), cudaMemcpyHostToDevice));
 
   lift::Ctx ctx{};
-  ctx.sharedAll = dShared; ctx.sharedBytes = sharedBytes; ctx.const0 = dConst;
+  ctx.sharedAll = dShared; ctx.sharedBytes = sharedBytes;
   ctx.globalDelta = (int64_t)((uint64_t)dGlobal - globalBase);
   ctx.hiBase = ~0ull;
   uint8_t* dModule = nullptr;
@@ -273,21 +267,25 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   // An export without the block's address (older) reads none there.
   ctx.paramAddr = meta.count("paramAddr") ? meta["paramAddr"][0] : 0;
   ctx.paramSpan = meta.count("paramAddr") ? (uint64_t)k.paramBytes + 128 : 0;
-  ctx.clusterSize = csize; ctx.fault = dFault;
+  ctx.clusterSize = csize;
   ctx.cx = cx; ctx.cy = cy; ctx.cz = cz; ctx.gx = grid.x; ctx.gy = grid.y;
   // A cluster's CTAs wait on each other (its barrier, its peers' shared memory): the whole grid is
   // launched cooperatively, so every CTA is resident at once, or the run refuses.
   uint64_t clusters = ctas / csize;
   const size_t dyn = (size_t)warps * lift::WARP_SMEM;
-  CU(cuFuncSetAttribute(k.f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, (int)dyn));
-  std::vector<unsigned long long> bars0(clusters, (unsigned long long)(csize * warps) << 20);
-  unsigned long long* dBars; CK(arena.alloc(&dBars, 8 * clusters));
-  ctx.clusterBars = dBars;
+  // The kernel's dynamic shared memory limit and its occupancy, set and read once a kernel and size.
+  static std::map<std::pair<CUfunction, size_t>, int> occupancy;
+  auto oc = occupancy.find({k.f, dyn});
+  if (oc == occupancy.end()) {
+    CU(cuFuncSetAttribute(k.f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, (int)dyn));
+    int n = 0;
+    CU(cuOccupancyMaxActiveBlocksPerMultiprocessor(&n, k.f, (int)threads, dyn));
+    oc = occupancy.emplace(std::make_pair(k.f, dyn), n).first;
+  }
+  const int perSM = oc->second;
   uint8_t* dTmem = nullptr;
   if (k.tmem) CK(arena.alloc(&dTmem, lift::TMEM_BYTES * ctas));
   ctx.tmemAll = dTmem;
-  int perSM = 0;
-  CU(cuOccupancyMaxActiveBlocksPerMultiprocessor(&perSM, k.f, (int)threads, dyn));
   const uint64_t resident = (uint64_t)perSM * prop.multiProcessorCount;
   if (csize > 1 && resident < ctas) {
     fprintf(runLog, "a clustered grid of %llu CTAs does not fit at once (%d per SM)\n", (unsigned long long)ctas, perSM);
@@ -306,13 +304,38 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   const uint64_t slots = helpers || selfHelp ? ctas * warps : 0;
   ctx.ctas = (uint32_t)ctas; ctx.helpers = (uint32_t)helpers; ctx.selfHelp = selfHelp;
   ctx.ringSize = (uint32_t)std::max<uint64_t>(2 * slots, 1);
-  lift::Pool* dPool; CK(arena.alloc(&dPool, sizeof(lift::Pool)));
   lift::Slot* dSlots; CK(arena.alloc(&dSlots, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1)));
   uint32_t* dAcc; CK(arena.alloc(&dAcc, 4ull * lift::ACC_WORDS * std::max<uint64_t>(slots, 1)));
   unsigned long long* dRing; CK(arena.alloc(&dRing, 8ull * ctx.ringSize));
-  ctx.pool = dPool; ctx.slots = dSlots; ctx.acc = dAcc; ctx.ring = dRing;
+  ctx.slots = dSlots; ctx.acc = dAcc; ctx.ring = dRing;
+  // What a run writes before its launch, staged in pinned memory and uploaded with one asynchronous
+  // copy (`run`): the constant block with a zero tail (a tensor map read from the parameter block's last
+  // bytes reads zeros past them, as the simulator's `Core.stageGlobal`), the clusters' barriers, the
+  // empty pool and a zero fault word, which the run reads back into the same staging.
   lift::Pool pool0{};
   pool0.live = (unsigned)(ctas * warps);
+  const std::vector<unsigned long long> bars0(clusters, (unsigned long long)(csize * warps) << 20);
+  auto up16 = [](size_t n) { return (n + 15) / 16 * 16; };
+  const size_t oBars = up16(const0.size() + 256), oPool = oBars + up16(8 * clusters),
+               oFault = oPool + up16(sizeof pool0), upBytes = oFault + 16;
+  static uint8_t* host = nullptr;
+  static size_t hostBytes = 0;
+  if (hostBytes < upBytes) {
+    if (host) CK(cudaFreeHost(host));
+    host = nullptr, hostBytes = 0;
+    CK(cudaMallocHost((void**)&host, 2 * upBytes));
+    hostBytes = 2 * upBytes;
+  }
+  memset(host, 0, upBytes);
+  memcpy(host, const0.data(), const0.size());
+  memcpy(host + oBars, bars0.data(), 8 * clusters);
+  memcpy(host + oPool, &pool0, sizeof pool0);
+  uint8_t* dUp; CK(arena.alloc(&dUp, upBytes));
+  dConst = dUp;
+  dFault = (uint32_t*)(dUp + oFault);
+  ctx.const0 = dConst; ctx.fault = dFault;
+  ctx.clusterBars = (unsigned long long*)(dUp + oBars);
+  ctx.pool = (lift::Pool*)(dUp + oPool);
   const bool cooperative = csize > 1 || helpers > 0;
   fprintf(runLog, "%llu CTAs, %llu helper CTAs (%d per SM)\n", (unsigned long long)ctas, (unsigned long long)helpers, perSM);
 
@@ -331,31 +354,34 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     }
   }
   uint32_t* dInit; CK(arena.alloc(&dInit, 4 * init.size()));
-  CK(cudaMemcpy(dInit, init.data(), 4 * init.size(), cudaMemcpyHostToDevice));
+  if (!init.empty()) CK(cudaMemcpy(dInit, init.data(), 4 * init.size(), cudaMemcpyHostToDevice));
   const uint32_t nInit = (uint32_t)(init.size() / 2);
+  // A run: its starting state written and the kernel launched, all on one stream without waiting, then
+  // its fault word read back and the stream waited for once (each synchronous copy or set cost a short
+  // kernel's run as much again).
+  static cudaEvent_t evA, evB;
+  if (!evA) { CK(cudaEventCreate(&evA)); CK(cudaEventCreate(&evB)); }
   auto run = [&](float* ms) -> int {
-    CK(cudaMemset(dShared, 0, sharedBytes * ctas));
+    memset(host + oFault, 0, 4);  // a run before this one read its fault word back here
+    CK(cudaMemcpyAsync(dUp, host, upBytes, cudaMemcpyHostToDevice, 0));
+    CK(cudaMemsetAsync(dShared, 0, sharedBytes * ctas, 0));
     if (nInit) {
       scatterWords<<<(nInit + 255) / 256, 256>>>(dShared, dInit, nInit);
       CK(cudaGetLastError());
     }
-    CK(cudaMemset(dFault, 0, 4));
-    CK(cudaMemcpy(dBars, bars0.data(), 8 * clusters, cudaMemcpyHostToDevice));
-    if (dTmem) CK(cudaMemset(dTmem, 0, lift::TMEM_BYTES * ctas));
+    if (dTmem) CK(cudaMemsetAsync(dTmem, 0, lift::TMEM_BYTES * ctas, 0));
     // The pool empty: no job published (no ring entry's position matches), every slot at generation 0.
-    CK(cudaMemcpy(dPool, &pool0, sizeof pool0, cudaMemcpyHostToDevice));
-    CK(cudaMemset(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1)));
-    CK(cudaMemset(dRing, 0xff, 8ull * ctx.ringSize));
-    cudaEvent_t a, b; CK(cudaEventCreate(&a)); CK(cudaEventCreate(&b));
-    CK(cudaEventRecord(a));
+    CK(cudaMemsetAsync(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), 0));
+    CK(cudaMemsetAsync(dRing, 0xff, 8ull * ctx.ringSize, 0));
+    CK(cudaEventRecord(evA));
     void* args[] = {&ctx};
     const unsigned all = (unsigned)(ctas + helpers);
     if (cooperative) CU(cuLaunchCooperativeKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args));
     else CU(cuLaunchKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args, nullptr));
-    CK(cudaEventRecord(b));
-    CK(cudaEventSynchronize(b));
-    CK(cudaEventElapsedTime(ms, a, b));
-    CK(cudaEventDestroy(a)); CK(cudaEventDestroy(b));
+    CK(cudaEventRecord(evB));
+    CK(cudaMemcpyAsync(host + oFault, dFault, 4, cudaMemcpyDeviceToHost, 0));
+    CK(cudaStreamSynchronize(0));
+    CK(cudaEventElapsedTime(ms, evA, evB));
     return 0;
   };
 
@@ -363,7 +389,8 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   float first;
   if (run(&first)) return 1;
   tRun = msSince(t0) - tRead - tSetup;
-  uint32_t fault; CK(cudaMemcpy(&fault, dFault, 4, cudaMemcpyDeviceToHost));
+  uint32_t fault;
+  memcpy(&fault, host + oFault, 4);
   if (onDevice) {
     fprintf(runLog, "fault flags %#x, kernel time %.3f ms\n", fault, first);
     fprintf(runLog, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out %.3f ms\n",
