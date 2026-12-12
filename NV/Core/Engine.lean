@@ -304,8 +304,10 @@ private structure Slot where
   writeback and its counter. -/
   sharedLoads : Std.HashSet Nat := {}
   mioHeld : Array (Array Nat × Nat × Ev × Option (Fin 6)) := #[]
-  /-- The cluster barrier phase the warp last arrived in, and whether it waits for that phase. -/
+  /-- The cluster barrier phase the warp last arrived in (if it has arrived), and whether it waits
+  for that phase. -/
   clusterPhase : Nat := 0
+  clusterArrived : Bool := false
   atClusterWait : Bool := false
   live : Bool := true
   /-- The cycle the warp's latest memory request reads its sources; requests reach the memory
@@ -877,9 +879,11 @@ private structure St where
   t : Nat
   hazards : Array String
   /-- Each cluster's barrier phase as the quantum began (the master completes phases between
-  quanta), and the arrivals (`true`) and exits (`false`) of this quantum: cluster, cycle. -/
+  quanta), and the arrivals (`1`) and exits of this quantum: cluster, cycle (`0` an exit, `-1` the exit
+  of a warp that arrived in the phase still open, its arrival taken back: an exited warp counts as
+  arrived once). -/
   phases : Array Nat
-  clusterLog : Array (Nat × Nat × Bool) := #[]
+  clusterLog : Array (Nat × Nat × Int) := #[]
   /-- With a focus SM: the CTAs reserved for it this quantum, each started as soon as one of its
   CTAs completes (the dispatcher fills a freed slot; `ctaDispatchCycles`' replacement cost). -/
   reserved : Array Nat := #[]
@@ -1543,8 +1547,8 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       -- on `clusterBarrierCycles` later.
       | .sync .clusterArrive w =>
         let cid := clusterOf s.env.ctx
-        s := { s with w, clusterPhase := phases[cid]! }
-        clusterLog := clusterLog.push (cid, t, true)
+        s := { s with w, clusterPhase := phases[cid]!, clusterArrived := true }
+        clusterLog := clusterLog.push (cid, t, 1)
         mem := mem.barArrive si s.cta Memory.RaceCheck.clusterBarId pick
       -- `barrier.cluster.wait`: on once the phase the warp last arrived in has completed.
       | .sync .clusterWait w =>
@@ -1724,7 +1728,8 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       issued := true
       if exited then
         -- An exited warp no longer counts toward its cluster's barrier.
-        clusterLog := clusterLog.push (clusterOf s.env.ctx, t, false)
+        let cid := clusterOf s.env.ctx
+        clusterLog := clusterLog.push (cid, t, if s.clusterArrived && s.clusterPhase == phases[cid]! then -1 else 0)
         sm := { sm with bySmsp := sm.bySmsp.modify q (·.filter (· != pick)) }
         let ct := sm.ctas[ci]!
         sm := { sm with ctas := sm.ctas.set! ci { ct with live := ct.live - 1 } }
@@ -1860,7 +1865,7 @@ private structure SmReport where
   msgs : Array (Memory.Stamped Memory.Msg)
   logs : Array (Memory.Stamped Memory.Log)
   /-- Its warps' cluster barrier arrivals and exits (`St.clusterLog`). -/
-  clusterLog : Array (Nat × Nat × Bool)
+  clusterLog : Array (Nat × Nat × Int)
   /-- Its warps' global atomics, for the master (`St.atoms`). -/
   atoms : Array (Nat × Nat × Req) := #[]
   /-- Its CTAs that finished (`St.exited`), which the master's directory drops. -/
@@ -2404,10 +2409,11 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         mem := { mem with dir := mem.dir.remove psm pci }
       msgs := msgs ++ x.msgs
       logs := logs ++ x.logs
-      for (cid, at_, arrive) in x.clusterLog do
+      for (cid, at_, d) in x.clusterLog do
         clusterBars := clusterBars.modify cid fun cb =>
-          if arrive then { cb with arrived := cb.arrived + 1, last := max cb.last at_ }
-          else { cb with live := cb.live - 1, last := max cb.last at_ }
+          if d == 1 then { cb with arrived := cb.arrived + 1, last := max cb.last at_ }
+          else { cb with live := cb.live - 1, arrived := if d == -1 then cb.arrived - 1 else cb.arrived,
+                         last := max cb.last at_ }
         touched := touched.push cid
     -- A cluster whose live warps have all arrived completes its phase: its waiters go on
     -- `clusterBarrierCycles` after the last arrival or exit, no earlier than the next quantum

@@ -146,13 +146,20 @@ __device__ __forceinline__ uint8_t* tmemAt(const Ctx& x, uint32_t b) {
 
 // The cluster barrier (`UCGABAR_ARV`/`UCGABAR_WAIT`, the engine's `clusterBars`): per cluster, one
 // word of arrived warps (bits 0-19), live warps (20-39) and the phase (40-63). A warp arrives once;
-// the phase completes when the arrived reach the live (a warp's exit takes it out of the live).
-__device__ inline uint32_t clusterStep(unsigned long long* w, bool arrive) {
+// the phase completes when the arrived reach the live (a warp's exit takes it out of the live, and out
+// of the arrived when it arrived in the phase still open, `arrivedIn`: an exited warp counts as arrived,
+// once; counted twice, the phase completed one warp early and a warp arriving late waited a phase
+// that never completes, cuBLASLt's block-scaled 2-CTA kernel's epilogue warps).
+__device__ inline uint32_t clusterStep(unsigned long long* w, bool arrive, uint32_t arrivedIn = 0xffffffffu) {
   unsigned long long old = *(volatile unsigned long long*)w, assumed, nw;
   do {
     assumed = old;
     uint64_t arrived = assumed & 0xfffffull, live = (assumed >> 20) & 0xfffffull, phase = assumed >> 40;
-    if (arrive) arrived += 1; else live -= 1;
+    if (arrive) arrived += 1;
+    else {
+      live -= 1;
+      if ((uint32_t)phase == arrivedIn && arrived > 0) arrived -= 1;
+    }
     if (arrived > 0 && arrived >= live) { arrived = 0; phase += 1; }
     nw = arrived | (live << 20) | (phase << 40);
     old = atomicCAS(w, assumed, nw);
@@ -183,9 +190,9 @@ __device__ inline void clusterWait(const Ctx& x, uint32_t phase) {
   __threadfence();
 }
 
-// A warp's exit: out of its cluster's live warps.
-__device__ inline void clusterExit(const Ctx& x) {
-  if (x.clusterSize > 1) clusterStep(clusterBar(x), false);
+// A warp's exit: out of its cluster's live warps (`arrivedIn`: the phase it last arrived in, if any).
+__device__ inline void clusterExit(const Ctx& x, uint32_t arrivedIn) {
+  if (x.clusterSize > 1) clusterStep(clusterBar(x), false, arrivedIn);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1303,8 +1310,8 @@ __device__ __forceinline__ void stRel(unsigned long long* p, unsigned long long 
 }
 
 // A lifted warp's exit: out of its cluster's live warps and the pool's.
-__device__ inline void warpExit(const Ctx& x) {
-  clusterExit(x);
+__device__ inline void warpExit(const Ctx& x, uint32_t arrivedIn) {
+  clusterExit(x, arrivedIn);
   if (x.helpers) atomicSub(&x.pool->live, 1u);
 }
 
@@ -2515,7 +2522,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
     ctx.clusterRank = ctaX % ctx0.cx + ctx0.cx * (ctaY % ctx0.cy + ctx0.cy * (ctaZ % ctx0.cz));    \
     ctx.clusterBase = _bx + ctx0.gx * (_by + ctx0.gy * _bz);                                       \
   }                                                                                              \
-  uint32_t cgaPhase = 0;                                                                         \
+  uint32_t cgaPhase = 0; bool cgaArrived = false;                                               \
   ctx.tmem = ctx0.tmemAll + (uint64_t)cta * lift::TMEM_BYTES;                                    \
   uint32_t r[256], urf[LIFT_UREGS];                                                              \
   uint32_t breg[16];                                                                             \
@@ -2534,7 +2541,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 
 #define EPILOGUE return;
 // A thread's exit; the warp's last lane out takes the warp out of the live warps (`warpExit`).
-#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx); return; }
+#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx, cgaArrived ? cgaPhase : 0xffffffffu); return; }
 
 // Uniform registers and predicates: each thread's own copy, written by every executing lane with
 // the same value (a lane that does not execute a uniform write keeps its old value).

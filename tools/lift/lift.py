@@ -297,7 +297,7 @@ def f_exit(i):
 
 @form("UCGABAR_ARV")
 def f_cgaarv(i):
-    return "cgaPhase = clusterArrive(ctx, LIVE);"
+    return "cgaPhase = clusterArrive(ctx, LIVE); cgaArrived = true;"
 
 
 @form("UCGABAR_WAIT")
