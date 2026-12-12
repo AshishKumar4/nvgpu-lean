@@ -882,13 +882,26 @@ __device__ inline uint64_t mbApply(uint64_t old, int kind, uint32_t n, int64_t t
 
 // An mbarrier operation, atomically: a fault is the one the word it changed gives (a retry's stale read
 // raises none). With LIFT_DEBUG, a fault's barrier, word and operation are printed.
+// NVGPU_LEAN_ACCEL_TRACE: the launch's first `MB_LOG` mbarrier operations, in host memory the harness
+// reads while the kernel runs (`lift_mblog`, null: none kept; `lift_mbcount` counts them).
+struct MbEvent { unsigned long long at, word; int32_t tx; uint16_t kind, n; uint32_t block, thread; };
+constexpr uint32_t MB_LOG = 1u << 16;
+__device__ MbEvent* lift_mblog;
+__device__ unsigned lift_mbcount;
+
 __device__ inline uint64_t mbAtomic(unsigned long long* w, int kind, uint32_t n, int64_t tx, bool drop, uint32_t* fault) {
-  unsigned long long old = *(volatile unsigned long long*)w, assumed;
+  unsigned long long old = *(volatile unsigned long long*)w, assumed, now;
   bool bad;
   do {
     assumed = old;
-    old = atomicCAS(w, assumed, (unsigned long long)mbApply(assumed, kind, n, tx, drop, &bad));
+    now = (unsigned long long)mbApply(assumed, kind, n, tx, drop, &bad);
+    old = atomicCAS(w, assumed, now);
   } while (old != assumed);
+  if (lift_mblog) {
+    const unsigned i = atomicAdd(&lift_mbcount, 1u);
+    if (i < MB_LOG)
+      lift_mblog[i] = {(unsigned long long)w, now, (int32_t)tx, (uint16_t)kind, (uint16_t)n, blockIdx.x, threadIdx.x};
+  }
   if (bad) {
     atomicOr(fault, 1u);
 #ifdef LIFT_DEBUG

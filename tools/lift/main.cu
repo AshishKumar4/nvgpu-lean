@@ -54,6 +54,7 @@
 #include "rt.cuh"
 
 static FILE* runLog = stdout;
+static lift::MbEvent* mbEvents;  // NVGPU_LEAN_ACCEL_TRACE's mbarrier log (host side)
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
   fprintf(runLog, "CUDA %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); return 1; } } while (0)
@@ -115,7 +116,7 @@ __global__ void scatterWords(uint8_t* base, const uint32_t* pairs, uint32_t n) {
 }
 
 // A lifted kernel loaded from its cubin.
-struct Kernel { CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock, tmem; };
+struct Kernel { CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock, tmem; CUdeviceptr mblog, mbcount; };
 
 static int loadKernel(const std::string& cubin, Kernel* k) {
   CUmodule m;
@@ -129,6 +130,8 @@ static int loadKernel(const std::string& cubin, Kernel* k) {
   // Tensor memory only for a kernel that says it uses it (`lift_tmem`).
   CUdeviceptr tm;
   k->tmem = cuModuleGetGlobal(&tm, &n, m, "lift_tmem") == CUDA_SUCCESS;
+  CU(cuModuleGetGlobal(&k->mblog, &n, m, "lift_mblog"));
+  CU(cuModuleGetGlobal(&k->mbcount, &n, m, "lift_mbcount"));
   return 0;
 }
 
@@ -326,6 +329,12 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     memset(traceHost, 0, traceBytes);
     uint32_t* d; CK(cudaHostGetDevicePointer((void**)&d, traceHost, 0));
     ctx.trace = d;
+    // Every mbarrier operation too (`lift_mblog`), from the count zeroed before each run.
+    static lift::MbEvent* mbHost = nullptr;
+    if (!mbHost) CK(cudaHostAlloc((void**)&mbHost, sizeof(lift::MbEvent) * lift::MB_LOG, cudaHostAllocMapped));
+    lift::MbEvent* dm; CK(cudaHostGetDevicePointer((void**)&dm, mbHost, 0));
+    CU(cuMemcpyHtoD(k.mblog, &dm, sizeof dm));
+    mbEvents = mbHost;
   }
   // What a run writes before its launch, staged in pinned memory and uploaded with one asynchronous
   // copy (`run`): the constant block with a zero tail (a tensor map read from the parameter block's last
@@ -391,6 +400,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       CK(cudaGetLastError());
     }
     if (dTmem) CK(cudaMemsetAsync(dTmem, 0, lift::TMEM_BYTES * ctas, 0));
+    if (traceHost) CU(cuMemsetD32Async(k.mbcount, 0, 1, 0));
     // The pool empty: no job published (no ring entry's position matches), every slot at generation 0.
     CK(cudaMemsetAsync(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), 0));
     CK(cudaMemsetAsync(dRing, 0xff, 8ull * ctx.ringSize, 0));
@@ -423,6 +433,31 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
           for (const auto& [pc, n] : at) fprintf(runLog, "  %#06x: %llu\n", pc, (unsigned long long)n);
           cudaStream_t side;
           CK(cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking));
+          // The fault flags so far (a refused operation that left its waiters waiting, `FAULT`).
+          uint32_t faultNow = 0;
+          CK(cudaMemcpyAsync(&faultNow, dFault, 4, cudaMemcpyDeviceToHost, side));
+          CK(cudaStreamSynchronize(side));
+          fprintf(runLog, "  fault flags so far %#x\n", faultNow);
+          // Each mbarrier a stuck warp last waited on: the operations on it, in the order they took effect
+          // (`MbEvent`; the log holds the launch's first MB_LOG).
+          unsigned nEv = 0;
+          CU(cuMemcpyDtoH(&nEv, k.mbcount, 4));
+          std::map<unsigned long long, int> stuck;
+          for (uint64_t w = 0; w < traceWarps; ++w) {
+            const uint32_t* e = tr + lift::TRACE_WORDS * w;
+            if (e[0] != 0xffffffffu && (e[1] || e[2])) stuck[(unsigned long long)dShared + e[2]] = 1;
+          }
+          fprintf(runLog, "  %u mbarrier operations\n", nEv);
+          for (const auto& [at, one] : stuck) {
+            fprintf(runLog, "  mbarrier at CTA %llu offset %#llx (kind 0 init, 1 arrive, 2 complete-tx):\n",
+                    (at - (unsigned long long)dShared) / sharedBytes, (at - (unsigned long long)dShared) % sharedBytes);
+            for (unsigned i = 0; i < std::min(nEv, lift::MB_LOG); ++i) {
+              const lift::MbEvent& v = mbEvents[i];
+              if (v.at == at)
+                fprintf(runLog, "    block %u thread %u kind %u n %u tx %d -> %#018llx\n", v.block, v.thread, v.kind,
+                        v.n, v.tx, v.word);
+            }
+          }
           for (uint64_t w = 0; w < traceWarps; ++w) {
             const uint32_t* e = tr + lift::TRACE_WORDS * w;
             if (e[0] == 0xffffffffu) continue;
