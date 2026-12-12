@@ -9,7 +9,8 @@
 
 _nvgpu_tools=${1:?usage: . accel.sh TOOLS}
 _nvgpu_here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-_nvgpu_cc=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d ' .')
+# (A caller under `set -eo pipefail` goes on where no nvidia-smi exists: the CPU-only case below.)
+_nvgpu_cc=$( (nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null || true) | head -1 | tr -d ' .')
 if [ -z "$_nvgpu_cc" ]; then
   echo "accel.sh: no GPU here (nvidia-smi answered nothing): the accelerated mode stays off" >&2
 else
