@@ -499,9 +499,12 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     }
     CK(cudaStreamSynchronize(0));
     if (traceHost && traceBad[0])
-      fprintf(runLog, "%llu global accesses outside the launch's memory, the first at %#llx by block %llu warp %llu "
-              "(its last branch target %#06x)\n", traceBad[0], traceBad[1], traceBad[2] >> 32, traceBad[2] & 0xffffffffull,
-              traceHost[lift::TRACE_WORDS * ((traceBad[2] >> 32) * warps + (traceBad[2] & 0xffffffffull))]);
+      // In the run log and on stderr (a pipelined launch's run log is the next one's: the server's log keeps it).
+      for (FILE* f : {runLog, stderr})
+        fprintf(f, "%s: %llu global accesses outside the launch's memory, the first at %#llx by block %llu warp %llu "
+                "(its last branch target %#06x)\n", dir.c_str(), traceBad[0], traceBad[1], traceBad[2] >> 32,
+                traceBad[2] & 0xffffffffull,
+                traceHost[lift::TRACE_WORDS * ((traceBad[2] >> 32) * warps + (traceBad[2] & 0xffffffffull))]);
     CK(cudaEventElapsedTime(ms, evA, evB));
     return 0;
   };
