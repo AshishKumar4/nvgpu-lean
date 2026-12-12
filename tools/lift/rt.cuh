@@ -976,17 +976,20 @@ __device__ __forceinline__ uint32_t mapBits(const uint8_t* p, int at, int w) {
   return (uint32_t)((leAt(p, at / 8, 8) >> (at % 8)) & ((1ull << w) - 1));
 }
 
-// `TensorMap.decode` for a tiled map with a 16-byte swizzle atomicity: the address, rank − 1 (bits
-// 68–70), element type (71–74, tf32 flag 80), interleave (75–76), swizzle mode (77–78), strides in
-// 16-byte units (96 on, high bits 224 on), dimensions − 1 (256 on), element strides − 1 (416 on),
-// box dimension 0 − 1 (440) and 1–4 (448 on); an im2col map (bit 64) is refused.
+// `TensorMap.decode` for a tiled map: the address, rank − 1 (bits 68–70), element type (71–74, tf32
+// flag 80), interleave (75–76), swizzle mode (77–78) and atomicity (83–85; the 96-byte flag 86 is
+// refused, as the engine's `swizzleOf?`), strides in 16-byte units (96 on, high bits 224 on), dimensions
+// − 1 (256 on), element strides − 1 (416 on), box dimension 0 − 1 (440) and 1–4 (448 on); an im2col map
+// (bit 64) is refused. `swizzle`: 0 none, 1–3 the 32-, 64-, 128-byte modes, 4–6 the 128-byte mode with a
+// 32-byte, 32-byte-flip-8 and 64-byte atomicity (`Swizzle`'s order).
 __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   TensorMapView m;
   // Element bytes by code: u8 u16 u32 s32 u64 s64 f16 f32 f32.ftz f64 bf16.
   const int esz[] = {1, 2, 4, 4, 8, 8, 2, 4, 4, 8, 2, 0, 0, 0, 0, 0};
   uint32_t dt = mapBits(p, 71, 4);
-  m.ok = mapBits(p, 75, 2) == 0 && mapBits(p, 83, 4) == 0 && mapBits(p, 64, 1) == 0;
-  m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.swizzle = (int)mapBits(p, 77, 2); m.dt = (int)dt;
+  const uint32_t mode = mapBits(p, 77, 2), atom = mapBits(p, 83, 3);
+  m.ok = mapBits(p, 75, 2) == 0 && mapBits(p, 86, 1) == 0 && mapBits(p, 64, 1) == 0 && (atom == 0 || (mode == 3 && atom <= 3));
+  m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.swizzle = atom ? (int)(3 + atom) : (int)mode; m.dt = (int)dt;
   m.addr = leAt(p, 0, 8);
   for (int i = 0; i < 5; ++i) m.dims[i] = (uint64_t)mapBits(p, 256 + 32 * i, 32) + 1;
   for (int i = 0; i < 4; ++i)
@@ -1007,16 +1010,21 @@ __device__ inline TensorMapView mapAt(const Ctx& x, uint64_t a) {
   return m;
 }
 
-// `Swizzle.apply` for a tensor map's modes (none, 32B, 64B, 128B).
+// `Swizzle.apply` for a tensor map's modes (`decodeMap`'s `swizzle`).
 __device__ __forceinline__ uint32_t tmaSwizzle(int mode, uint32_t a) {
   uint32_t line = a >> 7;
   switch (mode) {
     case 1: return a ^ ((line & 1u) << 4);
     case 2: return a ^ ((line & 3u) << 4);
     case 3: return a ^ ((line & 7u) << 4);
+    case 4: return a ^ ((line & 3u) << 5);
+    case 5: return a ^ ((line & 3u) << 5) ^ ((line & 1u) << 3);
+    case 6: return a ^ ((line & 1u) << 6);
     default: return a;
   }
 }
+// `Swizzle.span`: the bytes a mode permutes within.
+__device__ __forceinline__ uint32_t swizzleSpan(int mode) { return mode == 0 ? 0u : mode < 3 ? 16u << mode : 128u; }
 
 // A box's shape (`TensorMap.tile`): its rows (every dimension past the first) of `rowBytes`, `pitch`
 // apart in shared memory: the row's bytes, or the swizzle's span when that is wider (`TensorMap.rowPitch`).
@@ -1026,7 +1034,7 @@ __device__ inline BoxShape boxShape(const TensorMapView& m) {
   BoxShape b;
   for (int i = 0; i < 5; ++i) b.cnt[i] = i < m.rank ? (m.box[i] + m.es[i] - 1) / (m.es[i] ? m.es[i] : 1) : 1;
   b.rowBytes = b.cnt[0] * m.esz;
-  b.pitch = max(b.rowBytes, m.swizzle ? 16u << m.swizzle : 0u);
+  b.pitch = max(b.rowBytes, swizzleSpan(m.swizzle));
   b.rows = 1;
   for (int i = 1; i < m.rank; ++i) b.rows *= b.cnt[i];
   return b;
@@ -1860,7 +1868,7 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
   auto unit = [&](uint32_t row, uint32_t b0, bool inb, int64_t base) {
     const uint32_t nb = min(16u, bs.rowBytes - b0), lin = off0 + row * bs.pitch + b0;
     const int64_t x0 = (int64_t)j.c[0] + b0 / m.esz, x1 = x0 + nb / m.esz;
-    if (inb && x0 >= 0 && x1 <= (int64_t)m.dims[0] && (lin & 15) == 0) {
+    if (inb && x0 >= 0 && x1 <= (int64_t)m.dims[0] && (lin & 15) == 0 && m.swizzle != 5) {
       uint8_t* g = gptr(x, (uint64_t)(base + x0 * m.esz));
       const uint32_t off = tmaSwizzle(m.swizzle, lin);
       if (j.kind == 0) each([&](uint8_t* w) { copy16(w + off, g, nb); });
@@ -1891,7 +1899,7 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
       const uint32_t lin = off0 + row * bs.pitch;
       const int64_t x0 = j.c[0], x1 = x0 + bs.rowBytes / m.esz;
       uint8_t* g = inb ? gptr(x, (uint64_t)(base + x0 * m.esz)) : nullptr;
-      if (inb && x0 >= 0 && x1 <= (int64_t)m.dims[0] && (lin & 15) == 0 && bs.rowBytes % 16 == 0 && units <= 16 &&
+      if (inb && x0 >= 0 && x1 <= (int64_t)m.dims[0] && (lin & 15) == 0 && bs.rowBytes % 16 == 0 && units <= 16 && m.swizzle != 5 &&
           ((uintptr_t)g & 15) == 0) {
         uint4 v[16];
 #pragma unroll
