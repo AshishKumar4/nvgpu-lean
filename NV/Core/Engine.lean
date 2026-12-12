@@ -592,7 +592,9 @@ structure ConstLayout where
   /-- 64-bit words holding the parameter block's address in device memory (`cvta.param`: the
   word at 0x198 on sm_90a, 0x348 on sm_100a and sm_120a), and words holding constant bank 0's address (the parameter block's less `paramBase`:
   sm_80's `cvta.param` adds the offset in the bank to the word at 0x40; sm_90a's cuBLAS kernels
-  (`nvjet_*`) add a `__grid_constant__` tensor map's offset in the bank to the word at 0xc0). -/
+  (`nvjet_*`) add a `__grid_constant__` tensor map's offset in the bank to the word at 0xc0, sm_100a's
+  to the word at 0x110: cuBLASLt's block-scaled 2-CTA kernel stores its output through bank offset
+  0x6c0, inside the parameter block, which read as an address past 0 named an all-zero map). -/
   paramAddr : List Nat := []
   bankAddr : List Nat := []
   /-- A 64-bit word holding the shared window's base (`cvta.shared` on sm_80, at 0x18; later
@@ -602,7 +604,7 @@ structure ConstLayout where
 def ConstLayout.ofSm : Nat → ConstLayout
   | 100 | 103 | 120 =>
     { ntid := 0x360, nctaid := 0x370, stack := 0x37c, dynSmem := 0x2ac, reservedSmem := 0x16c,
-      clusterTables := some (0x2a0, 0x2c0, 0x36c), paramAddr := [0x348] }
+      clusterTables := some (0x2a0, 0x2c0, 0x36c), paramAddr := [0x348], bankAddr := [0x110] }
   | 80 => { ntid := 0x0, nctaid := 0xc, stack := 0x28, dynSmem := 0x2c, reservedSmem := 0x114,
             bankAddr := [0x40], sharedWindow := some 0x18 }
   | _ => { ntid := 0x0, nctaid := 0xc, stack := 0x28, dynSmem := 0x2c, reservedSmem := 0x114,
