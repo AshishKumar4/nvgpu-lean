@@ -2196,7 +2196,7 @@ def f_utma(i):
         call = (f"tmaLoad(ctx, _m, _c, _s, UR({a + 1}), 0u, lane, warp)" if load
                 else "tmaStore(ctx, _m, _c, _s, lane, warp)")
         return (f"if (lane == __ffs(__EXEC__) - 1) {{ TensorMapView _m = mapAt(ctx, U64(UR({b}), UR({b + 1}))); "
-                f"const uint32_t _p = max(boxShape(_m).rowBytes, _m.swizzle ? 16u << _m.swizzle : 0u); "
+                f"const uint32_t _p = boxShape(_m).pitch; "
                 f"for (int _j = 0; _j < 4; ++_j) {{ int32_t _c[5] = {{(int32_t)UR({c0}), (int32_t)UR({c0 + 1} + _j), 0, 0, 0}}; "
                 f"const uint32_t _s = UR({a}) + _j * _p; {call}; }} }}")
     coords = ", ".join(f"(int32_t)UR({c0 + j})" for j in range(dims))

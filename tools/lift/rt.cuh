@@ -1011,13 +1011,15 @@ __device__ __forceinline__ uint32_t tmaSwizzle(int mode, uint32_t a) {
   }
 }
 
-// A box's shape (`TensorMap.tile`): its rows (every dimension past the first) of `rowBytes`.
-struct BoxShape { uint32_t cnt[5]; uint32_t rowBytes, rows; };
+// A box's shape (`TensorMap.tile`): its rows (every dimension past the first) of `rowBytes`, `pitch`
+// apart in shared memory: the row's bytes, or the swizzle's span when that is wider (`TensorMap.rowPitch`).
+struct BoxShape { uint32_t cnt[5]; uint32_t rowBytes, rows, pitch; };
 
 __device__ inline BoxShape boxShape(const TensorMapView& m) {
   BoxShape b;
   for (int i = 0; i < 5; ++i) b.cnt[i] = i < m.rank ? (m.box[i] + m.es[i] - 1) / (m.es[i] ? m.es[i] : 1) : 1;
   b.rowBytes = b.cnt[0] * m.esz;
+  b.pitch = max(b.rowBytes, m.swizzle ? 16u << m.swizzle : 0u);
   b.rows = 1;
   for (int i = 1; i < m.rank; ++i) b.rows *= b.cnt[i];
   return b;
@@ -1849,7 +1851,7 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
   // move when whole, else element by element (`TensorMap.tile`: elements outside the tensor read
   // as zeros and are not stored; the swizzle permutes whole 16-byte units).
   auto unit = [&](uint32_t row, uint32_t b0, bool inb, int64_t base) {
-    const uint32_t nb = min(16u, bs.rowBytes - b0), lin = off0 + row * bs.rowBytes + b0;
+    const uint32_t nb = min(16u, bs.rowBytes - b0), lin = off0 + row * bs.pitch + b0;
     const int64_t x0 = (int64_t)j.c[0] + b0 / m.esz, x1 = x0 + nb / m.esz;
     if (inb && x0 >= 0 && x1 <= (int64_t)m.dims[0] && (lin & 15) == 0) {
       uint8_t* g = gptr(x, (uint64_t)(base + x0 * m.esz));
@@ -1861,7 +1863,7 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
     for (uint32_t e = b0 / m.esz; e < (b0 + nb) / m.esz; ++e) {
       const int64_t xe = (int64_t)j.c[0] + e;
       const bool in = inb && xe >= 0 && xe < (int64_t)m.dims[0];
-      const uint32_t off = tmaSwizzle(m.swizzle, off0 + row * bs.rowBytes + e * m.esz);
+      const uint32_t off = tmaSwizzle(m.swizzle, off0 + row * bs.pitch + e * m.esz);
       uint8_t* g = in ? gptr(x, (uint64_t)(base + xe * m.esz)) : nullptr;
       for (int b = 0; b < m.esz; ++b) {
         if (j.kind == 0) {
@@ -1879,7 +1881,7 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
     for (uint32_t row = row0; row < row0 + rows; ++row) {
       int64_t base;
       const bool inb = boxRow(m, bs, j.c, row, &base);
-      const uint32_t lin = off0 + row * bs.rowBytes;
+      const uint32_t lin = off0 + row * bs.pitch;
       const int64_t x0 = j.c[0], x1 = x0 + bs.rowBytes / m.esz;
       uint8_t* g = inb ? gptr(x, (uint64_t)(base + x0 * m.esz)) : nullptr;
       if (inb && x0 >= 0 && x1 <= (int64_t)m.dims[0] && (lin & 15) == 0 && bs.rowBytes % 16 == 0 && units <= 16 &&
@@ -2434,7 +2436,7 @@ static __device__ __noinline__ void tmaRed(const Ctx& x, const TensorMapView& m,
       const int64_t xe = (int64_t)coords[0] + e;
       if (xe < 0 || xe >= (int64_t)m.dims[0]) continue;
       uint8_t* g = gptr(x, (uint64_t)(base + xe * m.esz));
-      const uint8_t* s = own + tmaSwizzle(m.swizzle, off0 + row * b.rowBytes + e * m.esz);
+      const uint8_t* s = own + tmaSwizzle(m.swizzle, off0 + row * b.pitch + e * m.esz);
       switch (m.dt) {
         case 2: redElem<unsigned>((unsigned*)g, *(const unsigned*)s, op); break;
         case 3:
