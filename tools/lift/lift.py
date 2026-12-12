@@ -411,6 +411,8 @@ def f_bra(i):
 # call (RET_SITES, set by `main`).
 RET_SITES = set()
 CODE_OFFSET = 0
+# The module's external functions by address (the export's `externs`), which `CALL.ABS Rn` reaches.
+EXTERNS = {}
 # An indirect branch's targets (`BRX`), by its pc: the instructions its jump table can name, a word of
 # a constant bank (where ptxas puts a switch's table) that lands on one (`brx_sites`).
 BRX_SITES = {}
@@ -420,10 +422,18 @@ BRX_SITES = {}
 def f_call(i):
     t = i["ops"][0]
     if "ABS" in i["mods"] and t["k"] == "reg":
-        # `CALL.ABS.NOINC Rn`: a call to one of the module's external functions (`printf`'s
-        # `vprintf`, the device runtime's), which the lifted kernel does not make: the launch faults
-        # when a thread reaches one (the assertion paths that hold them seldom run).
-        return split(i, [], "{ atomicOr(&FAULT, 128u); LIFT_EXIT }")
+        # `CALL.ABS.NOINC Rn`: a call to one of the module's external functions. The device runtime's
+        # `cudaGraphSetConditional(handle, value)` stores R6 to the handle's word at R4:R5 (`Sem`'s
+        # `setConditional`; XLA's while loops in a CUDA graph set their condition so); any other
+        # (`printf`'s `vprintf`) the lifted kernel does not make: the launch faults when a thread
+        # reaches one (the assertion paths that hold them seldom run).
+        fault = "{ atomicOr(&FAULT, 128u); LIFT_EXIT }"
+        sc = next((a for a, n in EXTERNS.items() if n == "cudaGraphSetConditional"), None)
+        if sc is None:
+            return split(i, [], fault)
+        r = t["r"]["i"]
+        return split(i, [], f"if (U64(r[{r}], r[{r + 1}]) == {sc:#x}ull) *(volatile uint32_t*)G(U64(r[4], r[5])) = r[6]; "
+                            f"else {fault}")
     if t["k"] != "target" or not ({"REL", "ABS"} & set(i["mods"])):
         raise Lift("CALL form")
     return split(i, [], f"goto L_{t['pc']:x};")
@@ -2245,6 +2255,7 @@ def main():
     global HAS_BREAK, CODE_OFFSET
     HAS_BREAK = any(i["op"] == "BREAK" for i in prog)
     CODE_OFFSET = meta.get("codeOffset", 0)
+    EXTERNS.update({int(a): n for a, n in meta.get("externs", {}).items()})
     BANKS.update({int(b): ws for b, ws in meta.get("banks", {}).items()})
     bank_layout(meta)
     RET_SITES.update(i["pc"] + 16 for i in prog if i["op"] == "CALL")

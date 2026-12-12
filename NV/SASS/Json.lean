@@ -44,6 +44,10 @@ def kernelLines (k : Kernel) : Array String :=
     -- The kernel's place in its module's code: a relocatable module's return addresses (`RET.ABS`)
     -- and `LEPC`'s are code addresses, this plus the offset in the kernel.
     s!"\"codeOffset\":{k.codeOffset}," ++
+    -- The module's external functions a `CALL.ABS` reaches, by address (`Sem`'s `externs`): the lift
+    -- makes the device runtime's `cudaGraphSetConditional`. Absent when the module has none.
+    (if k.externs.isEmpty then "" else
+      s!"\"externs\":\{{",".intercalate (k.externs.toList.map fun (a, n) => s!"\"{a}\":{jstr n}")}}," ) ++
     -- The kernel's own constant banks (bank 0 is the launch's), as words.
     s!"\"banks\":\{{",".intercalate (k.banks.toList.filter (·.1 != 0) |>.map fun (b, ws) =>
       s!"\"{b}\":[{",".intercalate (ws.toList.map toString)}]")}}}"] ++
