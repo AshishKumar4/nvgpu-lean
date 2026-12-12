@@ -95,7 +95,7 @@ theorem tile_box2 {m : TensorMap} {d0 d1 st R : Nat} (hv : m.invalid? = none)
     (hoob : m.oobFill = .none) {c0 c1 : Int} {smem : Nat} (hs : smem % 16 = 0)
     (h0 : 0 ≤ c0) (h0' : c0 + 64 ≤ d0) (h1 : 0 ≤ c1) (h1' : c1 + R ≤ d1) :
     m.tile #[c0, c1] smem = .ok (box2 m R c0 c1 smem).toArray := by
-  simp [TensorMap.tile, hv, hil, hdt, hr, hgd, hbox, hes, hgs, hoob, hs, TensorMap.boxCount,
+  simp [TensorMap.tile, TensorMap.tileBytes, hv, hil, hdt, hr, hgd, hbox, hes, hgs, hoob, hs, TensorMap.boxCount,
     TensorMap.rowPitch, Nat.max_eq_left m.swizzle.span_le]
   have hrows : (List.foldl (fun acc i => if i = 0 then acc else acc *
       if i < 2 then (#v[64, R, 1, 1, 1][i]! + #v[1, 1, 1, 1, 1][i]! - 1) / max #v[1, 1, 1, 1, 1][i]! 1

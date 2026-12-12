@@ -963,6 +963,7 @@ __device__ inline void mbExch(const Ctx& x, uint32_t a, uint64_t v) {
 struct TensorMapView {
   uint64_t addr; uint64_t dims[5]; uint64_t strides[4]; uint32_t box[5]; uint32_t es[5];
   int rank; int esz; int swizzle; int dt; bool ok;  // dt: the element type's code (`decodeMap`)
+  int pack0;  // 4-bit elements a byte in dimension 0: 2 for the dense 4-bit type, else 1
 };
 
 __device__ __forceinline__ uint64_t leAt(const uint8_t* p, int off, int bytes) {
@@ -981,11 +982,13 @@ __device__ __forceinline__ uint32_t mapBits(const uint8_t* p, int at, int w) {
 // refused, as the engine's `swizzleOf?`), strides in 16-byte units (96 on, high bits 224 on), dimensions
 // − 1 (256 on), element strides − 1 (416 on), box dimension 0 − 1 (440) and 1–4 (448 on); an im2col map
 // (bit 64) is refused. `swizzle`: 0 none, 1–3 the 32-, 64-, 128-byte modes, 4–6 the 128-byte mode with a
-// 32-byte, 32-byte-flip-8 and 64-byte atomicity (`Swizzle`'s order).
+// 32-byte, 32-byte-flip-8 and 64-byte atomicity (`Swizzle`'s order). The dense 4-bit type (code 11,
+// 16 values in 8 bytes in both memories) is its bytes: dimension 0's size, box and coordinates halved
+// (`TensorMap.byteView`); the padded packed types (12, 13) are refused.
 __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   TensorMapView m;
   // Element bytes by code: u8 u16 u32 s32 u64 s64 f16 f32 f32.ftz f64 bf16.
-  const int esz[] = {1, 2, 4, 4, 8, 8, 2, 4, 4, 8, 2, 0, 0, 0, 0, 0};
+  const int esz[] = {1, 2, 4, 4, 8, 8, 2, 4, 4, 8, 2, 1, 0, 0, 0, 0};
   uint32_t dt = mapBits(p, 71, 4);
   const uint32_t mode = mapBits(p, 77, 2), atom = mapBits(p, 83, 3);
   // Atomicity codes as `swizzleOf?`: 4 and 1 the 32-byte, 2 its flip-8 form, 3 the 64-byte.
@@ -1000,6 +1003,11 @@ __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   m.box[0] = mapBits(p, 440, 8) + 1;
   for (int i = 1; i < 5; ++i) m.box[i] = mapBits(p, 448 + 8 * (i - 1), 8) + 1;
   for (int i = 0; i < 5; ++i) m.es[i] = mapBits(p, 416 + 3 * i, 3) + 1;
+  m.pack0 = dt == 11 ? 2 : 1;
+  if (m.pack0 == 2) {
+    if (m.dims[0] % 2 != 0 || m.box[0] % 2 != 0) m.ok = false;
+    m.dims[0] /= 2; m.box[0] /= 2;
+  }
   if (m.es[0] != 1 || m.esz == 0 || m.rank > 5) m.ok = false;
   return m;
 }
@@ -2382,6 +2390,16 @@ static __device__ __noinline__ void utcshift(const Ctx& x, uint32_t dst, bool pa
 // `UTMALDG`: the box into shared memory at `smem` (zeros outside the tensor), of this CTA or, with
 // bit 16 of `ranks` (`.MULTICAST`), of each cluster rank its bits 0-15 name, at `smem`'s offset; then
 // a complete-tx of its bytes on the mbarrier at `mbar` (at its offset in each). Issued by one lane.
+// A copy's coordinates in the map's byte view (`decodeMap`): dimension 0's halved for the dense
+// 4-bit type, an odd one (a box starting mid-byte) a fault.
+__device__ inline bool mapCoords(const Ctx& x, const TensorMapView& m, const int32_t* coords, int32_t* c) {
+  for (int i = 0; i < 5; ++i) c[i] = coords[i];
+  if (m.pack0 == 1) return true;
+  if (coords[0] % 2 != 0) { atomicOr(x.fault, 8u); return false; }
+  c[0] = coords[0] / 2;
+  return true;
+}
+
 static __device__ __noinline__ void tmaLoad(const Ctx& x, const TensorMapView& m, const int32_t* coords, uint32_t smem,
                                uint32_t mbar, uint32_t ranks, uint32_t lane, uint32_t warp) {
   if (!m.ok) return;
@@ -2391,7 +2409,7 @@ static __device__ __noinline__ void tmaLoad(const Ctx& x, const TensorMapView& m
   j.tasks = (b.rows + rowsPerTask(b) - 1) / rowsPerTask(b);
   CopyJob& c = j.copy;
   c.m = m; c.kind = 0; c.smem = smem; c.ranks = ranks;
-  for (int i = 0; i < 5; ++i) c.c[i] = coords[i];
+  if (!mapCoords(x, m, coords, c.c)) return;
   runJob(x, j, warp, 0, 1, 1u << lane, [] {}, (uint32_t*)nullptr, true, [](unsigned long long) {});
   __threadfence();
   const int64_t bytes = (int64_t)b.rows * b.rowBytes;
@@ -2432,7 +2450,7 @@ static __device__ __noinline__ void tmaStore(const Ctx& x, const TensorMapView& 
   j.tasks = (b.rows + rowsPerTask(b) - 1) / rowsPerTask(b);
   CopyJob& c = j.copy;
   c.m = m; c.kind = 1; c.smem = smem; c.ranks = 0;
-  for (int i = 0; i < 5; ++i) c.c[i] = coords[i];
+  if (!mapCoords(x, m, coords, c.c)) return;
   runJob(x, j, warp, 0, 1, 1u << lane, [] {}, (uint32_t*)nullptr, true, [](unsigned long long) {});
   __threadfence();
 }
@@ -2444,6 +2462,7 @@ static __device__ __noinline__ void tmaStore(const Ctx& x, const TensorMapView& 
 static __device__ __noinline__ void tmaRed(const Ctx& x, const TensorMapView& m, const int32_t* coords, uint32_t smem,
                                            int op) {
   if (!m.ok) return;
+  if (m.pack0 != 1) { atomicOr(x.fault, 8u); return; }
   const BoxShape b = boxShape(m);
   const uint32_t off0 = smem & 0xffffffu;
   const uint8_t* own = sharedAt(x, smem) - off0;

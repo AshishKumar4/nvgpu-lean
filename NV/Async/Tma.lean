@@ -90,10 +90,14 @@ when that is wider ("if the swizzle width exceeds the inner dimension, ensure th
 memory is allocated to accommodate the full swizzle width", `cuda-guide-async` §4.13.2.2.5). -/
 def rowPitch (m : TensorMap) (rowBytes : Nat) : Nat := max rowBytes m.swizzle.span
 
-/-- The pieces of the tiled-mode box at `coords` (`.s32` each, dimension 0 first) whose shared
-image starts at `smem`. Interleaved layouts, packed types and the OOB-NaN fill are not modelled
-yet and are errors, as are maps the driver would reject. -/
-def tile (m : TensorMap) (coords : Array Int) (smem : Nat) : Except String (Array Piece) := do
+/-- The dense 4-bit type (`u4x16Align8`: 16 values in 8 bytes, in global and shared memory alike)
+as bytes: dimension 0's size and box halved. -/
+def byteView (m : TensorMap) : TensorMap :=
+  { m with dtype := .u8, globalDim := m.globalDim.set! 0 (m.globalDim[0]! / 2),
+           boxDim := m.boxDim.set! 0 (m.boxDim[0]! / 2) }
+
+/-- `tile` for a map of whole-byte elements. -/
+def tileBytes (m : TensorMap) (coords : Array Int) (smem : Nat) : Except String (Array Piece) := do
   if let some e := m.invalid? then throw s!"tensor map: {e}"
   if m.interleave != .none then throw "interleaved tensor maps are not modelled yet"
   let some esz := m.dtype.bytes? | throw s!"tensor-map type {repr m.dtype} is not modelled yet"
@@ -137,6 +141,18 @@ def tile (m : TensorMap) (coords : Array Int) (smem : Nat) : Except String (Arra
   if m.oobFill != .none && out.any (·.global.isNone) then
     throw "the OOB-NaN fill is not modelled yet"
   return out
+
+/-- The pieces of the tiled-mode box at `coords` (`.s32` each, dimension 0 first) whose shared
+image starts at `smem`; a dense 4-bit map's as its bytes' (`byteView`), its box and dimension-0
+coordinate whole bytes. Interleaved layouts, the padded packed types and the OOB-NaN fill are not
+modelled yet and are errors, as are maps the driver would reject. -/
+def tile (m : TensorMap) (coords : Array Int) (smem : Nat) : Except String (Array Piece) := do
+  if m.dtype.bytes?.isSome || m.dtype != .u4x16Align8 then return ← tileBytes m coords smem
+  if let some e := m.invalid? then throw s!"tensor map: {e}"
+  if m.boxDim[0]! % 2 != 0 then throw s!"a 4-bit box of {m.boxDim[0]!} elements: not whole bytes"
+  let some x0 := coords[0]? | throw "no coordinates for a tensor map"
+  if x0 % 2 != 0 then throw s!"a 4-bit box at element {x0}: not on a byte"
+  tileBytes (byteView m) (coords.modify 0 (· / 2)) smem
 
 /-- `.tile::gather4` (PTX ISA §5.5.3.4): four rows of a 2D tensor, row `ys[j]` from column `x` on
 for the box's dimension-0 length, as rows 0 to 3 of one tile at `smem` (each a one-row box, at
