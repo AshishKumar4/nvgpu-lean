@@ -886,8 +886,10 @@ __device__ inline uint64_t mbApply(uint64_t old, int kind, uint32_t n, int64_t t
 // reads while the kernel runs (`lift_mblog`, null: none kept; `lift_mbcount` counts them).
 struct MbEvent { unsigned long long at, word; int32_t tx; uint16_t kind, n; uint32_t block, thread; };
 constexpr uint32_t MB_LOG = 1u << 16;
-__device__ MbEvent* lift_mblog;
-__device__ unsigned lift_mbcount;
+}  // namespace lift
+extern "C" __device__ __attribute__((used)) lift::MbEvent* lift_mblog;
+extern "C" __device__ __attribute__((used)) unsigned lift_mbcount;
+namespace lift {
 
 __device__ inline uint64_t mbAtomic(unsigned long long* w, int kind, uint32_t n, int64_t tx, bool drop, uint32_t* fault) {
   unsigned long long old = *(volatile unsigned long long*)w, assumed, now;

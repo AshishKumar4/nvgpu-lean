@@ -130,8 +130,10 @@ static int loadKernel(const std::string& cubin, Kernel* k) {
   // Tensor memory only for a kernel that says it uses it (`lift_tmem`).
   CUdeviceptr tm;
   k->tmem = cuModuleGetGlobal(&tm, &n, m, "lift_tmem") == CUDA_SUCCESS;
-  CU(cuModuleGetGlobal(&k->mblog, &n, m, "lift_mblog"));
-  CU(cuModuleGetGlobal(&k->mbcount, &n, m, "lift_mbcount"));
+  // The mbarrier log's pointer and count (NVGPU_LEAN_ACCEL_TRACE), when the cubin has them.
+  if (cuModuleGetGlobal(&k->mblog, &n, m, "lift_mblog") != CUDA_SUCCESS ||
+      cuModuleGetGlobal(&k->mbcount, &n, m, "lift_mbcount") != CUDA_SUCCESS)
+    k->mblog = k->mbcount = 0;
   return 0;
 }
 
@@ -333,8 +335,10 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     static lift::MbEvent* mbHost = nullptr;
     if (!mbHost) CK(cudaHostAlloc((void**)&mbHost, sizeof(lift::MbEvent) * lift::MB_LOG, cudaHostAllocMapped));
     lift::MbEvent* dm; CK(cudaHostGetDevicePointer((void**)&dm, mbHost, 0));
-    CU(cuMemcpyHtoD(k.mblog, &dm, sizeof dm));
-    mbEvents = mbHost;
+    if (k.mblog) {
+      CU(cuMemcpyHtoD(k.mblog, &dm, sizeof dm));
+      mbEvents = mbHost;
+    }
   }
   // What a run writes before its launch, staged in pinned memory and uploaded with one asynchronous
   // copy (`run`): the constant block with a zero tail (a tensor map read from the parameter block's last
@@ -400,7 +404,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       CK(cudaGetLastError());
     }
     if (dTmem) CK(cudaMemsetAsync(dTmem, 0, lift::TMEM_BYTES * ctas, 0));
-    if (traceHost) CU(cuMemsetD32Async(k.mbcount, 0, 1, 0));
+    if (traceHost && k.mbcount) CU(cuMemsetD32Async(k.mbcount, 0, 1, 0));
     // The pool empty: no job published (no ring entry's position matches), every slot at generation 0.
     CK(cudaMemsetAsync(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), 0));
     CK(cudaMemsetAsync(dRing, 0xff, 8ull * ctx.ringSize, 0));
@@ -441,7 +445,10 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
           // Each mbarrier a stuck warp last waited on: the operations on it, in the order they took effect
           // (`MbEvent`; the log holds the launch's first MB_LOG).
           unsigned nEv = 0;
-          CU(cuMemcpyDtoH(&nEv, k.mbcount, 4));
+          if (k.mbcount) {
+            CK(cudaMemcpyAsync(&nEv, (void*)k.mbcount, 4, cudaMemcpyDeviceToHost, side));
+            CK(cudaStreamSynchronize(side));
+          }
           std::map<unsigned long long, int> stuck;
           for (uint64_t w = 0; w < traceWarps; ++w) {
             const uint32_t* e = tr + lift::TRACE_WORDS * w;
