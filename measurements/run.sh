@@ -10,17 +10,50 @@
 # another part, or at an SM clock more than 2% from the one a case simulates.
 #
 # Results generated here are new measurements of this machine. They reproduce no earlier receipt.
+#
+# A machine without the Lean toolchain or nvcc runs the calibration package instead (the bundle
+# release's nvgpu-lean-calibration.tar.gz, made by `measurements/run.sh --package FILE`): its
+# manifest and its benches built for every case's target, with this script. `PREBUILT=DIR` takes the
+# benches from DIR (named `<bench>-<target>`) and the manifest from DIR/manifest.
 set -eu
+if [ "${1:-}" = --package ]; then
+  # The calibration package: the manifest, each bench built as the cases' flags say, and this script.
+  # A machine without a GPU driver links the benches against the emulated driver's libcuda.so.1
+  # (tools/cudadev/build.sh's; LIBCUDA_DIR), whose every entry point the real one has: they load the
+  # real driver where they run.
+  out=${2:?usage: measurements/run.sh --package FILE}
+  nvcc=${NVCC:-nvcc}
+  stub=${LIBCUDA_DIR:-.lake/build/cudadev}
+  pkg=$(mktemp -d)
+  trap 'rm -rf "$pkg"' EXIT
+  mkdir -p "$pkg/calibration"
+  lake exe calibrate --manifest > "$pkg/calibration/manifest"
+  while read -r file src arch flags; do
+    bin="$pkg/calibration/$(basename "$src" .cu)-$arch"
+    flags=$(echo $flags | sed 's/-arch=sm_\([0-9]*a\)/-gencode arch=compute_\1,code=sm_\1/')
+    [ -x "$bin" ] || "$nvcc" $flags -o "$bin" "$src" -L"$stub" -l:libcuda.so.1
+  done < "$pkg/calibration/manifest"
+  "$nvcc" --version | sed -n 's/.*release \([0-9.]*\).*/\1/p' > "$pkg/calibration/nvcc-version"
+  cp "$0" "$pkg/calibration/run.sh"
+  tar czf "$out" -C "$pkg" calibration
+  exit 0
+fi
 part=${1:?usage: measurements/run.sh PART DIR}
 dir=${2:?usage: measurements/run.sh PART DIR}
+prebuilt=${PREBUILT:-}
 nvcc=${NVCC:-nvcc}
 mkdir -p "$dir/$part/out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1 | tr ' ' '_')
 driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
-nvccv=$("$nvcc" --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')
-lake exe calibrate --manifest | awk -v p="$part/" 'index($1, p) == 1' > "$work/manifest"
+if [ -n "$prebuilt" ]; then
+  nvccv=$(cat "$prebuilt/nvcc-version")
+  awk -v p="$part/" 'index($1, p) == 1' "$prebuilt/manifest" > "$work/manifest"
+else
+  nvccv=$("$nvcc" --version | sed -n 's/.*release \([0-9.]*\).*/\1/p')
+  lake exe calibrate --manifest | awk -v p="$part/" 'index($1, p) == 1' > "$work/manifest"
+fi
 [ -s "$work/manifest" ] || { echo "no calibration case reads results of part $part"; exit 1; }
 # A file the cases read under more than one bench came from a combined run: listed, not generated.
 cut -d' ' -f1 "$work/manifest" | sort | uniq -d > "$work/several"
@@ -33,7 +66,11 @@ while read -r file src arch flags; do
   # An architecture-specific target (`-arch=sm_100a`) as its SASS alone: CUDA 13's nvcc also embeds generic PTX for
   # the `-arch` shorthand (compute_100), which cannot hold the target's own instructions (tcgen05): ptxas refuses it.
   flags=$(echo $flags | sed 's/-arch=sm_\([0-9]*a\)/-gencode arch=compute_\1,code=sm_\1/')
-  [ -x "$bin" ] || "$nvcc" $flags -o "$bin" "$src" -lcuda
+  if [ -n "$prebuilt" ]; then
+    bin="$prebuilt/$(basename "$src" .cu)-$arch"
+  else
+    [ -x "$bin" ] || "$nvcc" $flags -o "$bin" "$src" -lcuda
+  fi
   # The clocks while the bench runs: sampled once a second, the median kept.
   ( while true; do nvidia-smi --query-gpu=clocks.sm,clocks.mem --format=csv,noheader,nounits | head -1; sleep 1; done ) > "$work/clocks" &
   sampler=$!

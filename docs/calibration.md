@@ -39,6 +39,14 @@ measurements/run.sh PART DIR      # e.g. measurements/run.sh gh200 results
 that produces each. It builds every bench with the flags `calibrate` compiles it with and runs it
 with no arguments. It writes `DIR/PART/out/FILE` as one metadata line followed by the bench's output.
 
+A GPU machine without Lean or nvcc measures from the calibration package instead: the manifest and
+every bench built for its cases' targets, with `run.sh` (`measurements/run.sh --package FILE`; the
+`calibration` workflow publishes one for a commit as the release `calibration-<commit>`).
+
+```
+tar xzf nvgpu-lean-calibration.tar.gz && PREBUILT=calibration sh calibration/run.sh PART DIR
+```
+
 ```
 # nvgpu-lean results part=gh200 gpu=NVIDIA_GH200_480GB sm_clock_mhz=1830 mem_clock_mhz=2619 driver=... nvcc=13.0 flags=... date=... bench=...
 ```

@@ -1,0 +1,44 @@
+# The calibration package for a commit, on request (`gh workflow run calibration.yml --ref REF`): the
+# calibration benches built for every case's target with the pinned nvcc, their manifest and their
+# runner (measurements/run.sh --package), as a release of its own (calibration-<commit>). A GPU machine
+# measures with it alone: `tar xzf nvgpu-lean-calibration.tar.gz && PREBUILT=calibration
+# sh calibration/run.sh PART DIR`, needing neither Lean nor nvcc.
+name: calibration
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  calibration:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lean toolchain
+        run: |
+          curl -fsSL -o /tmp/elan.tgz https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  /tmp/elan.tgz" | sha256sum -c
+          tar xzf /tmp/elan.tgz -C /tmp && /tmp/elan-init -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cut -d: -f2 lean-toolchain)"
+      - uses: actions/cache@v4
+        with:
+          path: .lake/build
+          key: lake-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+          restore-keys: lake-${{ hashFiles('lean-toolchain') }}-
+      - name: CUDA compiler tools
+        run: sh tools/cuda/install.sh "$HOME/cuda"
+      - name: Emulated driver
+        # The benches link against its libcuda.so.1 (no driver here); they load the real one where they run.
+        run: CUDA="$HOME/cuda" sh tools/cudadev/build.sh > /dev/null
+      - name: Package
+        run: NVCC="$HOME/cuda/bin/nvcc" sh measurements/run.sh --package nvgpu-lean-calibration.tar.gz
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="calibration-${GITHUB_SHA::12}"
+          sha256sum nvgpu-lean-calibration.tar.gz | tee nvgpu-lean-calibration.tar.gz.sha256
+          gh release create "$tag" nvgpu-lean-calibration.tar.gz nvgpu-lean-calibration.tar.gz.sha256 \
+            --target "$GITHUB_SHA" --title "$tag" \
+            --notes "measurements/run.sh --package at $GITHUB_SHA: tar xzf nvgpu-lean-calibration.tar.gz && PREBUILT=calibration sh calibration/run.sh PART DIR"
