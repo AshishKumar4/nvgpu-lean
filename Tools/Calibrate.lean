@@ -1413,26 +1413,26 @@ def citation (dir : System.FilePath) (c : Case) : Except String (System.FilePath
   return (dir / rel, rel, n - h)
 
 /-- The measured value a case reproduces, from the results directory `dir`: the cited output line, past
-the file's own leading comment lines. A file with `run.sh`'s metadata must be from the case's part,
-and from its SM clock within 2% when the case sets one; a receipt without metadata is taken as the
-case's. -/
-def measured (dir : System.FilePath) (c : Case) : IO Float := do
+the file's own leading comment lines, and, for a case that sets an SM clock, the clock the file ran at
+when that is more than 2% off the case's (not compared: `run.sh`'s clock is a once-a-second sample, so
+an unlocked part's short bench may read its idle clock). A file with `run.sh`'s metadata must be from
+the case's part; a receipt without metadata is taken as the case's. -/
+def measured (dir : System.FilePath) (c : Case) : IO (Float × Option Nat) := do
   let (path, rel, n) ← IO.ofExcept (citation dir c)
   let lines ← IO.FS.lines path
+  let mut clock := none
   if let some md := (lines[0]?).bind metadata then
     let part := (rel.splitOn "/").headD ""
     if md.lookup "part" != some part then
       throw <| .userError s!"{path}: results from part {(md.lookup "part").getD "?"}, cited for {part}"
     if let some want := c.clockMHz then
       match (md.lookup "sm_clock_mhz").bind String.toNat? with
-      | some got =>
-        if (got.toFloat - want.toFloat).abs > 0.02 * want.toFloat then
-          throw <| .userError s!"{path}: measured at {got} MHz, the case at {want}"
+      | some got => if (got.toFloat - want.toFloat).abs > 0.02 * want.toFloat then clock := some got
       | none => throw <| .userError s!"{path}: no sm_clock_mhz in its metadata"
   let output := lines.toList.dropWhile (·.startsWith "#")
   let some line := output[n - 1]? | throw <| .userError s!"{path} has no output line {n}"
   let some v := lineValue line c.key | throw <| .userError s!"{c.out}: no {c.key}="
-  return v
+  return (v, clock)
 
 /-- A known gap (`--gaps FILE`, one JSON object a line): a case outside its tolerance for a reason
 recorded with it, up to its ceiling. -/
@@ -1579,9 +1579,15 @@ def main (args : List String) : IO UInt32 := do
   let mut pending := 0
   let mut gapsSeen := 0
   let mut outside := 0
+  let mut uncompared := 0
   for c in todo do
     let part := partOf c
     let some p := NV.Arch.parts.lookup part | throw <| .userError s!"no part {part}"
+    let (m, ranAt) ← measured dir c
+    if let some f := ranAt then
+      uncompared := uncompared + 1
+      IO.println s!"{c.out} {c.key}: not compared: measured at {f} MHz, the case at {c.clockMHz.getD 0}"
+      continue
     let p := match c.clockMHz with
       | some m => { p with clockMHz := { p.clockMHz with value := m } }
       | none => p
@@ -1592,7 +1598,6 @@ def main (args : List String) : IO UInt32 := do
         let ks ← compile work c.bench p.target.value
         benches := (key, ks) :: benches
         pure ks
-    let m ← measured dir c
     match c.run p ks with
     | .error e =>
       pending := pending + 1
@@ -1614,6 +1619,7 @@ def main (args : List String) : IO UInt32 := do
         | false, some g =>
           if overCeiling then s!"FAIL: a known gap past its ceiling: {g.reason}" else s!"known gap: {g.reason}"
         | true, some _ => "FAIL: within tolerance, a stale known gap"
-  IO.println s!"{todo.length} of {cases.length} cases checked: {pending} pending, {gapsSeen} known gaps, {outside} outside tolerance"
+  IO.println <| s!"{todo.length} of {cases.length} cases checked: {pending} pending, {gapsSeen} known gaps, " ++
+    s!"{outside} outside tolerance, {uncompared} measured at another clock"
   if todo.isEmpty then IO.eprintln "--only selects no case"
-  return if failed || todo.isEmpty || (strict && pending > 0) then 1 else 0
+  return if failed || todo.isEmpty || uncompared > 0 || (strict && pending > 0) then 1 else 0
