@@ -45,6 +45,15 @@ nvcc=${NVCC:-nvcc}
 mkdir -p "$dir/$part/out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# LOCK_MHZ=N: the SM clock locked at N MHz while the benches run (nvidia-smi -lgc, as root or through
+# sudo) and reset after. A part's cases simulate one clock (the A100's 1095 MHz); unlocked, it boosts
+# past it, and the comparison refuses files measured more than 2% away.
+if [ -n "${LOCK_MHZ:-}" ]; then
+  smi=nvidia-smi
+  [ "$(id -u)" = 0 ] || smi="sudo -n nvidia-smi"
+  $smi -lgc "$LOCK_MHZ,$LOCK_MHZ" >&2
+  trap 'rm -rf "$work"; $smi -rgc >&2 || true' EXIT
+fi
 gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1 | tr ' ' '_')
 driver=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
 if [ -n "$prebuilt" ]; then

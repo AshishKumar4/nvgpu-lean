@@ -76,6 +76,9 @@ int main() {
       if (s == 1 && m[1] == 2) continue;
       printf(" w%d=%.0f/%.0f/%.0f/%.0f/%.0f", s ? 4 : 0, median(v[s][0]), median(v[s][1]), median(v[s][2]), median(v[s][3]), median(v[s][4]));
     }
+    // Each warp's end alone, the value the calibration cases read (`schedCases`).
+    for (int s = 0; s < 2; ++s)
+      if (!(s == 1 && m[1] == 2)) printf(" w%d_end=%.0f", s ? 4 : 0, median(v[s][4]));
     printf("\n");
   }
   return 0;
