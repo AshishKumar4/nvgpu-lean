@@ -210,18 +210,22 @@ def dtypeOf? (code tf32 : Nat) : Option TmDType :=
   | 10, _ => some .bf16 | 11, _ => some .u4x16Align8 | 12, _ => some .u4x16Align16
   | 13, _ => some .u6x16Align16 | _, _ => none
 
-/-- A swizzle as the mode (bits 13–14) and the atomicity (bits 19–21). -/
+/-- A swizzle as the mode (bits 13–14) and the atomicity (bits 19–21). The 32-byte atomicity's
+code is 4, as cuBLASLt's own sm_100a output maps carry it (a 128-byte-swizzled f32 map with bit 85
+alone set, nvgpu-scaled-13's kept parameters); the others are not observed yet. -/
 def swizzleCode : Swizzle → Nat × Nat
   | .none => (0, 0) | .b32 => (1, 0) | .b64 => (2, 0) | .b128 => (3, 0)
-  | .b128Atom32 => (3, 1) | .b128Atom32Flip8 => (3, 2) | .b128Atom64 => (3, 3)
+  | .b128Atom32 => (3, 4) | .b128Atom32Flip8 => (3, 2) | .b128Atom64 => (3, 3)
 
 /-- The swizzle a mode and atomicity name; another atomicity than 16 bytes goes with 128-byte
-swizzling alone, and 96-byte swizzling (bit 22, sm_103a) is not modelled. -/
+swizzling alone, and 96-byte swizzling (bit 22, sm_103a) is not modelled. Atomicity 1 also reads as
+32 bytes (`tensormap.replace`'s value for it). -/
 def swizzleOf? (mode atom b96 : Nat) : Option Swizzle :=
   if b96 != 0 then none else
   match mode, atom with
   | 0, 0 => some .none | 1, 0 => some .b32 | 2, 0 => some .b64 | 3, 0 => some .b128
-  | 3, 1 => some .b128Atom32 | 3, 2 => some .b128Atom32Flip8 | 3, 3 => some .b128Atom64
+  | 3, 4 => some .b128Atom32 | 3, 1 => some .b128Atom32 | 3, 2 => some .b128Atom32Flip8
+  | 3, 3 => some .b128Atom64
   | _, _ => none
 
 /-- Bits per corner of an im2col map of rank `r`: its `r − 2` lower corners share 16 bits, and so

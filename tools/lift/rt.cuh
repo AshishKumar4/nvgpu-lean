@@ -988,8 +988,11 @@ __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   const int esz[] = {1, 2, 4, 4, 8, 8, 2, 4, 4, 8, 2, 0, 0, 0, 0, 0};
   uint32_t dt = mapBits(p, 71, 4);
   const uint32_t mode = mapBits(p, 77, 2), atom = mapBits(p, 83, 3);
-  m.ok = mapBits(p, 75, 2) == 0 && mapBits(p, 86, 1) == 0 && mapBits(p, 64, 1) == 0 && (atom == 0 || (mode == 3 && atom <= 3));
-  m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.swizzle = atom ? (int)(3 + atom) : (int)mode; m.dt = (int)dt;
+  // Atomicity codes as `swizzleOf?`: 4 and 1 the 32-byte, 2 its flip-8 form, 3 the 64-byte.
+  m.ok = mapBits(p, 75, 2) == 0 && mapBits(p, 86, 1) == 0 && mapBits(p, 64, 1) == 0 &&
+         (atom == 0 || (mode == 3 && (atom <= 3 || atom == 4)));
+  m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.dt = (int)dt;
+  m.swizzle = atom == 0 ? (int)mode : atom == 4 || atom == 1 ? 4 : (int)(3 + atom);
   m.addr = leAt(p, 0, 8);
   for (int i = 0; i < 5; ++i) m.dims[i] = (uint64_t)mapBits(p, 256 + 32 * i, 32) + 1;
   for (int i = 0; i < 4; ++i)
