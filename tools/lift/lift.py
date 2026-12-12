@@ -866,10 +866,17 @@ def f_shf(i):
 
 @form("LOP3", "ULOP3")
 def f_lop3(i):
-    ops = i["ops"]
+    ops, mods = i["ops"], i["mods"]
     if is_pred(ops[0]):
+        # `LOP3.LUT Pd, Rd, a, b, c, lut, Pq`: `.PAND`/`.POR` combine result != 0 with Pq (Sem's `LOP3`);
+        # cuBLASLt's producer warps elect their one arriving lane so.
+        p = "_r != 0u"
+        if "PAND" in mods:
+            p = f"(_r != 0u && {pred(ops[6])})"
+        elif "POR" in mods:
+            p = f"(_r != 0u || {pred(ops[6])})"
         return (f"{{ uint32_t _r = lop3({val(ops[2])}, {val(ops[3])}, {val(ops[4])}, {val(ops[5])}); "
-                + wrP(ops[0], "_r != 0u") + " " + wr(ops[1], "_r") + " }")
+                + wrP(ops[0], p) + " " + wr(ops[1], "_r") + " }")
     return wr(ops[0], f"lop3({val(ops[1])}, {val(ops[2])}, {val(ops[3])}, {val(ops[4])})")
 
 
