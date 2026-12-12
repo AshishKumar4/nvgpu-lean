@@ -514,6 +514,7 @@ CUresult CUDAAPI cuModuleLoadData(CUmodule *m, const void *image) {
   if (!m || !image) return CUDA_ERROR_INVALID_VALUE;
   CUresult r = newModule(m, image, 1);
   if (r == CUDA_SUCCESS) r = openModule(*m);  // the caller may free the image on return
+  traceDirect("cuModuleLoadData", r);
   return r;
 }
 CUresult CUDAAPI cuModuleLoadDataEx(CUmodule *m, const void *image, unsigned int n,
@@ -571,9 +572,7 @@ CUresult CUDAAPI cuModuleGetLoadingMode(CUmoduleLoadingMode *mode) {
 // ---- Libraries (the context-independent loading API cudart 12 on uses): a library is a lazily
 // read module, a kernel its function ----
 
-CUresult CUDAAPI cuLibraryLoadData(CUlibrary *lib, const void *code, CUjit_option *jo, void **jv,
-                                   unsigned int nj, CUlibraryOption *lo, void **lv, unsigned int nl) {
-  (void)jo; (void)jv; (void)nj;
+static CUresult libraryLoad(CUlibrary *lib, const void *code, CUlibraryOption *lo, void **lv, unsigned int nl) {
   NEED_INIT();
   if (!lib || !code) return CUDA_ERROR_INVALID_VALUE;
   // Kept without a copy only when the caller says so with a value: CU_LIBRARY_BINARY_IS_PRESERVED
@@ -588,6 +587,13 @@ CUresult CUDAAPI cuLibraryLoadData(CUlibrary *lib, const void *code, CUjit_optio
   l->mod = m;
   *lib = (CUlibrary)l;
   return CUDA_SUCCESS;
+}
+CUresult CUDAAPI cuLibraryLoadData(CUlibrary *lib, const void *code, CUjit_option *jo, void **jv,
+                                   unsigned int nj, CUlibraryOption *lo, void **lv, unsigned int nl) {
+  (void)jo; (void)jv; (void)nj;
+  CUresult r = libraryLoad(lib, code, lo, lv, nl);
+  traceDirect("cuLibraryLoadData", r);
+  return r;
 }
 CUresult CUDAAPI cuLibraryLoadFromFile(CUlibrary *lib, const char *path, CUjit_option *jo, void **jv,
                                        unsigned int nj, CUlibraryOption *lo, void **lv, unsigned int nl) {

@@ -27,7 +27,7 @@ suite runs on them unchanged.
 | `NVGPU_LEAN_CACHE` | where loaded modules are kept, by image and target (default `$XDG_CACHE_HOME/nvgpu-lean`) |
 | `NVGPU_LEAN_DRIVER_VERSION` | the driver version NVML reports |
 | `NVGPU_LEAN_VERBOSE=1` | every external command and error to stderr |
-| `NVGPU_LEAN_TRACE=1` | every driver call made through `cuGetProcAddress` or the runtime's tables that fails, with its error, to stderr (`2`: every call and the emulated NCCL's calls and collectives, each line tagged `#<order> t<thread> d<device>`, the order one count across the process) |
+| `NVGPU_LEAN_TRACE=1` | every driver call made through `cuGetProcAddress` or the runtime's tables that fails, with its error, to stderr (`2`: every call, the emulated NCCL's calls and collectives, and the module and library loads, graph instantiations and graph launches a program linked against libcuda makes directly, each line tagged `#<order> t<thread> d<device>`, the order one count across the process) |
 | `NVGPU_LEAN_CLOCK` | the SM clock in MHz to run the part at (default the part's) |
 | `NVGPU_LEAN_WORKERS` | the threads a launch's SMs are dealt to (default 8; functional results do not depend on it but for interleaving) |
 | `NVGPU_LEAN_RACES=1` | each launch's race check (shared and global memory, async operations' accesses), its races and, timed, its hazards to stderr |

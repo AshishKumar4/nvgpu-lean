@@ -809,12 +809,16 @@ static int acyclic(CUgraph g) {
 
 CUresult CUDAAPI cuGraphInstantiateWithFlags(CUgraphExec *out, CUgraph g, unsigned long long flags) {
   (void)flags;
-  if (!acyclic(g)) return CUDA_ERROR_INVALID_VALUE;
-  CUgraphExec e = calloc(1, sizeof *e);
-  e->refs = 1;
-  e->graph = graphClone(g);
-  *out = e;
-  return CUDA_SUCCESS;
+  CUresult r = CUDA_ERROR_INVALID_VALUE;
+  if (acyclic(g)) {
+    CUgraphExec e = calloc(1, sizeof *e);
+    e->refs = 1;
+    e->graph = graphClone(g);
+    *out = e;
+    r = CUDA_SUCCESS;
+  }
+  traceDirect("cuGraphInstantiateWithFlags", r);
+  return r;
 }
 CUresult CUDAAPI cuGraphInstantiateWithParams(CUgraphExec *out, CUgraph g, CUDA_GRAPH_INSTANTIATE_PARAMS *p) {
   CUresult r = cuGraphInstantiateWithFlags(out, g, p ? p->flags : 0);
@@ -940,7 +944,9 @@ CUresult CUDAAPI cuGraphLaunch(CUgraphExec e, CUstream s) {
   execRetain(e);
   o->exec = e;
   o->graph = graphClone(e->graph);
-  return submit(s, o);
+  CUresult r = submit(s, o);
+  traceDirect("cuGraphLaunch", r);
+  return r;
 }
 
 // The executable's copy of node `n`: the copy made from it, or, for a node of a graph the

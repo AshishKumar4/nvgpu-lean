@@ -238,6 +238,8 @@ static int resWrote(CUdeviceptr a, size_t n, int before);
 // Managed memory (managed.h): the host's mapping of [a, a + n) when a managed allocation holds it
 // whole, which holds its bytes between device work (the lock held).
 static uint8_t *managedHost(CUdeviceptr a, size_t n);
+// NVGPU_LEAN_TRACE=2's line for a call made to this library's own symbol (below, `traceDirect`).
+static void traceDirect(const char *name, CUresult r);
 
 // The lock held: the calling thread on device `g` until `gpuLeave`.
 static int gpuEnter(int g) { int was = gcur; if (g >= 0) gcur = g; return was; }
@@ -1366,6 +1368,17 @@ int nvgpuLeanTraceTag(char *buf, size_t n) {
   snprintf(buf, n, "#%llu t%ld d%d ", __atomic_add_fetch(&traceSeq, 1, __ATOMIC_RELAXED),
            (long)syscall(SYS_gettid), gcur);
   return 1;
+}
+// NVGPU_LEAN_TRACE=2's line for a call a program made to this library's own symbol, as one linked against
+// libcuda does (XLA), past the trampolines `cuGetProcAddress` hands out, which log the calls made through them
+// alone (none is in progress on the thread): the module and library loads, graph instantiations and graph
+// launches whose order against NCCL's work a trace is read for, in `nvgpu_trace_leave`'s form.
+static void traceDirect(const char *name, CUresult r) {
+  char tag[64];
+  if (traceDepth > 0 || !nvgpuLeanTraceTag(tag, sizeof tag)) return;
+  const char *e = "";
+  cuGetErrorName(r, &e);
+  fprintf(stderr, "nvgpu-lean: %s%s -> %s\n", tag, name, e);
 }
 static unsigned char traceVoid[TRACED];
 
