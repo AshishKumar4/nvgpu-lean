@@ -1281,7 +1281,7 @@ def rtxpro6000Cases : List Case :=
     ("k_OP_RCP", "f", 0x3fc00000), ("k_OP_CVT", "j", 0x3f800000)].zipIdx.flatMap
     fun ((stem, ty, seed), i) => opbench stem ty seed (1 + 3 * i) f "rtxpro6000" "pipes") ++
   storeCases "rtxpro6000" "rtxpro6000" ++
-  ldlatCases [("rtxpro6000", "rtxpro6000", 2617)] ++
+  ldlatCases [("rtxpro6000", "rtxpro6000", 2377)] ++
   l2bwOn "rtxpro6000" "rtxpro6000" 188 none
 
 def cases : List Case :=
