@@ -1447,6 +1447,18 @@ static __device__ __noinline__ void sparseTask(const Ctx& x, const MmaJob& j, ui
   }
 }
 
+// Binary32 bits to E2M1 (`cvt.rn.satfinite{.relu}.e2m1x2.f32`'s one element, Sem's `NV.Num.cvt`): to
+// nearest, ties to the even code, past 6 the largest (sign kept), a NaN +6 (E2M1 has none), `relu` a
+// negative +0. Magnitudes by code: 0, 0.5, 1, 1.5, 2, 3, 4, 6.
+__device__ __forceinline__ uint32_t f32ToE2m1(uint32_t bits, bool relu) {
+  const float a = fabsf(__uint_as_float(bits));
+  if (a != a) return 0x7u;
+  if (relu && (bits >> 31)) return 0u;
+  const uint32_t c = a <= 0.25f ? 0u : a < 0.75f ? 1u : a <= 1.25f ? 2u : a < 1.75f ? 3u
+                   : a <= 2.5f ? 4u : a < 3.5f ? 5u : a <= 5.0f ? 6u : 7u;
+  return ((bits >> 31) << 3) | c;
+}
+
 // Element `s` of a row of `esz`-byte elements packed into words.
 __device__ __forceinline__ uint32_t packedAt(const uint32_t* w, uint32_t s, uint32_t esz) {
   const uint32_t bit = 8 * esz * s;

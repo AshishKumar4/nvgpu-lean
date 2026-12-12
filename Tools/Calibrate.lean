@@ -1275,8 +1275,10 @@ def tryWaitCases : List Case :=
 into its own results file (`measurements/rtxpro6000/out/`, `measurements/run.sh rtxpro6000`): the
 opcodes of `pipes.cu` (three lines an opcode), `stores.cu`, `ldlat.cu` and `l2bw.cu` over its 188
 SMs, at the 2377 MHz the G4 ran them at; and `icache2.cu`'s cold and warm code streams, pending a G4
-run: a lone warp's chain of 4-cycle operations runs at 4.57 cycles an instruction on the G4 against
-the model's 4.14, its straight-line code the suspect. -/
+run. Open: every 4-cycle opcode's dependent chain (ptxas folds the eight chains of the rate kernel
+into one) runs at 4.45 to 4.65 cycles an instruction on the G4, at 4 to 16 warps, against the
+model's 4.14 to 4.26; code prefetch depth moves nothing, and the icache2 rows tell whether fetch has
+a part. -/
 def rtxpro6000Cases : List Case :=
   let f := "measurements/rtxpro6000/out/pipes.txt"
   ([("k_OP_FFMA", "f", 0x3f800347), ("k_OP_FADD", "f", 0x3f800347), ("k_OP_IMAD", "j", 3),

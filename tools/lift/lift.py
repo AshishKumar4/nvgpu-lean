@@ -1234,6 +1234,15 @@ def f_f2fp(i):
         return (f"{{ unsigned short _p = 0; float _a = __uint_as_float({fsrc(o[1])}), _b = __uint_as_float({fsrc(o[2])});\n"
                 f"#if __CUDA_ARCH__ >= 890\n asm(\"cvt.rn.satfinite{relu}.{f8.lower()}x2.f32 %0, %1, %2;\" : \"=h\"(_p) : \"f\"(_a), \"f\"(_b));\n"
                 f"#else\n atomicOr(&FAULT, 128u);\n#endif\n " + wr(o[0], f"({above} | (uint32_t)_p)") + " }")
+    if "E2M1" in mods and "SATFINITE" in mods and \
+            set(mods) <= {"SATFINITE", "RELU", "E2M1", "F32", "PACK_AB", "PACK_AB_MERGE_C"} and \
+            ("PACK_AB" in mods) != ("PACK_AB_MERGE_C" in mods):
+        # `F2FP.SATFINITE[.RELU].E2M1.F32.PACK_AB[_MERGE_C] Rd, Ra, Rb[, Rc]` (PTX
+        # `cvt.rn.satfinite{.relu}.e2m1x2.f32`, sm_100a on): Ra to the high nibble, Rb to the low; `_MERGE_C`
+        # Rc above the byte, as Sem's F2FP; in software (`f32ToE2m1`), no host GPU converting to it.
+        relu = "true" if "RELU" in mods else "false"
+        above = f"({val(o[3])} << 8)" if "PACK_AB_MERGE_C" in mods else "0u"
+        return wr(o[0], f"({above} | (f32ToE2m1({fsrc(o[1])}, {relu}) << 4) | f32ToE2m1({fsrc(o[2])}, {relu}))")
     if "PACK_AB" not in mods or "RELU" in mods:
         raise Lift(f"F2FP {mods}")
     if "BF16" in mods:
