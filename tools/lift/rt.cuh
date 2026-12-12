@@ -900,8 +900,10 @@ __device__ inline uint64_t mbApply(uint64_t old, int kind, uint32_t n, int64_t t
 struct MbEvent { unsigned long long at, word; int32_t tx; uint16_t kind, n; uint32_t block, thread; };
 constexpr uint32_t MB_LOG = 1u << 16;
 }  // namespace lift
-extern "C" __device__ __attribute__((used)) lift::MbEvent* lift_mblog;
-extern "C" __device__ __attribute__((used)) unsigned lift_mbcount;
+#ifdef LIFT_UREGS  // a lifted kernel's alone (the harness finds them by name: cuModuleGetGlobal)
+extern "C" __device__ __attribute__((used)) lift::MbEvent* lift_mblog = nullptr;
+extern "C" __device__ __attribute__((used)) unsigned lift_mbcount = 0;
+#endif
 namespace lift {
 
 __device__ inline uint64_t mbAtomic(unsigned long long* w, int kind, uint32_t n, int64_t tx, bool drop, uint32_t* fault) {
@@ -912,11 +914,13 @@ __device__ inline uint64_t mbAtomic(unsigned long long* w, int kind, uint32_t n,
     now = (unsigned long long)mbApply(assumed, kind, n, tx, drop, &bad);
     old = atomicCAS(w, assumed, now);
   } while (old != assumed);
+#ifdef LIFT_UREGS
   if (lift_mblog) {
     const unsigned i = atomicAdd(&lift_mbcount, 1u);
     if (i < MB_LOG)
       lift_mblog[i] = {(unsigned long long)w, now, (int32_t)tx, (uint16_t)kind, (uint16_t)n, blockIdx.x, threadIdx.x};
   }
+#endif
   if (bad) {
     atomicOr(fault, 1u);
 #ifdef LIFT_DEBUG
