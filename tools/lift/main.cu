@@ -55,6 +55,7 @@
 
 static FILE* runLog = stdout;
 static lift::MbEvent* mbEvents;  // NVGPU_LEAN_ACCEL_TRACE's mbarrier log (host side)
+static unsigned long long* traceBad;  // its out-of-range global accesses (`Ctx.bad`)
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
   fprintf(runLog, "CUDA %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); return 1; } } while (0)
@@ -331,6 +332,17 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     memset(traceHost, 0, traceBytes);
     uint32_t* d; CK(cudaHostGetDevicePointer((void**)&d, traceHost, 0));
     ctx.trace = d;
+    // Addresses outside the launch's memory (`gptr`), counted beside the host's GPU faulting on them.
+    static unsigned long long* badHost = nullptr;
+    if (!badHost) CK(cudaHostAlloc((void**)&badHost, 32, cudaHostAllocMapped));
+    memset(badHost, 0, 32);
+    unsigned long long* db; CK(cudaHostGetDevicePointer((void**)&db, badHost, 0));
+    ctx.bad = db;
+    traceBad = badHost;
+    CK(arena.alloc(&ctx.scratch, 1u << 16));
+    ctx.gLo = globalBase;
+    ctx.gHi = globalBase + (onDevice ? segs[gSeg].size : global.size());
+    ctx.hiEnd = hasModule ? ctx.hiBase + (onDevice ? segs[mSeg].size : module.size()) : ctx.hiBase;
     // Every mbarrier operation too (`lift_mblog`), from the count zeroed before each run.
     static lift::MbEvent* mbHost = nullptr;
     if (!mbHost) CK(cudaHostAlloc((void**)&mbHost, sizeof(lift::MbEvent) * lift::MB_LOG, cudaHostAllocMapped));
@@ -486,6 +498,10 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
         } else usleep(10000);
     }
     CK(cudaStreamSynchronize(0));
+    if (traceHost && traceBad[0])
+      fprintf(runLog, "%llu global accesses outside the launch's memory, the first at %#llx by block %llu warp %llu "
+              "(its last branch target %#06x)\n", traceBad[0], traceBad[1], traceBad[2] >> 32, traceBad[2] & 0xffffffffull,
+              traceHost[lift::TRACE_WORDS * ((traceBad[2] >> 32) * warps + (traceBad[2] & 0xffffffffull))]);
     CK(cudaEventElapsedTime(ms, evA, evB));
     return 0;
   };

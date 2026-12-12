@@ -64,6 +64,12 @@ struct Ctx {
   // last mbarrier wait it polled unfinished, the parity it waited for and the barrier's byte offset in
   // `sharedAll`.
   volatile uint32_t* trace;
+  // Under the trace, the global memory a launch may reach (`[gLo, gHi)`, the module's `[hiBase, hiEnd)`):
+  // an address outside it counted and its first kept in `bad` (count, address, the warp's trace index), and
+  // the access sent to `scratch` (64 KB) instead of faulting the host's GPU.
+  uint64_t gLo, gHi, hiEnd;
+  unsigned long long* bad;
+  uint8_t* scratch;
 };
 
 __device__ __forceinline__ uint64_t U64(uint32_t lo, uint32_t hi) { return (uint64_t)lo | ((uint64_t)hi << 32); }
@@ -73,6 +79,13 @@ __device__ __forceinline__ uint32_t ld32c(const Ctx& x, uint32_t off) { return *
 #define CBANK(at, n, off) (((off) % 4u == 0u && (off) / 4u < (n)) ? C32((at) + (off)) : 0u)
 __device__ __forceinline__ uint8_t* gptr(const Ctx& x, uint64_t a) {
   if (a - x.paramAddr < x.paramSpan) return (uint8_t*)(x.const0 + x.paramBase + (a - x.paramAddr));
+  if (x.trace && !(a - x.gLo < x.gHi - x.gLo || a - x.hiBase < x.hiEnd - x.hiBase)) {
+    if (atomicAdd(&x.bad[0], 1ull) == 0) {
+      x.bad[1] = a;
+      x.bad[2] = (unsigned long long)blockIdx.x << 32 | (threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z)) / 32;
+    }
+    return x.scratch + (a & 0x7fffu);
+  }
   return (uint8_t*)(a + (uint64_t)(a >= x.hiBase ? x.hiDelta : x.globalDelta));
 }
 
