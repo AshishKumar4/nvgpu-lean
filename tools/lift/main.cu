@@ -287,15 +287,22 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   if (k.tmem) CK(arena.alloc(&dTmem, lift::TMEM_BYTES * ctas));
   ctx.tmemAll = dTmem;
   const uint64_t resident = (uint64_t)perSM * prop.multiProcessorCount;
+  // A clustered grid this GPU cannot hold at once runs as launches of as many whole clusters as it holds,
+  // one after another, each cooperative: a cluster launch has a cluster's CTAs run together, not the
+  // grid's (an nvjet GEMM's 128 CTAs in clusters of 8, at one CTA per SM of an L4's 58).
+  uint64_t wave = ctas;
   if (csize > 1 && resident < ctas) {
-    fprintf(runLog, "a clustered grid of %llu CTAs does not fit at once (%d per SM)\n", (unsigned long long)ctas, perSM);
-    return 1;
+    wave = resident / csize * csize;
+    if (wave == 0) {
+      fprintf(runLog, "a cluster of %u CTAs does not fit at once (%d per SM)\n", csize, perSM);
+      return 1;
+    }
   }
   // The work pool's helpers: the CTAs the GPU holds beside the launch's, which then must all be
   // resident (a cooperative launch). Fewer helpers than the launch's CTAs serve its issuers one
   // after another and hold them up (the TMA + wgmma GEMM's 128 CTAs with 4 helpers on a GH200: 300
   // ms against 30 without), so a grid that leaves fewer idle runs without.
-  uint64_t helpers = resident >= 2 * ctas ? resident - ctas : 0;
+  uint64_t helpers = wave == ctas && resident >= 2 * ctas ? resident - ctas : 0;
   if (helpersMax >= 0) helpers = std::min(helpers, (uint64_t)helpersMax);
   if (ctas + helpers > 0x7fffffffull) { fprintf(runLog, "a grid of %llu CTAs\n", (unsigned long long)(ctas + helpers)); return 1; }
   // Without helpers, a warp's copies are shared with its CTA's waiting warps through its slot
@@ -337,7 +344,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   ctx.clusterBars = (unsigned long long*)(dUp + oBars);
   ctx.pool = (lift::Pool*)(dUp + oPool);
   const bool cooperative = csize > 1 || helpers > 0;
-  fprintf(runLog, "%llu CTAs, %llu helper CTAs (%d per SM)\n", (unsigned long long)ctas, (unsigned long long)helpers, perSM);
+  fprintf(runLog, "%llu CTAs, %llu helper CTAs (%d per SM)", (unsigned long long)ctas, (unsigned long long)helpers, perSM);
+  if (wave < ctas) fprintf(runLog, ", in launches of %llu", (unsigned long long)wave);
+  fprintf(runLog, "\n");
 
   // Each CTA's reserved shared memory as the simulator starts it (`sharedInit<rank>`): its words
   // and their offsets, staged on the device once, written before every run (`scatterWords`).
@@ -374,10 +383,17 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     CK(cudaMemsetAsync(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), 0));
     CK(cudaMemsetAsync(dRing, 0xff, 8ull * ctx.ringSize, 0));
     CK(cudaEventRecord(evA));
-    void* args[] = {&ctx};
-    const unsigned all = (unsigned)(ctas + helpers);
-    if (cooperative) CU(cuLaunchCooperativeKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args));
-    else CU(cuLaunchKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args, nullptr));
+    // The grid's blocks from `base` (`Ctx.ctaBase`), `wave` of them a launch; the helpers after the one
+    // launch of a grid that runs whole.
+    for (uint64_t base = 0; base < ctas; base += wave) {
+      lift::Ctx c = ctx;
+      c.ctaBase = (uint32_t)base;
+      c.ctas = (uint32_t)std::min(wave, ctas - base);
+      void* args[] = {&c};
+      const unsigned all = (unsigned)(c.ctas + helpers);
+      if (cooperative) CU(cuLaunchCooperativeKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args));
+      else CU(cuLaunchKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args, nullptr));
+    }
     CK(cudaEventRecord(evB));
     CK(cudaMemcpyAsync(host + oFault, dFault, 4, cudaMemcpyDeviceToHost, 0));
     CK(cudaStreamSynchronize(0));

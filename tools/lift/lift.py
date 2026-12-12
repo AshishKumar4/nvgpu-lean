@@ -1372,6 +1372,19 @@ def f_fsetp(i):
             + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
+@form("FSET")
+def f_fset(i):
+    # `FSET[.BF].cmp.bop[.FTZ] Rd, a, b, Pc` (PTX `set.cmp.f32`): FSETP's comparison, (a cmp b) bop Pc
+    # as 1.0 with `.BF`, all ones without, else 0 (`NV.SASS.Sem`).
+    ops, mods = i["ops"], [m for m in i["mods"] if m != "BF"]
+    fl = (lambda x: f"flush32({x})") if "FTZ" in mods else (lambda x: x)
+    c, bop = mods[0], next(m for m in mods if m in BOP)
+    one = "0x3F800000u" if "BF" in i["mods"] else "0xFFFFFFFFu"
+    return (f"{{ float _a = __uint_as_float({fl(fsrc(ops[1]))}), _b = __uint_as_float({fl(fsrc(ops[2]))});"
+            f" bool _u = isnan(_a) || isnan(_b); bool _r = {FCMP[c]}; "
+            + wr(ops[0], f"((_r {BOP[bop]} {pred(ops[3])}) ? {one} : 0u)") + " }")
+
+
 @form("DSETP")
 def f_dsetp(i):
     # `DSETP.cmp.bop Pd, Pq, a, b, Pc`: FSETP's on binary64 (no flushing). `DSETP.MIN|MAX.AND Pd, Pq,

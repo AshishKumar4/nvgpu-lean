@@ -45,8 +45,11 @@ struct Ctx {
   uint8_t* tmemAll;        // every CTA's tensor memory (`NV.Async.Tcgen05`), TMEM_BYTES apart
   uint8_t* tmem;           // this CTA's
   uint32_t* fault;         // set nonzero on behaviour the model faults on
-  // The work pool (`Pool`): the launch's CTAs, then its helper CTAs; this CTA's index.
+  // The work pool (`Pool`): the launch's CTAs, then its helper CTAs; this CTA's index in the grid.
   uint32_t ctas, helpers, cta;
+  // The launch's first block's place in the grid's order (`ctaOf`): main.cu runs a clustered grid the GPU
+  // cannot hold at once as launches of whole clusters, one after another (0: the grid in one launch).
+  uint32_t ctaBase;
   struct Pool* pool;
   struct Slot* slots;      // one per lifted warp (`cta * LIFT_WARPS + warp`), with helpers or `selfHelp`
   uint32_t selfHelp;       // no helpers: a warp's copy jobs shared with its CTA's waiting warps (`helpCta`)
@@ -64,6 +67,17 @@ __device__ __forceinline__ uint32_t ld32c(const Ctx& x, uint32_t off) { return *
 __device__ __forceinline__ uint8_t* gptr(const Ctx& x, uint64_t a) {
   if (a - x.paramAddr < x.paramSpan) return (uint8_t*)(x.const0 + x.paramBase + (a - x.paramAddr));
   return (uint8_t*)(a + (uint64_t)(a >= x.hiBase ? x.hiDelta : x.globalDelta));
+}
+
+// The grid's CTA (its linear index) that block `i` of the grid's order runs: a clustered grid's CTAs
+// cluster by cluster, each cluster's by rank, so a run of whole clusters is a range of blocks; else the
+// grid's own linear order. Clusters tile the grid (its sides are multiples of theirs).
+__device__ __forceinline__ uint32_t ctaOf(const Ctx& x, uint32_t i) {
+  if (x.clusterSize == 1) return i;
+  const uint32_t c = i / x.clusterSize, rank = i % x.clusterSize, ncx = x.gx / x.cx, ncy = x.gy / x.cy;
+  const uint32_t px = c % ncx * x.cx + rank % x.cx, py = c / ncx % ncy * x.cy + rank / x.cx % x.cy,
+                 pz = c / (ncx * ncy) * x.cz + rank / (x.cx * x.cy);
+  return px + x.gx * (py + x.gy * pz);
 }
 
 // The linear index of the CTA of cluster rank `rank`.
@@ -2065,7 +2079,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   const uint32_t tidx = threadIdx.x, tidy = threadIdx.y, tidz = threadIdx.z;                     \
   const uint32_t flat = tidx + blockDim.x * (tidy + blockDim.y * tidz);                          \
   const uint32_t lane = flat % 32, warp = flat / 32;                                             \
-  const uint32_t cta = blockIdx.x;                                                               \
+  const uint32_t cta = lift::ctaOf(ctx0, ctx0.ctaBase + blockIdx.x);                             \
   const uint32_t ctaX = cta % ctx0.gx, ctaY = (cta / ctx0.gx) % ctx0.gy, ctaZ = cta / (ctx0.gx * ctx0.gy); \
   lift::Ctx ctx = ctx0;                                                                          \
   ctx.cta = cta;                                                                                 \
