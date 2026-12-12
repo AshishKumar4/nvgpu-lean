@@ -514,20 +514,27 @@ int main(int argc, char** argv) {
         continue;
       }
       if (cmd == "dirty") {
-        // The pages runs changed since the backend last knew the segment, found on this GPU, and the
-        // segment as it is now what the backend knows (it fetches those pages next).
-        unsigned i; uint64_t page; in >> i >> page;
-        const uint64_t pages = segs.count(i) && page ? (segs[i].size + page - 1) / page : 0;
+        // `dirty S PAGE [P0 P1]`: the pages of segment S (P0 to P1 of them, else all) runs changed since
+        // the backend last knew them, found on this GPU, and those pages as they are now what it knows
+        // (it fetches the changed ones next). A read of a few bytes diffs its own pages only.
+        unsigned i; uint64_t page, p0 = 0, p1 = ~0ull; in >> i >> page;
+        if (!(in >> p0 >> p1)) p0 = 0, p1 = ~0ull;
+        const uint64_t all = segs.count(i) && page ? (segs[i].size + page - 1) / page : 0;
+        p1 = std::min(p1, all);
+        const uint64_t pages = p1 > p0 ? p1 - p0 : 0, off = p0 * page, bytes = pages * page;
         bool ok = stage && segs.count(i) && page % 16 == 0 && segs[i].size % page == 0 && pages <= stageBytes;
-        uint8_t* flags = nullptr;
-        if (ok && pages) {
-          ok = cudaMalloc(&flags, pages) == cudaSuccess;
-          if (ok) {
-            pageDiff<<<(unsigned)pages, 256>>>(segs[i].d, segs[i].seen, segs[i].size, page, flags);
-            ok = cudaGetLastError() == cudaSuccess && cudaMemcpy(stage, flags, pages, cudaMemcpyDeviceToHost) == cudaSuccess &&
-                 cudaMemcpy(segs[i].seen, segs[i].d, segs[i].size, cudaMemcpyDeviceToDevice) == cudaSuccess;
-          }
+        static uint8_t* flags = nullptr;
+        static uint64_t flagBytes = 0;
+        if (ok && pages > flagBytes) {
           if (flags) cudaFree(flags);
+          flags = nullptr, flagBytes = 0;
+          ok = cudaMalloc(&flags, pages) == cudaSuccess;
+          if (ok) flagBytes = pages;
+        }
+        if (ok && pages) {
+          pageDiff<<<(unsigned)pages, 256>>>(segs[i].d + off, segs[i].seen + off, bytes, page, flags);
+          ok = cudaGetLastError() == cudaSuccess && cudaMemcpy(stage, flags, pages, cudaMemcpyDeviceToHost) == cudaSuccess &&
+               cudaMemcpy(segs[i].seen + off, segs[i].d + off, bytes, cudaMemcpyDeviceToDevice) == cudaSuccess;
         }
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);

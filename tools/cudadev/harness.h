@@ -246,9 +246,11 @@ typedef struct {
   // them looking at that range only, where scanning every page of a device whose program reserved
   // most of its memory (XLA's allocator: a million pages) cost each launch a millisecond.
   uint64_t hostLo, hostHi;
-  // Runs on the host's GPU may have written pages since `gpu` was last brought up to date: the
-  // harness's `dirty` names them when this side next needs them (`resSync`).
-  int unsynced;
+  // Runs on the host's GPU may have written pages since `gpu` was last brought up to date there: a
+  // page is known when its `known` generation is the segment's `runs`, which each run on the host's GPU
+  // advances, and the harness's `dirty` names the changed pages of a range when this side next needs
+  // them (`resSync`): a read of a few bytes asks about its own pages, not the whole segment.
+  uint32_t runs, *known;
 } ResSeg;
 
 // Pages [p0, p1) of `q` marked as this side's to send.
@@ -327,11 +329,15 @@ static int resAsk(const char *fmt, ...) {
 static int resGrow(ResSeg *q, uint64_t pages) {
   if (pages <= q->pages) return 1;
   uint8_t *h = realloc(q->host, pages), *gp = realloc(q->gpu, pages);
+  uint32_t *kn = realloc(q->known, pages * sizeof *kn);
   if (h) q->host = h;
   if (gp) q->gpu = gp;
-  if (!h || !gp) return 0;
+  if (kn) q->known = kn;
+  if (!h || !gp || !kn) return 0;
   memset(h + q->pages, 0, pages - q->pages);
   memset(gp + q->pages, 0, pages - q->pages);
+  // A new page is zero on both sides: known.
+  for (uint64_t p = q->pages; p < pages; p++) kn[p] = q->runs;
   q->pages = pages;
   return 1;
 }
@@ -345,8 +351,8 @@ static int resStart(void) {
   for (int g = 0; g < MAX_GPUS; g++)
     for (int i = 0; i < 2; i++) {
       ResSeg *q = &res.seg[g][i];
-      int held = q->unsynced;
-      for (uint64_t p = 0; p < q->pages && !held; p++) held = q->gpu[p];
+      int held = 0;
+      for (uint64_t p = 0; p < q->pages && !held; p++) held = q->gpu[p] || q->known[p] != q->runs;
       if (held) {
         note("the accelerated mode's harness stopped with device memory only it held");
         return 0;
@@ -398,18 +404,28 @@ static ResSeg *resSegOf(CUdeviceptr a, int *i) {
   return NULL;
 }
 
-// Segment `i`'s `gpu` flags brought up to date with the runs since: the pages they changed, as the
-// harness finds them on its GPU (`dirty`), marked current there. Before this side reads or partly
-// writes any page of the segment.
-static int resSync(int i) {
+// Pages [p0, p1) of segment `i` brought up to date with the runs since: those not known since the last
+// run asked about, as one range, the harness naming the ones the runs changed (`dirty`, which it then
+// takes as known there), which are marked current there. Before this side reads or partly writes them.
+static int resSync(int i, uint64_t p0, uint64_t p1) {
   ResSeg *q = &res.seg[gcur][i];
-  if (!q->unsynced) return 1;
   uint64_t pages = q->size / RES_PAGE;
-  if (!resGrow(q, pages) || !resAsk("dirty %d %llu\n", 2 * gcur + i, (unsigned long long)RES_PAGE)) return 0;
+  if (!resGrow(q, pages)) return 0;
+  if (p1 > pages) p1 = pages;
+  while (p0 < p1 && q->known[p0] == q->runs) p0++;
+  while (p1 > p0 && q->known[p1 - 1] == q->runs) p1--;
+  if (p0 >= p1) return 1;
+  if (!resAsk("dirty %d %llu %llu %llu\n", 2 * gcur + i, (unsigned long long)RES_PAGE, (unsigned long long)p0,
+              (unsigned long long)p1))
+    return 0;
   const uint8_t *changed = res.stage;
-  for (uint64_t p = 0; p < pages; p++)
-    if (changed[p]) q->gpu[p] = 1;
-  q->unsynced = 0;
+  // A page known already inside the range is left as it is: one this side wrote whole since the run
+  // is its own, whatever the run did to it there.
+  for (uint64_t p = p0; p < p1; p++)
+    if (q->known[p] != q->runs) {
+      if (changed[p - p0]) q->gpu[p] = 1;
+      q->known[p] = q->runs;
+    }
   return 1;
 }
 
@@ -417,7 +433,7 @@ static int resSync(int i) {
 // `toGpu` sends those current here only, else fetches those current there only.
 static int resMove(int i, uint64_t p0, uint64_t p1, int toGpu) {
   ResSeg *q = &res.seg[gcur][i];
-  if (!toGpu && !resSync(i)) return 0;
+  if (!toGpu && !resSync(i, p0, p1)) return 0;
   if (p1 > q->pages) p1 = q->pages;
   uint8_t *mine = toGpu ? q->host : q->gpu;
   // Sending: only the range `host` marks, which is then empty if all of it was looked at.
@@ -480,11 +496,12 @@ static int resWrote(CUdeviceptr a, size_t n, int before) {
   if (before) {
     if (!res.server) return 1;
     enterLean();
-    // The GPU's changes known first: a page this write covers whole is this side's after it.
-    if (!resSync(i)) return 0;
+    // The pages it covers in part made current here (`resMove` asks about them first); a page it covers
+    // whole is this side's after it, whatever the runs did to it there.
     if ((a - b) % RES_PAGE && !resMove(i, p0, p0 + 1, 0)) return 0;
     if ((a + n - b) % RES_PAGE && !resMove(i, p1 - 1, p1, 0)) return 0;
     memset(q->gpu + p0, 0, p1 - p0);
+    for (uint64_t p = p0; p < p1; p++) q->known[p] = q->runs;
     return 1;
   }
   resMarkHost(q, p0, p1);

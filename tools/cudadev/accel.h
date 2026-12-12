@@ -647,7 +647,7 @@ static CUresult accelKernel(Op *o) {
     runCur[gcur]->req = accelSent;
     // Any page the launch's memory covers may have changed there: which ones, the harness says when
     // this side next needs them (`resSync`), rather than every page being fetched back.
-    sg->unsynced = sm->unsynced = 1;
+    sg->runs++, sm->runs++;
     r = CUDA_SUCCESS;
     tp[4] = tp[5] = accelNow();
     if (getenv("NVGPU_LEAN_VERBOSE"))
