@@ -1203,6 +1203,25 @@ def f_f2fp(i):
         keep = "_x" if "RZ" in mods else "(_x + 0xfffu + ((_x >> 13) & 1u))"
         return wr(o[0], f"([](uint32_t _x) {{ return (_x & 0x7fffffffu) > 0x7f800000u ? 0x7fffe000u : "
                         f"{keep} & 0xffffe000u; }}({x}))")
+    f8 = next((m for m in mods if m in ("E4M3", "E5M2")), None)
+    if f8 and mods[:3] == ["F16", f8, "UNPACK_B"] and len(mods) == 3:
+        # `F2FP.F16.{E4M3|E5M2}.UNPACK_B Rd, Ra[.H1]` (Sem's F2FP; PTX `cvt.rn.f16x2.{e4m3x2|e5m2x2}`): the two
+        # 8-bit values of Ra's selected half widened to a binary16 pair, high byte the high half; the host
+        # GPU's own conversion (sm_89 on), the launch faulting on an older one.
+        h = f"({val(o[1])} >> 16)" if "H1" in (o[1].get("sfx") or []) else f"({val(o[1])} & 0xffffu)"
+        return (f"{{ uint32_t _d = 0; unsigned short _h = (unsigned short){h};\n"
+                f"#if __CUDA_ARCH__ >= 890\n asm(\"cvt.rn.f16x2.{f8.lower()}x2 %0, %1;\" : \"=r\"(_d) : \"h\"(_h));\n"
+                f"#else\n atomicOr(&FAULT, 128u);\n#endif\n " + wr(o[0], "_d") + " }")
+    if f8 and "SATFINITE" in mods and set(mods) <= {"SATFINITE", "RELU", f8, "F32", "PACK_AB", "PACK_AB_MERGE_C"} and \
+            ("PACK_AB" in mods) != ("PACK_AB_MERGE_C" in mods):
+        # `F2FP.SATFINITE[.RELU].{E4M3|E5M2}.F32.PACK_AB[_MERGE_C] Rd, Ra, Rb[, Rc]` (PTX
+        # `cvt.rn.satfinite{.relu}.{e4m3x2|e5m2x2}.f32`): Ra to the upper byte, Rb to the lower; `_MERGE_C`
+        # Rc's low half above them; the host GPU's conversion (sm_89 on).
+        relu = ".relu" if "RELU" in mods else ""
+        above = f"({val(o[3])} << 16)" if "PACK_AB_MERGE_C" in mods else "0u"
+        return (f"{{ unsigned short _p = 0; float _a = __uint_as_float({fsrc(o[1])}), _b = __uint_as_float({fsrc(o[2])});\n"
+                f"#if __CUDA_ARCH__ >= 890\n asm(\"cvt.rn.satfinite{relu}.{f8.lower()}x2.f32 %0, %1, %2;\" : \"=h\"(_p) : \"f\"(_a), \"f\"(_b));\n"
+                f"#else\n atomicOr(&FAULT, 128u);\n#endif\n " + wr(o[0], f"({above} | (uint32_t)_p)") + " }")
     if "PACK_AB" not in mods or "RELU" in mods:
         raise Lift(f"F2FP {mods}")
     if "BF16" in mods:
