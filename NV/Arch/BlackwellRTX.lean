@@ -62,7 +62,8 @@ private def cc120 : List (String × Nat × String) := [
 /-- Each fixed-latency opcode's latency cap on `sm_120a`. -/
 private def encoded : List (String × Nat) := [
   ("SHFL", 16),
-  ("CS2R", 5), ("ELECT", 2), ("F2FP", 4), ("FADD", 4), ("FFMA", 4), ("FMNMX", 5), ("FMUL", 4),
+  ("CS2R", 5), ("CS2UR", 4), ("ELECT", 2), ("F2FP", 4), ("FADD", 4), ("FFMA", 4), ("FMNMX", 5),
+  ("FMUL", 4),
   ("FSEL", 4), ("FSETP", 5), ("HADD2", 7), ("HFMA2", 4), ("HMNMX2", 22), ("HMUL2", 4),
   ("HSETP2", 63), ("I2FP", 5), ("IABS", 4), ("IADD", 4), ("IADD3", 4), ("IDP", 5), ("IMAD", 3),
   ("IMNMX", 4), ("ISETP", 5), ("LEA", 3), ("LOP3", 4), ("MOV", 4), ("P2R", 5), ("PLOP3", 5),
@@ -112,10 +113,12 @@ private def retime (r : OpRule) : OpRule :=
 
 /-- Opcodes Blackwell (`sm_100a`, `sm_120a`) has and `sm_90a` does not, each in the class of its
 `sm_90a` counterpart (the uniform datapath's forms of vector instructions; LDCU, a constant load
-into a uniform register, as LDC; QMMA and OMMA, the FP8/FP6 and FP4 warp MMAs, as HMMA; FHADD and
+into a uniform register, as LDC; CS2UR, a counter read into uniform registers, as CS2R, fixed
+latency as the compiler encodes it (`CS2UR UR4, SR_CLOCKLO` with a stall of 4, then `UIADD3.64`
+reading UR4); QMMA and OMMA, the FP8/FP6 and FP4 warp MMAs, as HMMA; FHADD and
 FHFMA, binary32 arithmetic on a narrow operand, as FADD and FFMA). -/
 private def analogues : List (String × String) :=
-  [("LDCU", "LDC"), ("CS2UR", "S2UR"), ("UI2F", "I2F"), ("IADD", "IADD3"), ("UFMUL", "FMUL"),
+  [("LDCU", "LDC"), ("CS2UR", "CS2R"), ("UI2F", "I2F"), ("IADD", "IADD3"), ("UFMUL", "FMUL"),
    ("UFSEL", "USEL"), ("UFSETP", "UISETP"), ("QMMA", "HMMA"), ("OMMA", "HMMA"),
    ("UVIMNMX", "UIMNMX"), ("UP2UR", "ULOP3"),
    ("FADD2", "FADD"), ("FMUL2", "FMUL"), ("FFMA2", "FFMA"), ("FHADD", "FADD"), ("FHFMA", "FFMA")]

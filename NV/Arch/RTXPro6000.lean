@@ -24,8 +24,8 @@ def rtxPro6000 : Params := {
     ""
   gpcSMs := rtxPro6000GpcSMs
   smsps
-  clockMHz := inferred assumedMHz "rtxpro-whitepaper" "Table 1: boost clock 2617 MHz (workstation)"
-    ""
+  clockMHz := measOn 2377 "measurements/rtxpro6000/out/*.txt headers: sm_clock_mhz=2377 under load"
+    "Google Cloud's G4 at its default clocks (2430 MHz the most nvidia-smi reports)"
   maxThreadsPerSM, maxCtasPerSM, maxWarpsPerSM, regsPerSM, regAllocUnit, smemPerSM, smemPerCtaMax
   smemReservedPerCta, maxClusterCtas, ops
   issuePolicy := Ampere.issuePolicy
@@ -76,9 +76,8 @@ def rtxPro6000 : Params := {
     l2FarHitLatency := l2HitLatency
     l2FarCopiesNear := doc false "rtxpro-whitepaper" "p. 9: one L2"
     l2SliceWriteBytesPerCycle := onPart "GH200" Hopper.l2SliceWriteBytesPerCycle
-    l2SliceBytesPerCycle := inferred 26 "chipsandcheese-blackwell" "GPU-Wide Memory Subsystem: L2 about 8.7 TB/s"
-      ""
-      (some "RTX PRO 6000 Blackwell")
+    l2SliceBytesPerCycle := measOn 19 "measurements/rtxpro6000/out/l2bw.txt:4 and :7, 16-byte loads over 8 MB"
+      "fitted on the G4's sweep: 2524 and 2358 bytes a cycle, against 3427 and 3379 at the 26 chipsandcheese's 8.7 TB/s gives"
     l2Ways := Hopper.l2Ways
     l2FarBytesPerCycle := doc 0 "rtxpro-whitepaper" "p. 9: one L2, no far partition"
     l2Bytes := doc 134217728 "rtxpro-whitepaper" "p. 9 and Table 4: 128 MB L2 (workstation edition)"

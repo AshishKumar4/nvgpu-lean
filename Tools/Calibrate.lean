@@ -257,8 +257,9 @@ def tmaStoreGridCases : List Case :=
 8- and 16-byte loads, 1 and 2 CTAs of 1024 threads per SM), warmed by one sweep on the same
 machine as the bench does: the chip's bytes per SM cycle, first CTA start to last CTA end. The
 16-byte lines (4, 7) are bound by the L2 slices' read rate (`MemParams.l2SliceBytesPerCycle`), the
-narrower ones by each SM's requests in flight. -/
-def l2bwOn (dir part : String) (sms : Nat) (mhz : Option Nat) : List Case :=
+narrower ones by each SM's requests in flight. `perMHz`: the clock the bench turned its timer's
+nanoseconds into cycles at (the device's reported maximum), when not the one it ran at. -/
+def l2bwOn (dir part : String) (sms : Nat) (mhz : Option Nat) (perMHz : Option Nat := none) : List Case :=
   ([(2, 1, 4), (3, 1, 8), (4, 1, 16), (5, 2, 4), (6, 2, 8), (7, 2, 16)]).map fun (line, perSm, size) =>
     { out := s!"measurements/{dir}/out/l2bw.txt:{line}", key := "bytes_per_cycle", bench := "l2bw", part,
       tolerance := 0.15, clockMHz := mhz
@@ -282,7 +283,7 @@ def l2bwOn (dir part : String) (sms : Nat) (mhz : Option Nat) : List Case :=
         let at_ (i : Nat) : Nat := ws[2 * i]!.toNat + (ws[2 * i + 1]!.toNat <<< 32)
         let lo := (List.range grid).foldl (fun a b => min a (at_ (2 * b))) (at_ 0)
         let hi := (List.range grid).foldl (fun a b => max a (at_ (2 * b + 1))) 0
-        let cycles := (hi - lo).toFloat * p.clockMHz.value.toFloat / 1000
+        let cycles := (hi - lo).toFloat * (perMHz.getD p.clockMHz.value).toFloat / 1000
         return (8 * (8 <<< 20) : Nat).toFloat / cycles }
 
 def l2bwCases : List Case := l2bwOn "gh200" "h200" 132 (some gh200ClockMHz)
@@ -1127,13 +1128,13 @@ def wgqueueCases : List Case :=
 kernel skips `lead` KB of straight-line code, then one warp runs `kb` KB of it twice. As on the
 GPU, the kernel runs once first (its code into L2, through SM 0), then 256 KB of other code
 displaces SM 0's caches; the measured run's first pass is cold, its second warm. Cycles a pass. -/
-def icache2Cases : List Case :=
+def icache2On (dir part : String) (mhz : Nat) : List Case :=
   let rows : List (Nat × Nat) := [(0, 64), (16, 64), (32, 64), (48, 64), (64, 64), (96, 64),
     (128, 64), (0, 32), (0, 48), (0, 80), (0, 96), (0, 112), (0, 128), (0, 160), (0, 192), (0, 256)]
   rows.zipIdx.flatMap fun ((lead, kb), i) =>
     [("cold", 0), ("warm", 1)].map fun (key, w) =>
-      { out := s!"measurements/gh200/out/icache2.txt:{3 + 2 * i}", key,
-        bench := "gh200/bench/icache2", clockMHz := some gh200ClockMHz
+      { out := s!"measurements/{dir}/out/icache2.txt:{3 + 2 * i}", key,
+        bench := "gh200/bench/icache2", part, clockMHz := some mhz
         run := fun p ks => do
           let call (k : Kernel) (args : List Nat) (g : Store) : Launch := Id.run do
             let mut params := ByteArray.mk (Array.replicate k.paramBytes 0)
@@ -1149,6 +1150,8 @@ def icache2Cases : List Case :=
           let (_, r) ← runOn p m (call k args r.global)
           let ws := r.global.read resultBase 16
           return Float.ofNat (ws[2 * w]!.toNat + (ws[2 * w + 1]!.toNat <<< 32)) }
+
+def icache2Cases : List Case := icache2On "gh200" "h200" gh200ClockMHz
 
 /-- `icache132.cu` on the GH200 (`measurements/gh200/out/icache132.txt`): as `icache2Cases`, one warp
 per CTA runs `kb` KB of straight-line code cold and warm, on one CTA and on 132 together; the code
@@ -1271,7 +1274,9 @@ def tryWaitCases : List Case :=
 /-- The RTX PRO 6000 Blackwell Server Edition (`sm_120a`, Google Cloud's G4), each bench run alone
 into its own results file (`measurements/rtxpro6000/out/`, `measurements/run.sh rtxpro6000`): the
 opcodes of `pipes.cu` (three lines an opcode), `stores.cu`, `ldlat.cu` and `l2bw.cu` over its 188
-SMs, at the part's clock until a G4's results say otherwise. Every value is pending a G4 run. -/
+SMs, at the 2377 MHz the G4 ran them at; and `icache2.cu`'s cold and warm code streams, pending a G4
+run: a lone warp's chain of 4-cycle operations runs at 4.57 cycles an instruction on the G4 against
+the model's 4.14, its straight-line code the suspect. -/
 def rtxpro6000Cases : List Case :=
   let f := "measurements/rtxpro6000/out/pipes.txt"
   ([("k_OP_FFMA", "f", 0x3f800347), ("k_OP_FADD", "f", 0x3f800347), ("k_OP_IMAD", "j", 3),
@@ -1282,7 +1287,8 @@ def rtxpro6000Cases : List Case :=
     fun ((stem, ty, seed), i) => opbench stem ty seed (1 + 3 * i) f "rtxpro6000" "pipes") ++
   storeCases "rtxpro6000" "rtxpro6000" ++
   ldlatCases [("rtxpro6000", "rtxpro6000", 2377)] ++
-  l2bwOn "rtxpro6000" "rtxpro6000" 188 none
+  l2bwOn "rtxpro6000" "rtxpro6000" 188 (some 2377) (perMHz := some 2430) ++
+  icache2On "rtxpro6000" "rtxpro6000" 2377
 
 def cases : List Case :=
   rtxpro6000Cases ++ b200Cases ++ b200IcacheColdCases ++ b200PairsCases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
