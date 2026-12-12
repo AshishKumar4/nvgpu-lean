@@ -2372,7 +2372,7 @@ def main():
         except Lift as e:
             errors.append(str(e))
             continue
-        lab = f"L_{i['pc']:x}: " if i["pc"] in targets else ""
+        lab = f"L_{i['pc']:x}: TRACE({i['pc']:#x}u); " if i["pc"] in targets else ""
         out.append(f"  {lab}{body} // {i['pc']:#06x} {i['op']}{''.join('.' + m for m in i['mods'])}")
     if errors:
         seen = sorted(set(e.split(' at ')[0] for e in errors))

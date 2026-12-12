@@ -57,6 +57,9 @@ struct Ctx {
   unsigned long long* ring;  // published jobs, `ringSize` positions
   uint32_t ringSize;
   uint32_t* stage;         // this warp's (the issuer's) stage in shared memory (`STAGE_WORDS`)
+  // NVGPU_LEAN_ACCEL_TRACE: per warp of the launch, the pc of the last branch target it reached, in host
+  // memory the harness reads while the kernel runs (null: none kept).
+  volatile uint32_t* trace;
 };
 
 __device__ __forceinline__ uint64_t U64(uint32_t lo, uint32_t hi) { return (uint64_t)lo | ((uint64_t)hi << 32); }
@@ -2493,7 +2496,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 
 #define EPILOGUE return;
 // A thread's exit; the warp's last lane out takes the warp out of the live warps (`warpExit`).
-#define LIFT_EXIT { if (atomicAnd(&LIVE, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx); return; }
+#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx); return; }
 
 // Uniform registers and predicates: each thread's own copy, written by every executing lane with
 // the same value (a lane that does not execute a uniform write keeps its old value).
@@ -2536,6 +2539,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
     return lift::gptr(ctx, _a);                                                                  \
   }((uint64_t)(a)))
 #define G(a) lift::gptr(ctx, (a))
+#define TRACE(pc) do { if (ctx.trace) ctx.trace[blockIdx.x * ((blockDim.x * blockDim.y * blockDim.z + 31) / 32) + warp] = (pc); } while (0)
 #define FAULT (*ctx.fault)
 // `Exec.sharedWindowHi`: the high word of generic shared addresses (`NV.Windows.shared`).
 #define SWINHI 0x7ff1u

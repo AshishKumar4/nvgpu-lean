@@ -315,6 +315,18 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   uint32_t* dAcc; CK(arena.alloc(&dAcc, 4ull * lift::ACC_WORDS * std::max<uint64_t>(slots, 1)));
   unsigned long long* dRing; CK(arena.alloc(&dRing, 8ull * ctx.ringSize));
   ctx.slots = dSlots; ctx.acc = dAcc; ctx.ring = dRing;
+  // NVGPU_LEAN_ACCEL_TRACE=N: a launch still running after N seconds is stopped, the branch targets its
+  // warps last reached in the run log (a lifted kernel that hangs where the simulator does not).
+  const char* traceEnv = getenv("NVGPU_LEAN_ACCEL_TRACE");
+  const int traceSeconds = traceEnv ? atoi(traceEnv) : 0;
+  const uint64_t traceWarps = (ctas + helpers) * warps;
+  uint32_t* traceHost = nullptr;
+  if (traceSeconds > 0) {
+    CK(cudaHostAlloc((void**)&traceHost, 4 * traceWarps, cudaHostAllocMapped));
+    memset(traceHost, 0, 4 * traceWarps);
+    uint32_t* d; CK(cudaHostGetDevicePointer((void**)&d, traceHost, 0));
+    ctx.trace = d;
+  }
   // What a run writes before its launch, staged in pinned memory and uploaded with one asynchronous
   // copy (`run`): the constant block with a zero tail (a tensor map read from the parameter block's last
   // bytes reads zeros past them, as the simulator's `Core.stageGlobal`), the clusters' barriers, the
@@ -396,6 +408,20 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     }
     CK(cudaEventRecord(evB));
     CK(cudaMemcpyAsync(host + oFault, dFault, 4, cudaMemcpyDeviceToHost, 0));
+    if (traceHost) {
+      const auto t = std::chrono::steady_clock::now();
+      while (cudaStreamQuery(0) == cudaErrorNotReady)
+        if (std::chrono::steady_clock::now() - t > std::chrono::seconds(traceSeconds)) {
+          // Per pc, the warps there (of the last wave launched: earlier ones finished).
+          std::map<uint32_t, uint64_t> at;
+          for (uint64_t w = 0; w < traceWarps; ++w) at[traceHost[w]]++;
+          fprintf(runLog, "still running after %d s (NVGPU_LEAN_ACCEL_TRACE); warps by the last branch target reached:\n",
+                  traceSeconds);
+          for (const auto& [pc, n] : at) fprintf(runLog, "  %#06x: %llu\n", pc, (unsigned long long)n);
+          fflush(runLog);
+          _exit(6);
+        } else usleep(10000);
+    }
     CK(cudaStreamSynchronize(0));
     CK(cudaEventElapsedTime(ms, evA, evB));
     return 0;
