@@ -242,13 +242,30 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
   char kept[700];
   snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
   if (stat(kept, &st) != 0) {
+    // The kernel's PTX first (NVVM, seconds), the assembly (ptxas, up to an hour for a large lifted
+    // kernel) kept by the PTX's digest too: a runtime change the kernel does not reach (rt.cuh's
+    // functions it never calls emit nothing) assembles nothing again, where the source's key alone
+    // recompiled every kernel whenever rt.cuh changed (test_gpu_training: 8210 s).
     snprintf(cmd, sizeof cmd,
              "mkdir -p '%s/accel/cubins' && "
-             "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -cubin -I'%s' -I'%s' -o '%s.%d' '%s/lifted.cu' && "
-             "mv '%s.%d' '%s'",
-             cacheDir, nvcc, accelArch(), opt, flags, kdir, lift, kept, (int)getpid(), kdir, kept, (int)getpid(), kept);
+             "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -ptx -I'%s' -I'%s' -o '%s/lifted.ptx' '%s/lifted.cu'",
+             cacheDir, nvcc, accelArch(), opt, flags, kdir, lift, kdir, kdir);
     snprintf(what, sizeof what, "compiling lifted kernel %s", name);
     if (!accelRun(what, cmd, log)) return 0;
+    uint64_t p = fnv(accelArch(), strlen(accelArch()), nvccId);
+    p = fnv(flags, strlen(flags), p);
+    snprintf(path, sizeof path, "%s/lifted.ptx", kdir);
+    p = fnvFile(path, p);
+    char byPtx[700];
+    snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
+    if (stat(byPtx, &st) != 0) {
+      snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s -cubin -o '%s.%d' '%s/lifted.ptx' && mv '%s.%d' '%s'",
+               nvcc, accelArch(), flags, byPtx, (int)getpid(), kdir, byPtx, (int)getpid(), byPtx);
+      snprintf(what, sizeof what, "assembling lifted kernel %s", name);
+      if (!accelRun(what, cmd, log)) return 0;
+    }
+    snprintf(cmd, sizeof cmd, "cp '%s' '%s.%d' && mv '%s.%d' '%s'", byPtx, kept, (int)getpid(), kept, (int)getpid(), kept);
+    if (system(cmd) != 0) return 0;
   }
   // The launch's key names the kept compile (a copy: the cache's directories are removed whole).
   snprintf(cmd, sizeof cmd, "cp '%s' '%s.tmp' && mv '%s.tmp' '%s'", kept, cubin, cubin, cubin);
