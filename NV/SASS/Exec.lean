@@ -185,8 +185,11 @@ def addr (w : View) (lane : Nat) : Operand → Option UInt64
       | some ⟨.r, i⟩ => if wide then toU64 (w.getR i lane) (w.getR (i + 1) lane) else (w.getR i lane).toUInt64
       | some ⟨.ur, i⟩ => if wide then toU64 (w.getUR i) (w.getUR (i + 1)) else (w.getUR i).toUInt64
       | _ => 0
+    -- With a 64-bit base the uniform offset is the pair `URi:URi+1` (the CUTLASS 2.x GEMMs' epilogue
+    -- steps back a row with `UMOV UR4, UR10; UMOV UR5, UR11; STG [R28.64+UR4]` and a negative pair:
+    -- its low word alone put the store 4 GiB on); with a 32-bit base, `URi`.
     let u : UInt64 := match ureg with
-      | some ⟨.ur, i⟩ => (w.getUR i).toUInt64
+      | some ⟨.ur, i⟩ => if wide then toU64 (w.getUR i) (w.getUR (i + 1)) else (w.getUR i).toUInt64
       | _ => 0
     -- A 32-bit base's address is 32 bits, its sum wrapping (shared, cluster and local windows).
     let a := b + u + offset64 off

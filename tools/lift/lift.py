@@ -257,7 +257,10 @@ def addr(o):
             b = f"U64({rname(r)}, {rhi(r)})"
         else:
             b = f"(uint64_t){rname(r)}"
-    u = f" + (uint64_t){rname(o['ureg'])}" if o["ureg"] else ""
+    # With a 64-bit base the uniform offset is the pair `URi:URi+1` (`Exec.addr`); else `URi`.
+    u = ""
+    if o["ureg"]:
+        u = f" + U64({rname(o['ureg'])}, {rhi(o['ureg'])})" if o["wide"] else f" + (uint64_t){rname(o['ureg'])}"
     return f"({b}{u} + {o['off'] & 0xffffffffffffffff:#x}ull)"
 
 
