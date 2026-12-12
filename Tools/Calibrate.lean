@@ -258,16 +258,16 @@ def tmaStoreGridCases : List Case :=
 machine as the bench does: the chip's bytes per SM cycle, first CTA start to last CTA end. The
 16-byte lines (4, 7) are bound by the L2 slices' read rate (`MemParams.l2SliceBytesPerCycle`), the
 narrower ones by each SM's requests in flight. -/
-def l2bwCases : List Case :=
+def l2bwOn (dir part : String) (sms : Nat) (mhz : Option Nat) : List Case :=
   ([(2, 1, 4), (3, 1, 8), (4, 1, 16), (5, 2, 4), (6, 2, 8), (7, 2, 16)]).map fun (line, perSm, size) =>
-    { out := s!"measurements/gh200/out/l2bw.txt:{line}", key := "bytes_per_cycle", bench := "l2bw",
-      tolerance := 0.15, clockMHz := some gh200ClockMHz
+    { out := s!"measurements/{dir}/out/l2bw.txt:{line}", key := "bytes_per_cycle", bench := "l2bw", part,
+      tolerance := 0.15, clockMHz := mhz
       run := fun p ks => do
         let k ← kernel ks (match size with
           | 4 => "_Z5sweepIfEvPKT_miPyPf"
           | 8 => "_Z5sweepIdEvPKT_miPyPf"
           | _ => "_Z5sweepI6float4EvPKT_miPyPf")
-        let grid := 132 * perSm
+        let grid := sms * perSm
         let n := (8 <<< 20) / size
         let buf := resultBase.toNat + 4096 * 4
         let call (reps : Nat) (g : Store) : Except String Launch := do
@@ -284,6 +284,9 @@ def l2bwCases : List Case :=
         let hi := (List.range grid).foldl (fun a b => max a (at_ (2 * b + 1))) 0
         let cycles := (hi - lo).toFloat * p.clockMHz.value.toFloat / 1000
         return (8 * (8 <<< 20) : Nat).toFloat / cycles }
+
+def l2bwCases : List Case := l2bwOn "gh200" "h200" 132 (some gh200ClockMHz)
+
 
 /-- `sync.cu` on the A100 (`-DNO_SM90`: no mbarrier, try_wait or async-proxy cases), its lines
 in `sync-dispatch.txt`: a named barrier's one-way hop, `bar.sync` by CTA size, the per-iteration
@@ -1265,8 +1268,24 @@ def tryWaitCases : List Case :=
     { word "sync" line "try_wait" "_Z10wake_afterILi0EEvPyj" 1 64 [resultBase.toNat, d] 0
         (file := "sync.txt") (dir := "gh200") with clockMHz := some gh200ClockMHz })
 
+/-- The RTX PRO 6000 Blackwell Server Edition (`sm_120a`, Google Cloud's G4), each bench run alone
+into its own results file (`measurements/rtxpro6000/out/`, `measurements/run.sh rtxpro6000`): the
+opcodes of `pipes.cu` (three lines an opcode), `stores.cu`, `ldlat.cu` and `l2bw.cu` over its 188
+SMs, at the part's clock until a G4's results say otherwise. Every value is pending a G4 run. -/
+def rtxpro6000Cases : List Case :=
+  let f := "measurements/rtxpro6000/out/pipes.txt"
+  ([("k_OP_FFMA", "f", 0x3f800347), ("k_OP_FADD", "f", 0x3f800347), ("k_OP_IMAD", "j", 3),
+    ("k_OP_IADD", "j", 3), ("k_OP_LOP3", "j", 0x12345678), ("k_OP_SHF", "j", 0x12345678),
+    ("k_OP_PRMT", "j", 0x12345678), ("k_OP_HFMA2", "j", 0x3c003c00), ("k_OP_BMUL2", "j", 0x3f803f80),
+    ("k_OP_BFMA2", "j", 0x3f803f80), ("k_OP_EX2", "f", 0x3f000000), ("k_OP_EX2H", "j", 0x38003800),
+    ("k_OP_RCP", "f", 0x3fc00000), ("k_OP_CVT", "j", 0x3f800000)].zipIdx.flatMap
+    fun ((stem, ty, seed), i) => opbench stem ty seed (1 + 3 * i) f "rtxpro6000" "pipes") ++
+  storeCases "rtxpro6000" "rtxpro6000" ++
+  ldlatCases [("rtxpro6000", "rtxpro6000", 2617)] ++
+  l2bwOn "rtxpro6000" "rtxpro6000" 188 none
+
 def cases : List Case :=
-  b200Cases ++ b200IcacheColdCases ++ b200PairsCases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
+  rtxpro6000Cases ++ b200Cases ++ b200IcacheColdCases ++ b200PairsCases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
   tmaStoreGridCases ++ l2bwCases ++
   opbench "k_OP_FFMA" "f" 0x3f800347 36 ++ opbench "k_OP_FADD" "f" 0x3f800347 39 ++
   opbench "k_OP_IMAD" "j" 3 42 ++ opbench "k_OP_IADD" "j" 3 45 ++
@@ -1343,6 +1362,7 @@ def receiptHeaderLines : List (String × Nat) := [
   ("gh200/out/icache2.txt", 1),
   ("gh200/out/l2hist.txt", 1),
   ("gh200/out/ldlat.txt", 1),
+  ("rtxpro6000/out/ldlat.txt", 1),
   ("gh200/out/mem.txt", 1),
   ("gh200/out/order.txt", 1),
   ("gh200/out/pingpong.txt", 1),
