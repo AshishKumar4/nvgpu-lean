@@ -2339,7 +2339,28 @@ static __device__ __noinline__ void tmaLoad(const Ctx& x, const TensorMapView& m
   if (!(ranks & 0x10000u)) mbAtomic(MB(x, mbar), 2, 0, bytes, false, x.fault);
   else
     for (uint32_t k = 0; k < 16; ++k)
-      if ((ranks >> k) & 1u) mbAtomic(MB(x, (k << 24) | (mbar & 0xffffffu)), 2, 0, bytes, false, x.fault);
+      if ((ranks >> k) & 1u) {
+        // `.2CTA` (bit 17): each destination's complete-tx to the member of its CTA pair with the
+        // mbarrier's rank parity (`AsyncSem.loadMulticast`).
+        const uint32_t sr = (ranks & 0x20000u) ? k / 2 * 2 + ((mbar >> 24) & 1u) : k;
+        mbAtomic(MB(x, (sr << 24) | (mbar & 0xffffffu)), 2, 0, bytes, false, x.fault);
+      }
+}
+
+// `UGETNEXTWORKID.{SELFCAST|BROADCAST} [resp], [mbar]` (`clusterlaunchcontrol.try_cancel`, `NV.SASS.Async
+// .getNextWorkId`): every request fails, as the model's (every cluster is launched): 16 zero bytes at
+// `resp` (in each cluster CTA's shared memory with `broadcast`), each a complete-tx of 16 on the mbarrier at
+// `mbar`'s offset in that CTA. Issued by one lane.
+static __device__ __noinline__ void getNextWorkId(const Ctx& x, uint32_t resp, uint32_t mbar, bool broadcast) {
+  if (resp % 16) { atomicOr(x.fault, 32u); return; }
+  for (uint32_t k = 0; k < (broadcast ? x.clusterSize : 1u); ++k) {
+    const uint32_t r = broadcast ? (k << 24) | (resp & 0xffffffu) : resp;
+    const uint32_t m = broadcast ? (k << 24) | (mbar & 0xffffffu) : mbar;
+    uint32_t* d = (uint32_t*)sharedAt(x, r);
+    for (int q = 0; q < 4; ++q) d[q] = 0u;
+    __threadfence();
+    mbAtomic(MB(x, m), 2, 0, 16, false, x.fault);
+  }
 }
 
 // `UTMASTG`: the box's elements inside the tensor from shared memory at `smem`. Issued by one lane.

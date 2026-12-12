@@ -215,6 +215,8 @@ def mem? (cs : List Char) : Option Operand :=
     (reg? (str d)).map (.gdesc · ((splitWhen (· == '.') mods).map str).toArray)
   | ['t', 'm', 'e', 'm'], ['[' :: inner] => (address? inner).bind fun
     | (some b, _, none, o, _) => some (.udesc "tmem" b o)
+    -- `tmem[0x100]` (`UTCCP`'s destination in cuBLASLt's block-scaled kernels): an address alone.
+    | (none, _, none, o, _) => some (.udesc "tmem" Reg.URZ o)
     | _ => none
   | ['i', 'd', 'e', 's', 'c'], ['[' :: d] => (reg? (str d)).map (.udesc "idesc" ·)
   | _, _ => none

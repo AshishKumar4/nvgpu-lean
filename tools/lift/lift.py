@@ -800,9 +800,11 @@ def f_viadd(i):
 @form("IADD3", "UIADD3")
 def f_iadd3(i):
     ops, mods = i["ops"], i["mods"]
-    if "64" in mods:
-        return wr64(ops[0], f"{val64(ops[1])} + {val64(ops[2])} + {val64(ops[3])}")
     n = nP(ops, 1)
+    if "64" in mods:
+        # `UIADD3.64 URd, [UPc0, [UPc1,]] a, b, c`: register pairs; the carry predicates are not written
+        # (`Sem`'s IADD3).
+        return wr64(ops[0], f"{val64(ops[1 + n])} + {val64(ops[2 + n])} + {val64(ops[3 + n])}")
     cin = ""
     if "X" in mods:
         cin = f" + ({pred(ops[4 + n])} ? 1ull : 0ull) + ({pred(ops[5 + n])} ? 1ull : 0ull)"
@@ -1266,10 +1268,11 @@ def f_brev(i):
     return wr(o[0], f"__brev({val(o[1])})")
 
 
-@form("YIELD", "PREEXIT", "ACQBULK", "UTMAPF")
+@form("YIELD", "PREEXIT", "ACQBULK", "UTMAPF", "PMTRIG")
 def f_yield(i):
     # Scheduling hints, programmatic dependent launch's trigger (`PREEXIT`, `griddepcontrol.
-    # launch_dependents`) and tensor-map prefetches (`UTMAPF`): no effect on a launch's results.
+    # launch_dependents`), tensor-map prefetches (`UTMAPF`) and performance-monitor triggers (`PMTRIG`):
+    # no effect on a launch's results.
     return ""
 
 
@@ -1864,6 +1867,9 @@ def f_syncs(i):
 def tmem_op(o):
     if o["k"] != "udesc" or o["kind"] != "tmem" or o["r"]["f"] != "ur":
         raise Lift("tmem operand")
+    # `tmem[0x100]`: an address alone, its register URZ.
+    if o["r"]["i"] == 255:
+        return f"{o['off'] & 0xffffffff:#x}u"
     return f"(UR({o['r']['i']}) + {o['off'] & 0xffffffff:#x}u)"
 
 
@@ -2168,8 +2174,10 @@ def f_utma(i):
     multicast = load and "MULTICAST" in mods
     rows4 = "GATHER4" if load else "SCATTER4"
     four = rows4 in mods
+    # `.2CTA` (a CTA pair's load): its completion to the pair member the mbarrier's rank names (`utma`).
+    paired = load and "2CTA" in mods
     extra = [m for m in mods if not (m.endswith("D") and m[:-1].isdigit()) and not (multicast and m == "MULTICAST")
-             and not (four and m == rows4)]
+             and not (four and m == rows4) and not (paired and m == "2CTA")]
     if extra:
         raise Lift(f"{i['op']} modifiers {extra}")
     c0 = a + 2 if load else a + 1
@@ -2189,12 +2197,25 @@ def f_utma(i):
         # `.MULTICAST`: the box into each cluster CTA the mask (the third operand's high half)
         # names, at the same shared offset, and its mbarrier at the same offset signalled.
         mreg = i["ops"][2]["r"]["i"]
-        call = f"tmaLoad(ctx, _m, _c, UR({a}), UR({a + 1}), 0x10000u | (UR({mreg}) >> 16), lane, warp)"
+        flags = "0x30000u" if paired else "0x10000u"
+        call = f"tmaLoad(ctx, _m, _c, UR({a}), UR({a + 1}), {flags} | (UR({mreg}) >> 16), lane, warp)"
     else:
         call = (f"tmaLoad(ctx, _m, _c, UR({a}), UR({a + 1}), 0u, lane, warp)" if load
                 else f"tmaStore(ctx, _m, _c, UR({a}), lane, warp)")
     return (f"if (lane == __ffs(__EXEC__) - 1) {{ int32_t _c[5] = {{{coords}}}; "
             f"TensorMapView _m = mapAt(ctx, U64(UR({b}), UR({b + 1}))); {call}; }}")
+
+
+@form("UGETNEXTWORKID")
+def f_getnextworkid(i):
+    # `UGETNEXTWORKID.{SELFCAST|BROADCAST} [URr], [URm]` (`getNextWorkId`, `NV.SASS.Async`).
+    mods = i["mods"]
+    if mods not in (["SELFCAST"], ["BROADCAST"], []):
+        raise Lift(f"UGETNEXTWORKID {mods}")
+    r, ro = ur_mem(i["ops"][0])
+    m, mo = ur_mem(i["ops"][1])
+    return (f"if (lane == __ffs(__EXEC__) - 1) getNextWorkId(ctx, UR({r}) + {ro & 0xffffffff:#x}u, "
+            f"UR({m}) + {mo & 0xffffffff:#x}u, {'true' if mods == ['BROADCAST'] else 'false'});")
 
 
 @form("UTMAREDG")
