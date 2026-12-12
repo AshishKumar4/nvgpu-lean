@@ -8,7 +8,8 @@
 // graph.h: graphs and stream capture; tmap.h: tensor maps; runtime_tables.h: the runtime's tables).
 //
 // Environment: NVGPU_LEAN_GPU (h200 | h100 | h100-pcie | h100-nvl | a100-40 | a100-80 | b200 |
-// rtxpro6000; default h200), NVGPU_LEAN_TIMED=1 (cycle-level runs; default functional),
+// rtxpro6000; default h200), NVGPU_LEAN_TIMED=1 (cycle-level runs; default functional; any other value
+// but 0: the kernels whose name contains it timed, the rest functional),
 // NVGPU_LEAN_CUDA (the toolkit whose cuobjdump/ptxas to use; default /usr/local/cuda),
 // NVGPU_LEAN_CUOBJDUMP_OLD (a CUDA 12 cuobjdump, for cubins in the ELF format before CUDA 13's),
 // NVGPU_LEAN_CUOBJDUMP_NEW (a newer cuobjdump, for cubins newer than the toolkit's reads),
@@ -74,6 +75,7 @@ extern lean_object *nvgpu_launch_mesh(lean_obj_arg ds, uint32_t g, uint32_t k, u
 #define LAUNCH_PROGRAMMATIC 2
 extern uint64_t nvgpu_device_cycles(lean_obj_arg d);
 extern uint64_t nvgpu_device_launch_start(lean_obj_arg d);
+extern uint64_t nvgpu_device_graph_start(lean_obj_arg d);
 extern uint64_t nvgpu_device_info(lean_obj_arg d, uint32_t what);
 extern lean_object *nvgpu_device_wait(lean_obj_arg d, uint64_t until);
 extern uint64_t nvgpu_collective_ns(lean_obj_arg d, uint64_t kind, uint64_t ranks, uint64_t bytes);
@@ -129,6 +131,9 @@ static int gpuAt(CUdeviceptr x) {
 }
 static _Atomic(CUresult) sticky;      // a failed launch or copy: the device is lost, as a GPU's context would be
 static int functional = 1;
+static char timedOnly[256];          // NVGPU_LEAN_TIMED=NAME: the kernels timed (the rest functional)
+// Whether a launch of kernel `name` runs functionally (untimed).
+static int functionalFor(const char *name) { return timedOnly[0] ? !strstr(name, timedOnly) : functional; }
 static char toolkit[512] = "/usr/local/cuda";
 static char cacheDir[512];
 static char lastError[8192];  // a CUTLASS kernel's mangled name alone passes 1500 bytes
@@ -429,7 +434,8 @@ CUresult CUDAAPI cuInit(unsigned int flags) {
       return CUDA_ERROR_NO_DEVICE;
     }
     const char *t = getenv("NVGPU_LEAN_TIMED");
-    functional = !(t && t[0] == '1');
+    functional = !(t && strcmp(t, "1") == 0);
+    if (t && functional && t[0] && strcmp(t, "0") != 0) snprintf(timedOnly, sizeof timedOnly, "%s", t);
     const char *tk = getenv("NVGPU_LEAN_CUDA");
     if (tk) snprintf(toolkit, sizeof toolkit, "%s", tk);
     const char *cd = getenv("NVGPU_LEAN_CACHE"), *xdg = getenv("XDG_CACHE_HOME");

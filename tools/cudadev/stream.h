@@ -243,6 +243,7 @@ static CUresult runKernel(Op *o) {
   // simulator runs it, from the memory the accelerated launches left.
   // Preparing (`accelPreparing`): every launch simulated, its kernel lifted and compiled.
   uint64_t cycles = 0;
+  const int functional = functionalFor(f->name);
   uint8_t flags = (functional ? LAUNCH_FUNCTIONAL : 0) | (o->programmatic ? LAUNCH_PROGRAMMATIC : 0);
   // A timed launch's gap before its first CTA, which a programmatic launch overlaps with the kernel
   // before it (`Device.launchStart`); an accelerated launch's kept time leaves it out.
