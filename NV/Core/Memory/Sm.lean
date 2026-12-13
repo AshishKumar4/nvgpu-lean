@@ -977,6 +977,13 @@ private def tmemStage (m : SmMem) (t id : Nat) (lanes : Array Nat) : Except Stri
     if r.op.returns then m := m.answerLane id lane ws
   return ({ m with tmem := s }.passed id).complete id t
 
+/-- A CTA pair's tensor-core traffic with the peer: an MMA's reads and writes of the peer's half of D in
+the peer's tensor memory, and its operand reads of the peer's shared memory (an async-proxy load of
+another CTA's shared memory is nothing else). The pair's tensor cores do these over their own path
+(inferred), not the cluster network: no bytes cross the SMs' network ports. -/
+def pairTensor (r : Req) : Bool :=
+  r.space == .tmem || (r.proxy == .async && r.op == .ld && (r.space == .shared || r.space == .sharedCluster))
+
 /-- Another SM's cluster request part reaches this SM's data port: performed, and answered over
 the network. -/
 private def remoteStage (m : SmMem) (t : Nat) (x : PeerReq) : Except String SmMem := do
@@ -991,18 +998,14 @@ private def remoteStage (m : SmMem) (t : Nat) (x : PeerReq) : Except String SmMe
     let m := { m with tmem := s }
     return m.send (t + m.cfg.tmemLatency) (.peerAnswer x.key (if x.req.op.returns then out else #[]))
   let (w, cost, conflicts) := bankCost m.cfg x.req x.lanes
-  let (_, last, m) := m.take .data t cost
+  -- A CTA pair's operand read is this SM's tensor core reading its own shared memory, through its
+  -- port at its conflict-free wavefronts (as `bankStage`'s), not the warps' data stage.
+  let (_, last, m) := if pairTensor x.req then m.take .tensor t ((w - conflicts) * m.cfg.wavefrontCycles)
+    else m.take .data t cost
   let m := if m.cfg.races then { m with race := m.race.peerWrite x.cta x.req x.lanes } else m
   -- The answer goes back over the network, even to a peer CTA on this SM.
   let (m, out) ← (m.countBank w conflicts).performShared t x.cta 0 x.key x.req x.lanes (answer := false)
   return m.send last (.peerAnswer x.key (if x.req.op.returns then out else #[]))
-
-/-- A CTA pair's tensor-core traffic with the peer: an MMA's reads and writes of the peer's half of D in
-the peer's tensor memory, and its operand reads of the peer's shared memory (an async-proxy load of
-another CTA's shared memory is nothing else). The pair's tensor cores do these over their own path
-(inferred), not the cluster network: no bytes cross the SMs' network ports. -/
-def pairTensor (r : Req) : Bool :=
-  r.space == .tmem || (r.proxy == .async && r.op == .ld && (r.space == .shared || r.space == .sharedCluster))
 
 /-- A cluster request part leaves for its SM over the network port. -/
 private def sendStage (m : SmMem) (t : Nat) (x : PeerReq) : SmMem :=

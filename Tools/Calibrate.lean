@@ -396,7 +396,11 @@ def b200Cases : List Case :=
     [(0, ""), (1, "sw128_")].flatMap fun (sw, tag) =>
       let k := s!"_Z5groupILi{m}ELi{n}ELi{sw}EEvPmPj"
       [b200Word "b200/bench/tcgen05" (l + 6 * sw) s!"group_lat_{tag}{m}_{n}" k 1 128 [r, g] 0 "tcgen05",
-       b200Word "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"])
+       b200Word "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"]) ++
+  -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing.
+  ([(64, 1), (128, 3), (256, 5)].flatMap fun (n, l) =>
+    [b200Word "b200/bench/tcgen05_pair" l s!"pair_lat_{n}" s!"_Z4pairILi{n}EEvPm" 2 128 [r] 0 "tcgen05_pair",
+     b200Word "b200/bench/tcgen05_pair" (l + 1) s!"pair_rate_{n}" s!"_Z4pairILi{n}EEvPm" 2 128 [r] 1 "tcgen05_pair"])
 where
   r := resultBase.toNat
   g := flagBase.toNat

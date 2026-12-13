@@ -505,11 +505,12 @@ def progress (st : State) (mem : MemSys) (t a : Nat) :
     -- still in flight wrote when it issued takes that MMA's result for D (`chained`): the tensor
     -- core's accumulator, not tensor memory.
     if !g.stored then
-      -- After the warp's previous MMA: its result computed when this one accumulates onto it in the
-      -- tensor core (`chained`, the accumulator handed on, its stores to tensor memory behind it), else
-      -- done.
-      let prevDone := g.prev.map fun p =>
-        if g.chained && g.source == some p then st.agents[p]!.computedAt else st.agents[p]!.doneAt
+      -- After the warp's previous MMA's result is computed: the tensor core takes the warp's MMAs one
+      -- after another, its stores to tensor memory behind it (they leave in order, so a D written twice
+      -- holds the later). Waiting for the previous one's stores to deliver serialized a CTA pair's
+      -- MMAs on the round trip to the peer's tensor memory (tcgen05_pair.cu's pair_rate_N: 204 cycles
+      -- at every N, against mma_rate_N's 49 to 130).
+      let prevDone := g.prev.map fun p => st.agents[p]!.computedAt
       if prevDone matches some none then return (st, mem, #[], #[])
       let at_ := max (max t g.readyAt) ((prevDone.join).getD 0)
       let data := g.resps.foldl (· ++ ·) #[]
@@ -645,7 +646,10 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
                    loadsLeft := g.loadsLeft - 1 } }
         if st.agents[a]!.loadsLeft == 0 then (st, outs) := readDone st t a outs
       else
-        (st, mem) ← send st mem s a (.mmaLoad i) m.loads[i]! (tensor := m.loads[i]!.space == .shared)
+        -- A CTA pair's operands are `shared::cluster` reads (the peer's half past `peerShared`): this
+        -- SM's own half is its tensor core's read too, through its port, not the warps' data stage.
+        (st, mem) ← send st mem s a (.mmaLoad i) m.loads[i]!
+          (tensor := m.loads[i]!.space == .shared || m.loads[i]!.space == .sharedCluster)
     let (st', mem', o, ready) ← progress st mem t a
     return (st', mem', outs ++ o, ready)
 
