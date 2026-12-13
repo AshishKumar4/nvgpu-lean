@@ -335,6 +335,35 @@ def b200Word (bench : String) (line : Nat) (key kname : String) (grid threads : 
     (i : Nat) (file : String) (dynShared := 0) (bytes := 8192) : Case :=
   word bench line key kname grid threads args i s!"{file}.txt" dynShared bytes "b200" "b200"
 
+/-- `b200/bench/l2tma.cu` on the B200 (`measurements/b200/out/l2tma.txt`): every CTA streaming 2 MB out of
+its own 256 KB of an L2-resident buffer through a ring of 16 KB bulk copies, one CTA, 19 (about a GPC), one
+an SM and two an SM, at four and eight copies in flight: the L2's TMA bandwidth to the SMs, each SM's and each
+GPC link's share, the path a tcgen05 GEMM's operands take. GB/s from the first CTA's start to the last's end
+(the global timer); the first pass (warming the windows into the L2) is run as the bench runs it. -/
+def b200L2tmaCases : List Case :=
+  [1, 19, 148, 296].zipIdx.flatMap fun (ctas, i) => [4, 8].zipIdx.map fun (slots, j) =>
+    { out := s!"measurements/b200/out/l2tma.txt:{1 + 2 * i + j}", key := "gbps", bench := "b200/bench/l2tma",
+      part := "b200", tolerance := 0.07
+      run := fun p ks => do
+        let k ← kernel ks "_Z8l2streamPKcmmjiPy"
+        let (window, total, slot) := (262144, 2097152, 16384)
+        let src := resultBase.toNat + 8192
+        let args := [src, window, total, slot, slots, resultBase.toNat]
+        let call (g : Store) : Launch := Id.run do
+          let mut params := ByteArray.mk (Array.replicate k.paramBytes 0)
+          for ((off, sz), v) in k.params.toList.zip args do
+            for (b, byte) in (List.range sz).zip (le v sz) do params := params.set! (off + b) byte
+          return { kernel := k, grid := (ctas, 1, 1), block := (32, 1, 1), params, global := g,
+                   dynShared := slot * slots }
+        let g := Store.empty resultBase (8192 + window * ctas)
+        let (m, r1) ← runOn p (Machine.fresh p) (call g)
+        let (_, r) ← runOn p m (call r1.global)
+        let ws := r.global.read resultBase (16 * ctas)
+        let word (i : Nat) : Nat := (ws[2 * i]!.toNat) + (ws[2 * i + 1]!.toNat <<< 32)
+        let lo := (List.range ctas).foldl (fun m c => min m (word (2 * c))) (word 0)
+        let hi := (List.range ctas).foldl (fun m c => max m (word (2 * c + 1))) 0
+        return Float.ofNat (ctas * total) / Float.ofNat (hi - lo) }
+
 /-- `tma.cu`'s stream on the B200 (`measurements/b200/out/tma.txt:16`): 132 CTAs each streaming its
 share through a ring of six 16 KB TMA copies, terabytes a second over the slowest CTA; the model's
 CTAs stream 1 MB each (the bench's 2 GB / 132 takes hours), so its ramp weighs more. -/
@@ -354,7 +383,7 @@ def b200StreamCase : Case :=
 def b200Cases : List Case :=
   let out (f : String) := s!"measurements/b200/out/{f}.txt"
   let pf := out "pipes"
-  [b200StreamCase] ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf "b200" ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf "b200" ++
+  [b200StreamCase] ++ b200L2tmaCases ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf "b200" ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf "b200" ++
   opbench "k_OP_IMAD" "j" 3 7 pf "b200" ++ opbench "k_OP_IADD" "j" 3 10 pf "b200" ++
   opbench "k_OP_LOP3" "j" 0x12345678 13 pf "b200" ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf "b200" ++
   opbench "k_OP_PRMT" "j" 0x12345678 19 pf "b200" ++ opbench "k_OP_HFMA2" "j" 0x3c003c00 22 pf "b200" ++
