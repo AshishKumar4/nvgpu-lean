@@ -252,13 +252,19 @@ typedef struct Clique Clique;
 struct ncclComm {
   Clique *clique;
   int rank, device;
-  // Counted as its work runs, in its streams' order (a captured collective runs once a replay):
-  uint64_t seq;                 // its collectives run so far
-  uint64_t *sendSeq, *recvSeq;  // per peer: its sends to it, its receives from it, run so far
+  // Its work numbered as NCCL matches it across ranks, in the order its calls were issued: `seq` its
+  // collectives, `sendSeq`/`recvSeq` per peer its sends to it and receives from it. A captured call (a
+  // graph's node, run at each replay) is numbered as it runs instead (`runSeq`, ...), its number's top
+  // bit set (CAPTURED_SEQ), apart from the issued ones. Numbered as they ran, a rank's collectives on two
+  // streams (XLA's async collective streams) could pair with its peer's in another order: rank 0's
+  // AllReduce of 2560 elements met rank 1's ReduceScatter (nvgpu-measure-training-21).
+  uint64_t seq, runSeq;
+  uint64_t *sendSeq, *recvSeq, *runSendSeq, *runRecvSeq;
   uint64_t splits;   // its ncclCommSplit calls so far
   ncclResult_t asyncError;
 };
 typedef struct ncclComm *ncclComm_t;
+#define CAPTURED_SEQ (1ull << 63)
 
 // The kinds, numbered as `Device.collectiveNs` takes them (a receive is its send's).
 enum { K_ALLREDUCE, K_BROADCAST, K_REDUCE, K_ALLGATHER, K_REDUCESCATTER, K_ALLTOALL, K_SEND, K_RECV };
@@ -274,7 +280,7 @@ struct Task {
   ncclDataType_t type;
   ncclRedOp_t op;
   int root;  // or the peer of a send or receive
-  uint64_t seq;   // its number among its comm's like work, given as it runs
+  uint64_t seq;   // its number among its comm's like work (`ncclComm`'s counters)
   int captured;   // enqueued into a stream capture: a graph's node, run at each replay, kept
 };
 
@@ -347,6 +353,8 @@ static ncclComm_t commNew(Clique *c, int rank) {
   m->device = d;
   m->sendSeq = calloc((size_t)c->nranks, sizeof *m->sendSeq);
   m->recvSeq = calloc((size_t)c->nranks, sizeof *m->recvSeq);
+  m->runSendSeq = calloc((size_t)c->nranks, sizeof *m->runSendSeq);
+  m->runRecvSeq = calloc((size_t)c->nranks, sizeof *m->runRecvSeq);
   return m;
 }
 
@@ -476,7 +484,9 @@ static void runTask(void *p) {
   ncclResult_t r = ncclSuccess;
   size_t bytes = t->count * typeBytes(t->type);
   pthread_mutex_lock(&c->lock);
-  t->seq = t->kind == K_SEND ? m->sendSeq[t->root]++ : t->kind == K_RECV ? m->recvSeq[t->root]++ : m->seq++;
+  if (t->captured)
+    t->seq = CAPTURED_SEQ | (t->kind == K_SEND ? m->runSendSeq[t->root]++
+                             : t->kind == K_RECV ? m->runRecvSeq[t->root]++ : m->runSeq++);
   // Its stream reached it: from here it waits for its peers' matching work, if they have not.
   ncclTrace("comm %p rank %d: %s #%llu starts on its stream", (void *)m, m->rank, kindNames[t->kind],
             (unsigned long long)t->seq);
@@ -564,6 +574,14 @@ static __thread Pending *pending, **pendingTail;  // the list's end (NULL: the l
 static ncclResult_t launch(Task *t, CUstream s) {
   CUstreamCaptureStatus st = CU_STREAM_CAPTURE_STATUS_NONE;
   t->captured = cuStreamIsCapturing(s, &st) == CUDA_SUCCESS && st != CU_STREAM_CAPTURE_STATUS_NONE;
+  // Numbered as issued (a captured one as it runs, `runTask`), under its clique's lock: a rank's calls
+  // may come from several threads.
+  if (!t->captured) {
+    ncclComm_t m = t->comm;
+    pthread_mutex_lock(&m->clique->lock);
+    t->seq = t->kind == K_SEND ? m->sendSeq[t->root]++ : t->kind == K_RECV ? m->recvSeq[t->root]++ : m->seq++;
+    pthread_mutex_unlock(&m->clique->lock);
+  }
   ncclTrace("comm %p rank %d: %s enqueued on stream %p%s", (void *)t->comm, t->comm->rank, kindNames[t->kind],
             (void *)s, t->captured ? " (captured into its graph)" : "");
   return cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS ? ncclSuccess : ncclUnhandledCudaError;
@@ -695,6 +713,8 @@ ncclResult_t ncclCommInitAll(ncclComm_t *comms, int ndev, const int *devlist) {
 static void commFree(ncclComm_t comm) {
   free(comm->sendSeq);
   free(comm->recvSeq);
+  free(comm->runSendSeq);
+  free(comm->runRecvSeq);
   free(comm);
 }
 ncclResult_t ncclCommFinalize(ncclComm_t comm) { return comm ? ncclSuccess : ncclInvalidArgument; }
