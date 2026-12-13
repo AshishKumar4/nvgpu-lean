@@ -649,7 +649,9 @@ static CUresult accelKernel(Op *o) {
     // then holds every page.
     if (!resStart() || !resCover(0, hi - lo, G.part->memBytes) || !resCover(1, mhi - mlo, MODULE_BYTES)) goto done;
     ResSeg *sg = &res.seg[gcur][0], *sm = &res.seg[gcur][1];
-    if (!resMove(0, 0, sg->size / RES_PAGE, 1) || !resMove(1, 0, sm->size / RES_PAGE, 1)) goto done;
+    if (!resMove(0, 0, sg->size / RES_PAGE, 1) || !resMove(1, 0, sm->size / RES_PAGE, 1) || !resDrop(0) ||
+        !resDrop(1))
+      goto done;
     tp[2] = accelNow();
     if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
       accelLiftFailed = 1;

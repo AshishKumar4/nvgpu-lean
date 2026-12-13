@@ -251,7 +251,18 @@ typedef struct {
   // advances, and the harness's `dirty` names the changed pages of a range when this side next needs
   // them (`resSync`): a read of a few bytes asks about its own pages, not the whole segment.
   uint32_t runs, *known;
+  // Pages this side moved to or from the host's GPU since the last launch lie in [heldLo, heldHi):
+  // the launch drops this side's copies of them (`resDrop`).
+  uint64_t heldLo, heldHi;
 } ResSeg;
+
+static void resHeld(ResSeg *q, uint64_t p0, uint64_t p1) {
+  if (q->heldLo >= q->heldHi) q->heldLo = p0, q->heldHi = p1;
+  else {
+    if (p0 < q->heldLo) q->heldLo = p0;
+    if (p1 > q->heldHi) q->heldHi = p1;
+  }
+}
 
 // Pages [p0, p1) of `q` marked as this side's to send.
 static void resMarkHost(ResSeg *q, uint64_t p0, uint64_t p1) {
@@ -467,10 +478,35 @@ static int resMove(int i, uint64_t p0, uint64_t p1, int toGpu) {
       memcpy(lean_sarray_cptr(b), res.stage, n);
       if (!take(nvgpu_write(G.lean, a, b))) return 0;
     }
+    resHeld(q, p, e);
     memset(mine + p, 0, e - p);
     p = e;
   }
   return 1;
+}
+
+// This side's copies of the pages it moved since the last launch dropped, each then the host's GPU's
+// alone, as a page a run wrote is, and fetched again when this side next reads it: what the host's GPU
+// holds is not held here as well (a training process's emulated devices kept every page its copies,
+// collectives and reads had touched: 52 GB on a 53 GB host). Before a launch, after the sends.
+static int resDrop(int i) {
+  ResSeg *q = &res.seg[gcur][i];
+  uint64_t p1 = q->heldHi < q->pages ? q->heldHi : q->pages;
+  enterLean();
+  for (uint64_t p = q->heldLo; p < p1;) {
+    // Current on both sides: neither marks it, and no run has changed it since this side looked.
+    if (q->host[p] || q->gpu[p] || q->known[p] != q->runs) {
+      p++;
+      continue;
+    }
+    uint64_t e = p;
+    while (e < p1 && !q->host[e] && !q->gpu[e] && q->known[e] == q->runs) e++;
+    G.lean = nvgpu_release(G.lean, resBase(i) + p * RES_PAGE, (e - p) * RES_PAGE);
+    memset(q->gpu + p, 1, e - p);
+    p = e;
+  }
+  q->heldLo = q->heldHi = 0;
+  return G.lean != NULL;
 }
 
 // The bytes [a, a + n) current here, before the host reads them (the lock held).
