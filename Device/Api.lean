@@ -78,6 +78,15 @@ def create (name : String) (base bytes : UInt64) : IO Device := do
     | some c => { p with ops := p.ops.map fun r => if r.opcode != "UTCHMMA" then r else
         { r with timing := { r.timing with value := { r.timing.value with interval := c } } } }
     | none => p
+  -- `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_L2_SLICE` (a sensitivity sweep's, not a public knob): `mem.gpcLinkBytesPerCycle`
+  -- and `mem.l2SliceBytesPerCycle` for this run; a held-out cell run under them says which one binds it,
+  -- and is then no fit (the value comes from a calibration bench).
+  let p := match (← IO.getEnv "NVGPU_LEAN_GPC_LINK").bind String.toNat? with
+    | some b => { p with mem := { p.mem with gpcLinkBytesPerCycle := { p.mem.gpcLinkBytesPerCycle with value := b } } }
+    | none => p
+  let p := match (← IO.getEnv "NVGPU_LEAN_L2_SLICE").bind String.toNat? with
+    | some b => { p with mem := { p.mem with l2SliceBytesPerCycle := { p.mem.l2SliceBytesPerCycle with value := b } } }
+    | none => p
   -- `NVGPU_LEAN_SMS`: the part with its first N SMs (GPCs filled in order), the whole part's memory
   -- system kept, as `lake exe sim --sms` takes it: a kernel's per-SM behaviour (a persistent kernel's
   -- tiles one after another on a CTA pair, say) at a fraction of a full chip's simulation.
