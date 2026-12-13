@@ -364,6 +364,15 @@ def b200L2tmaCases : List Case :=
         let hi := (List.range ctas).foldl (fun m c => max m (word (2 * c + 1))) 0
         return Float.ofNat (ctas * total) / Float.ofNat (hi - lo) }
 
+/-- `b200/bench/gpcs.cu` on the B200 (`measurements/b200/out/gpcs.txt`): the most clusters of 1 to 16 CTAs,
+one an SM, resident at once (`cudaOccupancyMaxActiveClusters`). A cluster runs in one GPC (the engine's
+placement), so the model's count is the sum over its GPCs of floor(SMs / size): the layout itself, exactly. -/
+def b200GpcsCases : List Case :=
+  (List.range 16).map fun i =>
+    { out := s!"measurements/b200/out/gpcs.txt:{i + 1}", key := "clusters", bench := "b200/bench/gpcs",
+      part := "b200", tolerance := 0
+      run := fun p _ => .ok (Float.ofNat (p.gpcSMs.value.foldl (fun n g => n + g / (i + 1)) 0)) }
+
 /-- `tma.cu`'s stream on the B200 (`measurements/b200/out/tma.txt:16`): 132 CTAs each streaming its
 share through a ring of six 16 KB TMA copies, terabytes a second over the slowest CTA; the model's
 CTAs stream 1 MB each (the bench's 2 GB / 132 takes hours), so its ramp weighs more. -/
@@ -383,7 +392,7 @@ def b200StreamCase : Case :=
 def b200Cases : List Case :=
   let out (f : String) := s!"measurements/b200/out/{f}.txt"
   let pf := out "pipes"
-  [b200StreamCase] ++ b200L2tmaCases ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf "b200" ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf "b200" ++
+  [b200StreamCase] ++ b200L2tmaCases ++ b200GpcsCases ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf "b200" ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf "b200" ++
   opbench "k_OP_IMAD" "j" 3 7 pf "b200" ++ opbench "k_OP_IADD" "j" 3 10 pf "b200" ++
   opbench "k_OP_LOP3" "j" 0x12345678 13 pf "b200" ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf "b200" ++
   opbench "k_OP_PRMT" "j" 0x12345678 19 pf "b200" ++ opbench "k_OP_HFMA2" "j" 0x3c003c00 22 pf "b200" ++
