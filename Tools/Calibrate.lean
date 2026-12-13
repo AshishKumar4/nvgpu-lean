@@ -1279,7 +1279,20 @@ SMs, at the 2377 MHz the G4 ran them at; and `icache2.cu`'s cold and warm code s
 of the window that ran them (calibration-6a36c43e0f4d, MS-G4-MAIN-7aa2c47f). Open: every 4-cycle
 opcode's dependent chain (ptxas folds the eight chains of the rate kernel into one) runs at 4.45 to
 4.65 cycles an instruction on the G4, at 4 to 16 warps, against the model's 4.14 to 4.26; not code
-fetch (straight-line code streams at 1.09 to 1.14 cycles an instruction warm). -/
+fetch (straight-line code streams at 1.09 to 1.14 cycles an instruction warm, the sub-partition's fetch
+rate, `fetchPerKCycle`, which holds the 16-warp rows). `deplat.cu` takes the chain apart: its sources
+all the chain's register or two others, and two or four chains interleaved. -/
+def deplatCases : List Case :=
+  let (a, b) := (0x3f7fbe77, 0x3a83126f)  -- 0.999f, 0.001f
+  [("_Z5k_fmaILi0EEvPyfff", [0x3f800347, a, b]), ("_Z5k_fmaILi1EEvPyfff", [0x3f800347, a, b]),
+   ("_Z5k_fmaILi2EEvPyfff", [0x3f800347, a, b]), ("_Z5k_fmaILi4EEvPyfff", [0x3f800347, a, b]),
+   ("_Z5k_madPyjjj", [3, 5, 7])].zipIdx.map fun ((name, args), i) =>
+    { out := s!"measurements/rtxpro6000/out/deplat.txt:{i + 1}", key := "cycles_per_op",
+      bench := "rtxpro6000/bench/deplat", part := "rtxpro6000"
+      run := fun p ks => do
+        let r ← launch p (← kernel ks name) 1 32 (resultBase.toNat :: args) 2
+        return Float.ofNat (r[1]! - r[0]!) / 512.0 }
+
 def rtxpro6000Cases : List Case :=
   let f := "measurements/rtxpro6000/out/pipes.txt"
   ([("k_OP_FFMA", "f", 0x3f800347), ("k_OP_FADD", "f", 0x3f800347), ("k_OP_IMAD", "j", 3),
@@ -1291,7 +1304,7 @@ def rtxpro6000Cases : List Case :=
   storeCases "rtxpro6000" "rtxpro6000" ++
   ldlatCases [("rtxpro6000", "rtxpro6000", 2377)] ++
   l2bwOn "rtxpro6000" "rtxpro6000" 188 (some 2377) (perMHz := some 2430) ++
-  icache2On "rtxpro6000" "rtxpro6000" 2280 0
+  icache2On "rtxpro6000" "rtxpro6000" 2280 0 ++ deplatCases
 
 def cases : List Case :=
   rtxpro6000Cases ++ b200Cases ++ b200IcacheColdCases ++ b200PairsCases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
