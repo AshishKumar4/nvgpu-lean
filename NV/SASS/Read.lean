@@ -446,6 +446,7 @@ structure Module where
   hash : UInt64
   data : Elf.ModuleData
   sm : Nat
+  deriving Inhabited
 
 /-- A cubin's listing and `cuobjdump -elf` text, its data placed from `base`. -/
 def Module.of (sass elf : String) (base : Nat := Elf.dataBase) : Module :=

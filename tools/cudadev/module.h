@@ -36,6 +36,7 @@ struct CUmod_st {
   unsigned char *copy;      // the image copied, when the caller does not keep it
   int open[MAX_GPUS];       // read by device g's Lean side, as its module `index[g]`
   uint32_t index[MAX_GPUS];
+  uint64_t base[MAX_GPUS];  // where its data starts on device g
   CUresult failed;          // a failed preparation, reported at every later use
   struct CUfunc_st *funcs;  // the functions asked for, by name
   // Held while the module is prepared and opened: two threads' first uses of it prepare it once
@@ -427,6 +428,7 @@ static CUresult openModuleOnce(CUmodule m) {
     if (resPull(G.moduleNext, 1) && take(nvgpu_module_open(G.lean, ls, le, G.moduleNext))) {
       m->index[gcur] = G.modulesOpened++;
       m->open[gcur] = 1;
+      m->base[gcur] = G.moduleNext;
       uint64_t end = nvgpu_module_data_end(lend(), m->index[gcur], G.moduleNext);
       resWrote(G.moduleNext, end - G.moduleNext, 0);
       G.moduleNext = (end + 255) & ~(uint64_t)255;
@@ -533,10 +535,30 @@ CUresult CUDAAPI cuModuleLoad(CUmodule *m, const char *path) {
   free(b);
   return r;
 }
-// The module's kernels and data stay on the device (their indices are the Lean side's); the
-// handle is the program's to drop.
+// The module dropped on every device that opened it (`Device.moduleUnload`): its listing, kernels
+// and data no longer held there. Its handle and its functions' stay (the program's to drop), so a
+// use after the unload opens the module again where CUDA leaves it undefined.
 CUresult CUDAAPI cuModuleUnload(CUmodule m) {
-  (void)m;
+  NEED_INIT();
+  if (!m) return CUDA_ERROR_INVALID_HANDLE;
+  pthread_mutex_lock(&m->prep);
+  pthread_mutex_lock(&lock);
+  for (int g = 0; g < ngpus; g++) {
+    if (!m->open[g]) continue;
+    int was = gpuEnter(g);
+    if (G.lean) {
+      enterLean();
+      uint64_t end = nvgpu_module_data_end(lend(), m->index[g], m->base[g]);
+      resWrote(m->base[g], end - m->base[g], 1);
+      G.lean = nvgpu_module_unload(G.lean, m->index[g]);
+      resWrote(m->base[g], end - m->base[g], 0);
+    }
+    gpuLeave(was);
+    m->open[g] = 0;
+    for (struct CUfunc_st *f = m->funcs; f; f = f->next) f->k[g] = -1;
+  }
+  pthread_mutex_unlock(&lock);
+  pthread_mutex_unlock(&m->prep);
   return CUDA_SUCCESS;
 }
 CUresult CUDAAPI cuModuleGetFunction(CUfunction *f, CUmodule m, const char *name) {
@@ -605,6 +627,8 @@ CUresult CUDAAPI cuLibraryLoadFromFile(CUlibrary *lib, const char *path, CUjit_o
   return r;
 }
 CUresult CUDAAPI cuLibraryUnload(CUlibrary lib) {
+  if (!lib) return CUDA_ERROR_INVALID_HANDLE;
+  cuModuleUnload(((struct CUlib_st *)lib)->mod);
   free((struct CUlib_st *)lib);
   return CUDA_SUCCESS;
 }

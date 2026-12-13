@@ -190,6 +190,21 @@ def moduleGlobal (d : Device) (m : UInt32) (name : String) (what : UInt32) : UIn
   | some (_, a, n) => (if what == 0 then a else n).toUInt64
   | none => 0
 
+/-- Module `m` unloaded (`cuModuleUnload`): its listing, its kernels and the whole pages of its data
+dropped, its index and its kernels' kept. A program that unloads every module it tried (XLA's
+autotuner loads thousands) holds only those it keeps. -/
+@[export nvgpu_module_unload]
+def moduleUnload (d : Device) (m : UInt32) : Device := Id.run do
+  let some md := d.modules[m.toNat]? | return d
+  let mut g := d.global
+  let mut ks := d.kernels
+  let d := { d with global := default, kernels := #[] }
+  for (a, bytes) in md.data.data do
+    if g.contains a.toUInt64 bytes.size then g := g.release (a - g.base.toNat) bytes.size
+  for k in [0:ks.size] do
+    if d.kernelModule[k]? == some m.toNat then ks := ks.set! k default
+  return { d with global := g, kernels := ks, modules := d.modules.set! m.toNat default }
+
 @[export nvgpu_kernel_count]
 def kernelCount (d : Device) : UInt32 := d.kernels.size.toUInt32
 
