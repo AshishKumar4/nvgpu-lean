@@ -52,7 +52,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | fact | value | kind | role | source | note |
 |---|---|---|---|---|---|
 | `frontEnd.instBytes` | 16 | encoded | not modelled yet | `fixtures`  |  |
-| `frontEnd.fetchPerCycle` | 1 | inferred (Ampere) | not modelled yet | `huerta2025` §5.2: each sub-core fetches and decodes one instruction per cycle |  |
+| `frontEnd.fetchPerKCycle` | 1000 | inferred (Ampere) | engine | `huerta2025` §5.2: each sub-core fetches and decodes one instruction per cycle |  |
 | `frontEnd.instBufferEntries` | 3 | inferred (Ampere) | not modelled yet | `huerta2025` §5.2: an instruction buffer of three entries per warp |  |
 | `frontEnd.codeCaches` | 24576: 10, 49152: 18, 147456: 16 | measured | engine | `meas`  |  |
 | `frontEnd.codePrefetchLines` | 6 | inferred | engine | `meas-h200`  |  |

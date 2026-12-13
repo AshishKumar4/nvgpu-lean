@@ -116,7 +116,7 @@ def sections (p : Params) : List (String × List Row) :=
     launch, link, ops⟩ := p
   let ⟨banks, readPortsPerBank, operandReadCycles, reuseEntriesPerBank, reuseSlotsPerEntry⟩ :=
     regFile
-  let ⟨instBytes, fetchPerCycle, instBufferEntries, codeCaches, codePrefetchLines, codeLaunchBytes,
+  let ⟨instBytes, fetchPerKCycle, instBufferEntries, codeCaches, codePrefetchLines, codeLaunchBytes,
     codeLaunchNearBytes, codeDramReads, codeSharedLinesPerKCycle, takenBranchCycles, forwardBranchCycles,
     indirectMissCycles, stallZeroInterlocks,
     constCacheBytes, constLineBytes, constMissCycles, constMissSwitchCycles, constSharedLinesPerKCycle,
@@ -158,7 +158,7 @@ def sections (p : Params) : List (String × List Row) :=
      rowN "regFile.reuseEntriesPerBank" reuseEntriesPerBank,
      rowN "regFile.reuseSlotsPerEntry" reuseSlotsPerEntry]),
    ("Instruction and constant delivery",
-    [rowN "frontEnd.instBytes" instBytes, rowN "frontEnd.fetchPerCycle" fetchPerCycle,
+    [rowN "frontEnd.instBytes" instBytes, rowN "frontEnd.fetchPerKCycle" fetchPerKCycle,
      rowN "frontEnd.instBufferEntries" instBufferEntries,
      row "frontEnd.codeCaches" codeCaches showPairs,
      rowN "frontEnd.codePrefetchLines" codePrefetchLines,

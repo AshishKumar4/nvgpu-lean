@@ -12,7 +12,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `sms` | 188 | inferred | engine | `rtxpro6000-server` p. 3: 24,064 CUDA cores |  |
 | `gpcSMs` | 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 14, 14 | inferred | engine | `rtxpro-whitepaper` Table 1: 12 GPCs |  |
 | `smsps` | 4 | documented | engine | `rtxpro-whitepaper` Fig. 5: four processing blocks per SM |  |
-| `clockMHz` | 2617 | inferred | engine | `rtxpro-whitepaper` Table 1: boost clock 2617 MHz (workstation) |  |
+| `clockMHz` | 2377 | measured | engine | `meas` measurements/rtxpro6000/out/*.txt headers: sm_clock_mhz=2377 under load | Google Cloud's G4 at its default clocks (2430 MHz the most nvidia-smi reports) |
 | `maxClusterCtas` | 8 | documented | engine | `blackwell-tuning` §1.4.1.2: portable cluster size 8 |  |
 
 ## Occupancy limits
@@ -52,10 +52,10 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | fact | value | kind | role | source | note |
 |---|---|---|---|---|---|
 | `frontEnd.instBytes` | 16 | encoded | not modelled yet | `fixtures`  |  |
-| `frontEnd.fetchPerCycle` | 1 | inferred (Ampere) | not modelled yet | `huerta2025` §5.2: each sub-core fetches and decodes one instruction per cycle |  |
+| `frontEnd.fetchPerKCycle` | 918 | measured | engine | `meas` measurements/rtxpro6000/out/icache2.txt | rows 16 and 18 warm: 2232 cycles for 2048 instructions, 3342 for 3072 |
 | `frontEnd.instBufferEntries` | 3 | inferred (Ampere) | not modelled yet | `huerta2025` §5.2: an instruction buffer of three entries per warp |  |
-| `frontEnd.codeCaches` | 24576: 10, 49152: 16, 147456: 16 | inferred (H200) | engine | `meas-h200`  |  |
-| `frontEnd.codePrefetchLines` | 6 | inferred (H200) | engine | `meas-h200`  |  |
+| `frontEnd.codeCaches` | 65536: 9, 147456: 22 | measured | engine | `meas` measurements/rtxpro6000/out/icache2.txt | a first level of 64 KB refilled at 9 cycles a line, a second of 144 KB at 22 from the L2 |
+| `frontEnd.codePrefetchLines` | 9 | measured | engine | `meas` measurements/rtxpro6000/out/icache2.txt | lines ahead in flight: a stream from the L2 at 34 cycles a line |
 | `frontEnd.codeLaunchBytes` | 65536 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `frontEnd.codeLaunchNearBytes` | 0 | inferred (GH200) | engine | `meas-gh200`  | none past the entry line and the prefetcher's window: the GH200's icache rows fit without |
 | `frontEnd.codeDramReads` | 0 | inferred (GH200) | engine | `meas-gh200`  | no limit but the prefetcher's window |
@@ -255,7 +255,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `LD` | lsu, every 1, latency 654, reads released at 11 | inferred (H200) | engine | `meas-h200`  |  |
 | `ST` | lsu, every 1, reads released at 14 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit global store, WAR 14 |  |
 | `LDCU` | lsu, every 2, latency 26, reads released at 10 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit constant load, immediate address: RAW 26, WAR 10 |  |
-| `CS2UR` | cbu, every 1, latency 36 | inferred | engine | `meas-gh200`  |  |
+| `CS2UR` | alu, every 2, latency 4 | inferred | engine | `fixtures`  |  |
 | `UI2F` | xu, every 8, latency 4 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `IADD` | alu, every 2, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 64 results per clock per SM |  |
 | `UFMUL` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
@@ -304,7 +304,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l1Mshrs` | 512 | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 A:512:64 |  |
 | `mem.l1StoreInvalidates` | false | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 L:T:m:L |  |
 | `mem.l2Ways` | 20 | simulator | engine | `accelsim-h100` gpgpusim.config:120, dl2 S:256:128:20 |  |
-| `mem.l2SliceBytesPerCycle` | 26 | inferred (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` GPU-Wide Memory Subsystem: L2 about 8.7 TB/s |  |
+| `mem.l2SliceBytesPerCycle` | 19 | measured | engine | `meas` measurements/rtxpro6000/out/l2bw.txt:4 and :7, 16-byte loads over 8 MB | fitted on the G4's sweep: 2524 and 2358 bytes a cycle, against 3427 and 3379 at the 26 chipsandcheese's 8.7 TB/s gives |
 | `mem.l2SliceWriteBytesPerCycle` | 21 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.xbarBytesPerCycle` | 107 | inferred (H200) | engine | `meas-h200`  |  |
 | `mem.gpcLinkBytesPerCycle` | 690 | inferred (GH200) | engine | `meas-gh200`  |  |

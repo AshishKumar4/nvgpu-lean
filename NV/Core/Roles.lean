@@ -41,7 +41,7 @@ def roles : List (String × Role) := [
   ("regFile.banks", .engine), ("regFile.readPortsPerBank", .engine),
   ("regFile.operandReadCycles", .notModelled), ("regFile.reuseEntriesPerBank", .engine),
   ("regFile.reuseSlotsPerEntry", .engine),
-  ("frontEnd.instBytes", .notModelled), ("frontEnd.fetchPerCycle", .notModelled),
+  ("frontEnd.instBytes", .notModelled), ("frontEnd.fetchPerKCycle", .engine),
   ("frontEnd.instBufferEntries", .notModelled), ("frontEnd.codeCaches", .engine),
   ("frontEnd.codePrefetchLines", .engine), ("frontEnd.codeLaunchBytes", .engine),
   ("frontEnd.codeLaunchNearBytes", .engine), ("frontEnd.codeDramReads", .engine),

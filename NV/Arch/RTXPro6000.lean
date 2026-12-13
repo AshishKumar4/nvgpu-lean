@@ -37,6 +37,11 @@ def rtxPro6000 : Params := {
     -- `icache2.cu` on the G4 (calibration-6a36c43e0f4d): a lone warp's straight-line FFMAs warm at 1.09
     -- to 1.14 cycles an instruction up to 112 KB of code, 1.63 at 128 KB, 4.2 from 160 KB (from the L2);
     -- cold, the first 64 KB at 1.2 and each line past it about 27 cycles. 27 of the 32 rows within 3%.
+    -- Warm, 32 and 48 KB of it run at 1.09 cycles an instruction (rows 16 and 18), where nothing is
+    -- refilled: the sub-partition's fetch, not its caches, holds the warp; so do pipes.cu's rate rows
+    -- at 8 and 16 warps, 6-7% under one instruction a cycle a sub-partition.
+    fetchPerKCycle := measOn 918 "measurements/rtxpro6000/out/icache2.txt"
+      "rows 16 and 18 warm: 2232 cycles for 2048 instructions, 3342 for 3072"
     codeCaches := measOn [(65536, 9), (147456, 22)] "measurements/rtxpro6000/out/icache2.txt"
       "a first level of 64 KB refilled at 9 cycles a line, a second of 144 KB at 22 from the L2"
     codePrefetchLines := measOn 9 "measurements/rtxpro6000/out/icache2.txt"

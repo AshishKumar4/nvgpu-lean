@@ -52,7 +52,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | fact | value | kind | role | source | note |
 |---|---|---|---|---|---|
 | `frontEnd.instBytes` | 16 | encoded | not modelled yet | `fixtures`  |  |
-| `frontEnd.fetchPerCycle` | 1 | inferred (Ampere) | not modelled yet | `huerta2025` §5.2: each sub-core fetches and decodes one instruction per cycle |  |
+| `frontEnd.fetchPerKCycle` | 1000 | inferred (Ampere) | engine | `huerta2025` §5.2: each sub-core fetches and decodes one instruction per cycle |  |
 | `frontEnd.instBufferEntries` | 3 | inferred (Ampere) | not modelled yet | `huerta2025` §5.2: an instruction buffer of three entries per warp |  |
 | `frontEnd.codeCaches` | 24576: 10, 49152: 25, 147456: 16 | inferred | engine | `meas`  |  |
 | `frontEnd.codePrefetchLines` | 6 | inferred | engine | `meas-h200`  |  |
@@ -260,7 +260,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `LD` | lsu, every 1, latency 654, reads released at 11 | inferred (H200) | engine | `meas-h200`  |  |
 | `ST` | lsu, every 1, reads released at 14 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit global store, WAR 14 |  |
 | `LDCU` | lsu, every 2, latency 26, reads released at 10 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit constant load, immediate address: RAW 26, WAR 10 |  |
-| `CS2UR` | cbu, every 1, latency 36 | inferred | engine | `meas-gh200`  |  |
+| `CS2UR` | alu, every 2, latency 4 | inferred | engine | `fixtures`  |  |
 | `UI2F` | xu, every 8, latency 17 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `IADD` | alu, every 2, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 64 results per clock per SM |  |
 | `UFMUL` | fmalite, every 1, latency 4 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |

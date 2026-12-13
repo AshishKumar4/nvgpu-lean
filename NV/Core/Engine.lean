@@ -479,6 +479,9 @@ private structure Sm where
   /-- Per sub-partition: the cycle its scheduler may issue again after holding on a constant
   miss. -/
   smspHold : Array Nat := #[]
+  /-- Per sub-partition, in thousandths of a cycle: when its fetch delivers the next instruction
+  (`FrontEndParams.fetchPerKCycle`). -/
+  fetchAt : Array Nat := #[]
   /-- The SM counts one barrier arrival per `barrierArrivalCycles`. -/
   barPort : Port := {}
   /-- The earliest cycle at which this SM may issue. -/
@@ -1726,6 +1729,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
                       pipeWork := sm.pipeWork.modify (q * Pipe.count + tm.pipe.index) (· + interval),
                       issued := sm.issued.modify q (· + 1),
                       last := sm.last.set! q (if ins.ctrl.yield then none else some pick) }
+      -- The sub-partition's fetch delivers `fetchPerKCycle` instructions a thousand cycles: past one a
+      -- cycle, its scheduler holds a cycle when the fetch falls behind.
+      let rate := p.frontEnd.fetchPerKCycle.value
+      if 0 < rate && rate < 1000 then
+        let due := max sm.fetchAt[q]! (t * 1000) + 1000000 / rate
+        sm := { sm with fetchAt := sm.fetchAt.set! q due, smspHold := sm.smspHold.set! q (max sm.smspHold[q]! (due / 1000)) }
       c := { c with instExecuted := c.instExecuted + 1 }
       issued := true
       if exited then
@@ -2179,7 +2188,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       pipeWork := Array.replicate (smsps * Pipe.count) 0, issued := Array.replicate smsps 0,
       rfRead := Array.replicate smsps {}, stealCarry := Array.replicate smsps 0,
       reuse := Array.replicate smsps (Array.replicate (banks * slots) none), smspHold := Array.replicate smsps 0,
-      code := #[], last := Array.replicate smsps none }
+      fetchAt := Array.replicate smsps 0, code := #[], last := Array.replicate smsps none }
   let quantum := mem.quantum
   -- The kernel's first `codeLaunchBytes` are in every SM's last instruction cache when its CTAs
   -- start, and its entry line and the prefetcher's window after it, or its first

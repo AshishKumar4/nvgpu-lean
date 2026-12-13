@@ -198,8 +198,9 @@ structure RegFileParams where
 /-- Instruction and constant delivery to a sub-partition. -/
 structure FrontEndParams where
   instBytes : Fact Nat
-  /-- Instructions fetched and decoded per cycle per sub-partition. -/
-  fetchPerCycle : Fact Nat
+  /-- Instructions a sub-partition fetches and decodes per thousand cycles: the ceiling of its issue
+  rate, whatever its warps are ready to issue (1000: one a cycle). -/
+  fetchPerKCycle : Fact Nat
   /-- Decoded instructions buffered per warp. -/
   instBufferEntries : Fact Nat
   /-- The SM's code caches, smallest first: capacity in bytes (LRU over 128-byte lines) and the

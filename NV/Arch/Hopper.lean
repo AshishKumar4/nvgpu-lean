@@ -89,7 +89,7 @@ def regFile : RegFileParams where
 def frontEnd : FrontEndParams where
   instBytes := encoded 16 ""
     ""
-  fetchPerCycle := inferred 1 "huerta2025" "§5.2: each sub-core fetches and decodes one
+  fetchPerKCycle := inferred 1000 "huerta2025" "§5.2: each sub-core fetches and decodes one
     instruction per cycle" ""
     (some "Ampere")
   instBufferEntries := inferred 3 "huerta2025" "§5.2: an instruction buffer of three entries per
