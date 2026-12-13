@@ -2078,6 +2078,14 @@ private def threadPool : Pool IO (Array Handle) where
       | none => reps := reps.push (.error "a worker thread ended without replying")
     return (next, reps)
 
+/-- `inlinePool` with `threadPool`'s clock and voice: one worker, run in place. Nothing it holds is
+handed to another thread, so nothing is marked shared and every reference count stays a plain one. -/
+private def ioInlinePool : Pool IO (Kit × Array Worker) where
+  clock := do return some (← IO.monoMsNow)
+  say s := IO.eprintln s
+  start kit ws := pure (kit, ws)
+  round st cmds := pure (inlinePool.round st cmds)
+
 /-- The microarchitectural state that persists from one launch to the next on a GPU: what its
 caches hold, and the time elapsed. Memory contents flow through `Launch.global` and
 `Result.global`; this is everything else. -/
@@ -2587,7 +2595,7 @@ def runOn (p : Params) (machine : Machine) (l : Launch) : Except String (Machine
 
 /-- `runOn`, with the SMs' quanta on worker threads. -/
 def runOnIO (p : Params) (machine : Machine) (l : Launch) : IO (Except String (Machine × Result)) :=
-  runOnWith threadPool p machine l
+  if l.workers == 1 then runOnWith ioInlinePool p machine l else runOnWith threadPool p machine l
 
 /-- Run the launch on a fresh machine. -/
 def run (p : Params) (l : Launch) : Except String Result :=
