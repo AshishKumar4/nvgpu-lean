@@ -98,6 +98,25 @@ def overlap (a b : InFlight) (lane : Nat) : Bool :=
       x.addr < y.addr + b.req.bytes && y.addr < x.addr + a.req.bytes
   | _, _ => false
 
+/-- `overlap` without building either lane's `Loc` (`loc`): the timing core asks it for every pair of
+an issuer's requests in flight, lane by lane; the two `Loc`s and their `Option`s a call allocated were
+a twentieth of a run (`overlap_eq_overlapFast`). -/
+def overlapFast (a b : InFlight) (lane : Nat) : Bool :=
+  let ra := a.req; let rb := b.req
+  match (if h : lane < ra.addrs.size then ra.addrs[lane] else none),
+        (if h : lane < rb.addrs.size then rb.addrs[lane] else none) with
+  | some x, some y =>
+    ra.space == rb.space &&
+      (if ra.space == .shared then a.cta else 0) == (if rb.space == .shared then b.cta else 0) &&
+      x.toNat < y.toNat + rb.bytes && y.toNat < x.toNat + ra.bytes
+  | _, _ => false
+
+@[csimp] theorem overlap_eq_overlapFast : @overlap = @overlapFast := by
+  funext a b lane
+  simp only [overlap, overlapFast, loc]
+  cases ha : (a.req.addrs[lane]?).join <;> cases hb : (b.req.addrs[lane]?).join <;>
+    simp_all [getElem?_def, Option.join] <;> split at ha <;> split at hb <;> simp_all
+
 /-- Why lane `lane` of request `q` may not perform while `p`, issued earlier by the same issuer,
 is in flight; `none` when it may. -/
 def blocker (p q : InFlight) (lane : Nat) : Option String :=
