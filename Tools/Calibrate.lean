@@ -1589,9 +1589,16 @@ def main (args : List String) : IO UInt32 := do
   let mut gapsSeen := 0
   let mut outside := 0
   let mut uncompared := 0
+  let mut absent := 0
   for c in todo do
     let part := partOf c
     let some p := NV.Arch.parts.lookup part | throw <| .userError s!"no part {part}"
+    -- A results directory from before a bench was added lacks its file: its cases are not compared.
+    let (path, _, _) ← IO.ofExcept (citation dir c)
+    unless ← path.pathExists do
+      absent := absent + 1
+      IO.println s!"{c.out} {c.key}: not compared: no {path}"
+      continue
     let (m, ranAt) ← measured dir c
     if let some f := ranAt then
       uncompared := uncompared + 1
@@ -1629,6 +1636,6 @@ def main (args : List String) : IO UInt32 := do
           if overCeiling then s!"FAIL: a known gap past its ceiling: {g.reason}" else s!"known gap: {g.reason}"
         | true, some _ => "FAIL: within tolerance, a stale known gap"
   IO.println <| s!"{todo.length} of {cases.length} cases checked: {pending} pending, {gapsSeen} known gaps, " ++
-    s!"{outside} outside tolerance, {uncompared} measured at another clock"
+    s!"{outside} outside tolerance, {uncompared} measured at another clock, {absent} without their results file"
   if todo.isEmpty then IO.eprintln "--only selects no case"
-  return if failed || todo.isEmpty || uncompared > 0 || (strict && pending > 0) then 1 else 0
+  return if failed || todo.isEmpty || uncompared > 0 || absent > 0 || (strict && pending > 0) then 1 else 0
