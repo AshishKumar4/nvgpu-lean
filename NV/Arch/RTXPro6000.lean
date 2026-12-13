@@ -33,7 +33,14 @@ def rtxPro6000 : Params := {
   regFile := Ampere.regFile
   frontEnd := { Ampere.frontEnd with
     constCacheBytes := doc 8192 "cuda-guide" "§5.1.3 Table 34: 8 KB constant cache working set"
-    stallZeroInterlocks := BlackwellRTX.stallZeroInterlocks }
+    stallZeroInterlocks := BlackwellRTX.stallZeroInterlocks
+    -- `icache2.cu` on the G4 (calibration-6a36c43e0f4d): a lone warp's straight-line FFMAs warm at 1.09
+    -- to 1.14 cycles an instruction up to 112 KB of code, 1.63 at 128 KB, 4.2 from 160 KB (from the L2);
+    -- cold, the first 64 KB at 1.2 and each line past it about 27 cycles. 27 of the 32 rows within 3%.
+    codeCaches := measOn [(65536, 9), (147456, 22)] "measurements/rtxpro6000/out/icache2.txt"
+      "a first level of 64 KB refilled at 9 cycles a line, a second of 144 KB at 22 from the L2"
+    codePrefetchLines := measOn 9 "measurements/rtxpro6000/out/icache2.txt"
+      "lines ahead in flight: a stream from the L2 at 34 cycles a line" }
   barrierCycles := onH200 Hopper.barrierCycles
   barrierArrivalCycles := onH200 Hopper.barrierArrivalCycles
   mem := {

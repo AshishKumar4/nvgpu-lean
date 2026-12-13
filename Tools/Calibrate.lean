@@ -1127,13 +1127,14 @@ def wgqueueCases : List Case :=
 /-- `icache2.cu` on the GH200 (`measurements/gh200/out/icache2.txt`, the code-from-L2 rows): a
 kernel skips `lead` KB of straight-line code, then one warp runs `kb` KB of it twice. As on the
 GPU, the kernel runs once first (its code into L2, through SM 0), then 256 KB of other code
-displaces SM 0's caches; the measured run's first pass is cold, its second warm. Cycles a pass. -/
-def icache2On (dir part : String) (mhz : Nat) : List Case :=
+displaces SM 0's caches; the measured run's first pass is cold, its second warm. Cycles a pass.
+`header`: the results file's comment lines before the bench's output (`receiptHeaderLines`). -/
+def icache2On (dir part : String) (mhz : Nat) (header : Nat) : List Case :=
   let rows : List (Nat × Nat) := [(0, 64), (16, 64), (32, 64), (48, 64), (64, 64), (96, 64),
     (128, 64), (0, 32), (0, 48), (0, 80), (0, 96), (0, 112), (0, 128), (0, 160), (0, 192), (0, 256)]
   rows.zipIdx.flatMap fun ((lead, kb), i) =>
     [("cold", 0), ("warm", 1)].map fun (key, w) =>
-      { out := s!"measurements/{dir}/out/icache2.txt:{3 + 2 * i}", key,
+      { out := s!"measurements/{dir}/out/icache2.txt:{2 + header + 2 * i}", key,
         bench := "gh200/bench/icache2", part, clockMHz := some mhz
         run := fun p ks => do
           let call (k : Kernel) (args : List Nat) (g : Store) : Launch := Id.run do
@@ -1151,7 +1152,7 @@ def icache2On (dir part : String) (mhz : Nat) : List Case :=
           let ws := r.global.read resultBase 16
           return Float.ofNat (ws[2 * w]!.toNat + (ws[2 * w + 1]!.toNat <<< 32)) }
 
-def icache2Cases : List Case := icache2On "gh200" "h200" gh200ClockMHz
+def icache2Cases : List Case := icache2On "gh200" "h200" gh200ClockMHz 1
 
 /-- `icache132.cu` on the GH200 (`measurements/gh200/out/icache132.txt`): as `icache2Cases`, one warp
 per CTA runs `kb` KB of straight-line code cold and warm, on one CTA and on 132 together; the code
@@ -1274,11 +1275,11 @@ def tryWaitCases : List Case :=
 /-- The RTX PRO 6000 Blackwell Server Edition (`sm_120a`, Google Cloud's G4), each bench run alone
 into its own results file (`measurements/rtxpro6000/out/`, `measurements/run.sh rtxpro6000`): the
 opcodes of `pipes.cu` (three lines an opcode), `stores.cu`, `ldlat.cu` and `l2bw.cu` over its 188
-SMs, at the 2377 MHz the G4 ran them at; and `icache2.cu`'s cold and warm code streams, pending a G4
-run. Open: every 4-cycle opcode's dependent chain (ptxas folds the eight chains of the rate kernel
-into one) runs at 4.45 to 4.65 cycles an instruction on the G4, at 4 to 16 warps, against the
-model's 4.14 to 4.26; code prefetch depth moves nothing, and the icache2 rows tell whether fetch has
-a part. -/
+SMs, at the 2377 MHz the G4 ran them at; and `icache2.cu`'s cold and warm code streams, at the 2280 MHz
+of the window that ran them (calibration-6a36c43e0f4d, MS-G4-MAIN-7aa2c47f). Open: every 4-cycle
+opcode's dependent chain (ptxas folds the eight chains of the rate kernel into one) runs at 4.45 to
+4.65 cycles an instruction on the G4, at 4 to 16 warps, against the model's 4.14 to 4.26; not code
+fetch (straight-line code streams at 1.09 to 1.14 cycles an instruction warm). -/
 def rtxpro6000Cases : List Case :=
   let f := "measurements/rtxpro6000/out/pipes.txt"
   ([("k_OP_FFMA", "f", 0x3f800347), ("k_OP_FADD", "f", 0x3f800347), ("k_OP_IMAD", "j", 3),
@@ -1290,7 +1291,7 @@ def rtxpro6000Cases : List Case :=
   storeCases "rtxpro6000" "rtxpro6000" ++
   ldlatCases [("rtxpro6000", "rtxpro6000", 2377)] ++
   l2bwOn "rtxpro6000" "rtxpro6000" 188 (some 2377) (perMHz := some 2430) ++
-  icache2On "rtxpro6000" "rtxpro6000" 2377
+  icache2On "rtxpro6000" "rtxpro6000" 2280 0
 
 def cases : List Case :=
   rtxpro6000Cases ++ b200Cases ++ b200IcacheColdCases ++ b200PairsCases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
