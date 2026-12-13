@@ -52,11 +52,12 @@ def boxCount (m : TensorMap) (i : Nat) : Nat :=
   if i < m.rank then (m.boxDim[i]! + m.elementStrides[i]! - 1) / max m.elementStrides[i]! 1 else 1
 
 /-- Bytes one copy moves, the complete-tx count of a load: every element of the box, in bounds
-or not. -/
+or not; a dense 4-bit map's half its elements (the padded packed types are not modelled: 0). -/
 def boxBytes (m : TensorMap) : Nat :=
-  match m.im2col with
-  | some x => x.pixelsPerColumn * x.channelsPerPixel * m.dtype.bytes?.getD 0
-  | none => (List.range m.rank).foldl (fun acc i => acc * m.boxCount i) (m.dtype.bytes?.getD 0)
+  let elems := match m.im2col with
+    | some x => x.pixelsPerColumn * x.channelsPerPixel
+    | none => (List.range m.rank).foldl (fun acc i => acc * m.boxCount i) 1
+  if m.dtype == .u4x16Align8 then elems / 2 else elems * m.dtype.bytes?.getD 0
 
 /-- The pieces of one row of a box: `rowBytes` bytes at shared offset `off` (swizzled), holding
 dimension 0's elements from `x0` on of the row at global address `base` (`inb`: the row's other
