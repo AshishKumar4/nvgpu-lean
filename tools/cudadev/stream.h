@@ -221,6 +221,39 @@ static Op *newOp(OpKind k) {
 
 // ---- Running work ----
 
+// NVGPU_LEAN_MEMSTAT=S: every S seconds, at a launch, what the process holds and what each device's
+// Lean side does: its written pages, modules and kernels (the lock held).
+static void memstat(void) {
+  static double next = 0;
+  const char *v = getenv("NVGPU_LEAN_MEMSTAT");
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  double now = (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+  if (!v || now < next) return;
+  next = now + atof(v);
+  long rss = 0;
+  FILE *f = fopen("/proc/self/statm", "r");
+  if (f) {
+    long size;
+    if (fscanf(f, "%ld %ld", &size, &rss) != 2) rss = 0;
+    fclose(f);
+  }
+  fprintf(stderr, "nvgpu-lean: memstat rss %ld MB", rss * (sysconf(_SC_PAGESIZE) >> 10) >> 10);
+  for (int d = 0; d < ngpus; d++) {
+    if (!gpus[d].lean) continue;
+    lean_inc(gpus[d].lean);
+    uint64_t pages = nvgpu_device_held(gpus[d].lean, 0);
+    lean_inc(gpus[d].lean);
+    uint64_t sass = nvgpu_device_held(gpus[d].lean, 1);
+    lean_inc(gpus[d].lean);
+    uint64_t kernels = nvgpu_device_held(gpus[d].lean, 2);
+    fprintf(stderr, "; device %d: %llu MB of pages, %u modules (%llu MB of SASS), %llu kernels, %llu MB allocated", d,
+            (unsigned long long)(pages * 65536 >> 20), gpus[d].modulesOpened, (unsigned long long)(sass >> 20),
+            (unsigned long long)kernels, (unsigned long long)(gpus[d].inUse >> 20));
+  }
+  fprintf(stderr, "\n");
+}
+
 static CUresult runKernel(Op *o) {
   CUfunction f = o->f;
   // Made on this device when it first runs here (a library's kernel runs on any device).
@@ -230,6 +263,7 @@ static CUresult runKernel(Op *o) {
   }
   pthread_mutex_lock(&lock);
   enterLean();
+  memstat();
   if (state) state->busy = 1;
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);

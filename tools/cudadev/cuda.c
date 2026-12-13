@@ -57,6 +57,7 @@ extern lean_object *nvgpu_module_open(lean_obj_arg d, lean_obj_arg sass, lean_ob
                                       uint64_t base);
 extern uint64_t nvgpu_module_data_end(lean_obj_arg d, uint32_t m, uint64_t base);
 extern lean_object *nvgpu_module_unload(lean_obj_arg d, uint32_t m);
+extern uint64_t nvgpu_device_held(lean_obj_arg d, uint32_t what);
 extern lean_object *nvgpu_module_kernel(lean_obj_arg d, uint32_t m, lean_obj_arg name);
 extern uint64_t nvgpu_module_global(lean_obj_arg d, uint32_t m, lean_obj_arg name, uint32_t what);
 extern uint32_t nvgpu_kernel_count(lean_obj_arg d);

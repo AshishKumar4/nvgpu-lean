@@ -205,6 +205,16 @@ def moduleUnload (d : Device) (m : UInt32) : Device := Id.run do
     if d.kernelModule[k]? == some m.toNat then ks := ks.set! k default
   return { d with global := g, kernels := ks, modules := d.modules.set! m.toNat default }
 
+/-- What the device holds, for `NVGPU_LEAN_MEMSTAT`: `what` 0 the pages of its memory written (each
+`NV.pageSize` bytes), 1 its modules' listing bytes, 2 its kernels. -/
+@[export nvgpu_device_held]
+def deviceHeld (d : Device) (what : UInt32) : UInt64 :=
+  match what with
+  | 0 => (d.global.chunks.foldl (fun (n : Nat) (c : Array (Option ByteArray)) =>
+      c.foldl (fun n p => if p.isSome then n + 1 else n) n) 0).toUInt64
+  | 1 => (d.modules.foldl (fun (n : Nat) (m : SASS.Read.Module) => n + m.sass.utf8ByteSize) 0).toUInt64
+  | _ => d.kernels.size.toUInt64
+
 @[export nvgpu_kernel_count]
 def kernelCount (d : Device) : UInt32 := d.kernels.size.toUInt32
 
