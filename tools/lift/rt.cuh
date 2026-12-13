@@ -978,7 +978,7 @@ __device__ __forceinline__ uint32_t mapBits(const uint8_t* p, int at, int w) {
 }
 
 // `TensorMap.decode` for a tiled map: the address, rank − 1 (bits 68–70), element type (71–74, tf32
-// flag 80), interleave (75–76), swizzle mode (77–78) and atomicity (83–85; the 96-byte flag 86 is
+// flag 80), interleave (75–76), swizzle mode (77–78) and atomicity (83–84; the 96-byte flag 86 is
 // refused, as the engine's `swizzleOf?`), strides in 16-byte units (96 on, high bits 224 on), dimensions
 // − 1 (256 on), element strides − 1 (416 on), box dimension 0 − 1 (440) and 1–4 (448 on); an im2col map
 // (bit 64) is refused. `swizzle`: 0 none, 1–3 the 32-, 64-, 128-byte modes, 4–6 the 128-byte mode with a
@@ -990,12 +990,13 @@ __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   // Element bytes by code: u8 u16 u32 s32 u64 s64 f16 f32 f32.ftz f64 bf16.
   const int esz[] = {1, 2, 4, 4, 8, 8, 2, 4, 4, 8, 2, 1, 0, 0, 0, 0};
   uint32_t dt = mapBits(p, 71, 4);
-  const uint32_t mode = mapBits(p, 77, 2), atom = mapBits(p, 83, 3);
-  // Atomicity codes as `swizzleOf?`: 4 and 1 the 32-byte, 2 its flip-8 form, 3 the 64-byte.
+  // Atomicity as `swizzleOf?`: bits 83-84, 1 the 32-byte, 2 its flip-8 form, 3 the 64-byte (bit 85 is no
+  // part of it).
+  const uint32_t mode = mapBits(p, 77, 2), atom = mapBits(p, 83, 2);
   m.ok = mapBits(p, 75, 2) == 0 && mapBits(p, 86, 1) == 0 && mapBits(p, 64, 1) == 0 &&
-         (atom == 0 || (mode == 3 && (atom <= 3 || atom == 4)));
+         (atom == 0 || mode == 3);
   m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.dt = (int)dt;
-  m.swizzle = atom == 0 ? (int)mode : atom == 4 || atom == 1 ? 4 : (int)(3 + atom);
+  m.swizzle = atom == 0 ? (int)mode : (int)(3 + atom);
   m.addr = leAt(p, 0, 8);
   for (int i = 0; i < 5; ++i) m.dims[i] = (uint64_t)mapBits(p, 256 + 32 * i, 32) + 1;
   for (int i = 0; i < 4; ++i)
