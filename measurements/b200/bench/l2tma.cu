@@ -3,7 +3,7 @@
 // CTAs together far under the L2), through a ring of `slots` bulk copies of `slot` bytes, one thread
 // issuing (window, slot and slots powers of two). One line a configuration: GB/s over all CTAs and per SM, from the first CTA's start to the
 // last one's end (the global timer: SMs' cycle counters are not one clock). CTAs of one per SM up to two per SM, so the GPC links' share shows as
-// the per-SM rate falling from a lone CTA to a full chip (B200 and B300: eight GPCs of 18 or 19 SMs).
+// the per-SM rate falling from a lone CTA to a full chip (B200 and B300: eight GPCs of 18 or 20 SMs).
 #include "../../h200/bench/common.cuh"
 
 constexpr int MAXSLOTS = 8;

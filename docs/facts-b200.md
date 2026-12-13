@@ -10,7 +10,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `target` | sm_100a | documented | engine | `ptx-isa-9.5` §9.7.18 Target ISA notes: tcgen05 requires sm_100a or sm_103a |  |
 | `features` | cp.async, TMA, clusters | documented | engine | `cuda-guide` §5.1, compute capability 10.0: asynchronous copies, the tensor memory accelerator, thread block clusters; tensor memory and tcgen05 (ptx-isa-9.5 §9.7.18); wgmma is sm_90a's only (ptx-isa-9.5 §9.7.17 Target ISA notes) |  |
 | `sms` | 148 | published (B200) | engine | `jarmusch2025` §IV |  |
-| `gpcSMs` | 19, 19, 19, 19, 18, 18, 18, 18 | inferred | engine | `jarmusch2025` §IV: 148 SMs in eight GPCs |  |
+| `gpcSMs` | 20, 20, 18, 18, 18, 18, 18, 18 | inferred | engine | `jarmusch2025` §IV: 148 SMs in eight GPCs |  |
 | `smsps` | 4 | documented | engine | `hopper-whitepaper` H100 SM key features: four SM sub-partitions (processing blocks) |  |
 | `clockMHz` | 1965 | published (B200) | engine | `jarmusch2025` §IV |  |
 | `maxClusterCtas` | 16 | documented | engine | `blackwell-tuning` §1.4.1.2: B200 allows a nonportable cluster size of 16 |  |

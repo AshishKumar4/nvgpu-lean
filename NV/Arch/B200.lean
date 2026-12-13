@@ -88,7 +88,10 @@ def b200 : Params := {
   features := Blackwell.features
   sms := pub 148 "jarmusch2025" "§IV" "B200"
     ""
-  gpcSMs := inferred [19, 19, 19, 19, 18, 18, 18, 18] "jarmusch2025" "§IV: 148 SMs in eight GPCs"
+  -- Whole TPCs of two SMs (rtxpro-whitepaper Table 1: Blackwell's 188 SMs are 94 TPCs), 74 over the eight
+  -- GPCs: a cluster runs in one GPC, so a GPC of 19 SMs would leave one idle under clusters of two, and a
+  -- persistent pair kernel's 74 clusters a second wave. `b200/bench/gpcs.cu` measures it.
+  gpcSMs := inferred [20, 20, 18, 18, 18, 18, 18, 18] "jarmusch2025" "§IV: 148 SMs in eight GPCs"
     ""
   smsps
   clockMHz := pub 1965 "jarmusch2025" "§IV" "B200"

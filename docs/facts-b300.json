@@ -3737,7 +3737,7 @@
    "name": "sms",
    "measuredOn": null,
    "kind": "inferred"},
-  {"value": "19, 19, 19, 19, 18, 18, 18, 18",
+  {"value": "20, 20, 18, 18, 18, 18, 18, 18",
    "source": {"ref": "jarmusch2025", "loc": "§IV: 148 SMs in eight GPCs"},
    "section": "Structure and clock",
    "role": "engine",
