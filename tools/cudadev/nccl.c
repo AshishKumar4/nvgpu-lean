@@ -321,6 +321,10 @@ struct Clique {
   Round *rounds;
   Staged *staged;
   Split *splits;
+  // A rank aborted its communicator (ncclCommAbort): work waiting on its peers ends with an error,
+  // as NCCL's abort ends it, where it waited for a peer that would never come (the stream stuck, the
+  // run hung: nvgpu-measure-training-21, 84 minutes).
+  int aborted;
   Clique *next;
 };
 static Clique *cliques;
@@ -519,6 +523,10 @@ static void runTask(void *p) {
         free(s);
         break;
       }
+      if (c->aborted) {
+        r = ncclRemoteError;
+        break;
+      }
       pthread_cond_wait(&c->changed, &c->lock);
     }
   } else {
@@ -539,9 +547,10 @@ static void runTask(void *p) {
       rd->done = 1;
       pthread_cond_broadcast(&c->changed);
     }
-    while (!rd->done) pthread_cond_wait(&c->changed, &c->lock);
-    r = rd->result;
-    if (--rd->left == 0) {
+    while (!rd->done && !c->aborted) pthread_cond_wait(&c->changed, &c->lock);
+    // Aborted before its peers came: the round is left as it is (its peers' tasks may still join it).
+    r = rd->done ? rd->result : ncclRemoteError;
+    if (rd->done && --rd->left == 0) {
       Round **q = &c->rounds;
       while (*q != rd) q = &(*q)->next;
       *q = rd->next;
@@ -722,7 +731,16 @@ ncclResult_t ncclCommDestroy(ncclComm_t comm) {
   if (comm) commFree(comm);
   return ncclSuccess;
 }
-ncclResult_t ncclCommAbort(ncclComm_t comm) { return ncclCommDestroy(comm); }
+ncclResult_t ncclCommAbort(ncclComm_t comm) {
+  if (comm) {
+    Clique *c = comm->clique;
+    pthread_mutex_lock(&c->lock);
+    c->aborted = 1;
+    pthread_cond_broadcast(&c->changed);
+    pthread_mutex_unlock(&c->lock);
+  }
+  return ncclCommDestroy(comm);
+}
 
 // ncclCommSplit: every rank of the parent calls it; ranks of one color form a clique, ranked by
 // key (then by parent rank). Within a group, resolved at its end; outside one, the call waits for
