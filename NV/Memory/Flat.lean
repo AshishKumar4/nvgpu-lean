@@ -276,6 +276,15 @@ def retireLanes (id : Nat) (ls : List Nat) (p : InFlight) : Option InFlight :=
 def mayBlock (ls : List Nat) (p q : InFlight) : Bool :=
   q.req.releases || p.req.acquires || ls.any fun l => p.lanes.contains l && overlap p q l
 
+/-- `mayBlock` with each lane's overlap asked before its walk of `p`'s lanes (`mayBlock_eq_mayBlockFast`):
+the overlap, two array reads, is false for most pairs. -/
+def mayBlockFast (ls : List Nat) (p q : InFlight) : Bool :=
+  q.req.releases || p.req.acquires || ls.any fun l => overlap p q l && p.lanes.contains l
+
+@[csimp] theorem mayBlock_eq_mayBlockFast : @mayBlock = @mayBlockFast := by
+  funext ls p q
+  simp only [mayBlock, mayBlockFast, Bool.and_comm]
+
 /-- Lane `lane` of `q` performed on `m`'s stores as `deliverAt` performs it, none of `cand` (the
 requests before `q` that may hold one of its lanes back) holding it back; `none` where it would
 not perform. -/
