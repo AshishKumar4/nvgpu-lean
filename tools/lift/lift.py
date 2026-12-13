@@ -1209,12 +1209,8 @@ def f_f2fp(i):
     mods = i["mods"]
     o = i["ops"]
     if mods[:3] == ["TF32", "F32", "PACK_B"] and set(mods[3:]) <= {"RZ"}:
-        # `F2FP.TF32.F32.PACK_B[.RZ] Rd, Rb`: one binary32 rounded to tf32 in its 32-bit container (Sem's
-        # cvt to tf32): to nearest even, or toward zero; a NaN the canonical one.
-        x = fsrc(o[1])
-        keep = "_x" if "RZ" in mods else "(_x + 0xfffu + ((_x >> 13) & 1u))"
-        return wr(o[0], f"([](uint32_t _x) {{ return (_x & 0x7fffffffu) > 0x7f800000u ? 0x7fffe000u : "
-                        f"{keep} & 0xffffe000u; }}({x}))")
+        # `F2FP.TF32.F32.PACK_B[.RZ] Rd, Rb` (rt.cuh's f32ToTf32).
+        return wr(o[0], f"f32ToTf32({fsrc(o[1])}, {'true' if 'RZ' in mods else 'false'})")
     f8 = next((m for m in mods if m in ("E4M3", "E5M2")), None)
     if f8 and mods[:3] == ["F16", f8, "UNPACK_B"] and len(mods) == 3:
         # `F2FP.F16.{E4M3|E5M2}.UNPACK_B Rd, Ra[.H1]` (Sem's F2FP; PTX `cvt.rn.f16x2.{e4m3x2|e5m2x2}`): the two
@@ -1496,12 +1492,12 @@ def f_f2i(i):
     if w == 16:
         # Clamped to the 16-bit type, then sign- or zero-extended to the register.
         ext = "(uint32_t)(int32_t)(int16_t)_v" if ty == "s16" else "(uint32_t)_v"
-        return wr(o[0], f"([&]{{ unsigned short _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=h\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); return {ext}; }}())")
+        return wr(o[0], f"({{ unsigned short _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=h\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); {ext}; }})")
     if w == 64:
-        return wr64(o[0], f"([&]{{ uint64_t _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=l\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); return _v; }}())")
+        return wr64(o[0], f"({{ uint64_t _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=l\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); _v; }})")
     if w < 32:
         raise Lift(f"F2I {mods}")
-    return wr(o[0], f"([&]{{ uint32_t _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=r\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); return _v; }}())")
+    return wr(o[0], f"({{ uint32_t _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=r\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); _v; }})")
 
 
 @form("FRND")
@@ -1518,9 +1514,9 @@ def f_frnd(i):
         if x["k"] != "reg" or x["abs"] or x["neg"]:
             raise Lift("FRND.F64 source")
         src = f"__hiloint2double((int){rhi(x['r'])}, (int){rname(x['r'])})"
-        return wr64(o[0], f"([&]{{ double _v; asm(\"cvt.{rnd}.f64.f64 %0, %1;\" : \"=d\"(_v) : \"d\"({src})); return (uint64_t)__double_as_longlong(_v); }}())")
+        return wr64(o[0], f"({{ double _v; asm(\"cvt.{rnd}.f64.f64 %0, %1;\" : \"=d\"(_v) : \"d\"({src})); (uint64_t)__double_as_longlong(_v); }})")
     ftz = ".ftz" if "FTZ" in mods else ""
-    return wr(o[0], f"([&]{{ float _v; asm(\"cvt.{rnd}{ftz}.f32.f32 %0, %1;\" : \"=f\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); return __float_as_uint(_v); }}())")
+    return wr(o[0], f"({{ float _v; asm(\"cvt.{rnd}{ftz}.f32.f32 %0, %1;\" : \"=f\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); __float_as_uint(_v); }})")
 
 
 @form("F2F")
@@ -1560,10 +1556,10 @@ def f_f2f(i):
     ty = {"F64": "f64", "F32": "f32", "F16": "f16", "BF16": "bf16"}
     asm = f"cvt{rnd}{ftz}.{ty[dst]}.{ty[srcf]} %0, %1;"
     if dst == "F64":
-        return wr64(o[0], f"([&]{{ double _v; asm(\"{asm}\" : \"=d\"(_v) : \"{sc}\"({src})); return (uint64_t)__double_as_longlong(_v); }}())")
+        return wr64(o[0], f"({{ double _v; asm(\"{asm}\" : \"=d\"(_v) : \"{sc}\"({src})); (uint64_t)__double_as_longlong(_v); }})")
     if dst == "F32":
-        return wr(o[0], f"([&]{{ float _v; asm(\"{asm}\" : \"=f\"(_v) : \"{sc}\"({src})); return __float_as_uint(_v); }}())")
-    return wr(o[0], f"([&]{{ unsigned short _v; asm(\"{asm}\" : \"=h\"(_v) : \"{sc}\"({src})); return (uint32_t)_v; }}())")
+        return wr(o[0], f"({{ float _v; asm(\"{asm}\" : \"=f\"(_v) : \"{sc}\"({src})); __float_as_uint(_v); }})")
+    return wr(o[0], f"({{ unsigned short _v; asm(\"{asm}\" : \"=h\"(_v) : \"{sc}\"({src})); (uint32_t)_v; }})")
 
 
 @form("I2F")
@@ -1585,7 +1581,7 @@ def f_i2f(i):
             v = f"(uint64_t)(uint16_t){val(o[1])}"
         if ty.startswith("s"):
             sv = f"(int64_t){v}" if w == 64 else f"(int64_t)(int{w}_t){v}"
-            return wr(o[0], f"([&]{{ const int64_t _s = {sv}; return i2bf16(_s < 0 ? 0ull - (uint64_t)_s : (uint64_t)_s, _s < 0, {mode}); }}())")
+            return wr(o[0], f"({{ const int64_t _s = {sv}; i2bf16(_s < 0 ? 0ull - (uint64_t)_s : (uint64_t)_s, _s < 0, {mode}); }})")
         return wr(o[0], f"i2bf16({v}, false, {mode})")
     if w == 8 or ("F16" in mods and w == 64):
         raise Lift(f"I2F {mods}")
@@ -1595,10 +1591,10 @@ def f_i2f(i):
     src = f"(unsigned short){val(o[1])}" if w == 16 else f"U64({val(o[1])}, {hi(o[1])})" if w == 64 else val(o[1])
     rc = "h" if w == 16 else "l" if w == 64 else "r"
     if "F64" in mods:
-        return wr64(o[0], f"([&]{{ double _v; asm(\"cvt.{rnd}.f64.{ty} %0, %1;\" : \"=d\"(_v) : \"{rc}\"({src})); return (uint64_t)__double_as_longlong(_v); }}())")
+        return wr64(o[0], f"({{ double _v; asm(\"cvt.{rnd}.f64.{ty} %0, %1;\" : \"=d\"(_v) : \"{rc}\"({src})); (uint64_t)__double_as_longlong(_v); }})")
     if "F16" in mods:
-        return wr(o[0], f"([&]{{ unsigned short _v; asm(\"cvt.{rnd}.f16.{ty} %0, %1;\" : \"=h\"(_v) : \"{rc}\"({src})); return (uint32_t)_v; }}())")
-    return wr(o[0], f"([&]{{ uint32_t _v; asm(\"cvt.{rnd}.f32.{ty} %0, %1;\" : \"=r\"(_v) : \"{rc}\"({src})); return _v; }}())")
+        return wr(o[0], f"({{ unsigned short _v; asm(\"cvt.{rnd}.f16.{ty} %0, %1;\" : \"=h\"(_v) : \"{rc}\"({src})); (uint32_t)_v; }})")
+    return wr(o[0], f"({{ uint32_t _v; asm(\"cvt.{rnd}.f32.{ty} %0, %1;\" : \"=r\"(_v) : \"{rc}\"({src})); _v; }})")
 
 
 @form("VIADDMNMX")
@@ -2407,6 +2403,10 @@ def main():
     print(f"#define LIFT_CLOCK {int(READS_CLOCK)}")
     # `Exec.localWindowAt`: the local window's base in constant bank 0 (sm_100 on: 0x2f8).
     print(f"#define LIFT_LOCALWIN {0x2f8 if meta['sm'] >= 100 else 0x20:#x}")
+    # The jobs its forms publish (rt.cuh's runTask): tcgen05's MMAs, wgmma's, TMA and bulk copies.
+    code = "\n".join(out)
+    print(f"#define LIFT_JOBS_MMA {2 if 'utcmma(' in code else 1 if 'hgmma' in code else 0}")
+    print(f"#define LIFT_JOBS_COPY {int(any(f in code for f in ('tmaLoad(', 'tmaStore(', 'bulkCopy(')))}")
     print('#include "rt.cuh"')
     print("using namespace lift;")
     print(f"constexpr uint32_t SM = {meta['sm']};")

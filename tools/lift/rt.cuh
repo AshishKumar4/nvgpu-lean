@@ -20,6 +20,16 @@
 #ifndef LIFT_THREADS
 #error "LIFT_THREADS: the launch's threads per CTA (lift.py --threads)"
 #endif
+// The jobs the kernel publishes (lift.py from the forms it lifted), and so the tasks the helper CTAs'
+// `serve` and an issuer's `runJob` compile: LIFT_JOBS_MMA 1 for wgmma's dense tasks, 2 for tcgen05's
+// too (sparse, block-scaled, sub-byte); LIFT_JOBS_COPY for TMA and bulk copies. Unset: all of them.
+// The task bodies are two thirds of a kernel's code otherwise, and of ptxas's time.
+#ifndef LIFT_JOBS_MMA
+#define LIFT_JOBS_MMA 2
+#endif
+#ifndef LIFT_JOBS_COPY
+#define LIFT_JOBS_COPY 1
+#endif
 #define LIFT_WARPS ((LIFT_THREADS + 31) / 32)
 
 namespace lift {
@@ -1448,6 +1458,12 @@ static __device__ __noinline__ void sparseTask(const Ctx& x, const MmaJob& j, ui
   }
 }
 
+// Binary32 bits to tf32 in its 32-bit container (`F2FP.TF32.F32.PACK_B[.RZ]`, Sem's cvt to tf32): to nearest
+// even, or toward zero (`rz`); a NaN the canonical one.
+__device__ __forceinline__ uint32_t f32ToTf32(uint32_t x, bool rz) {
+  return (x & 0x7fffffffu) > 0x7f800000u ? 0x7fffe000u : (rz ? x : x + 0xfffu + ((x >> 13) & 1u)) & 0xffffe000u;
+}
+
 // Binary32 bits to E2M1 (`cvt.rn.satfinite{.relu}.e2m1x2.f32`'s one element, Sem's `NV.Num.cvt`): to
 // nearest, ties to the even code, past 6 the largest (sign kept), a NaN +6 (E2M1 has none), `relu` a
 // negative +0. Magnitudes by code: 0, 0.5, 1, 1.5, 2, 3, 4, 6.
@@ -1782,6 +1798,7 @@ static __device__ __noinline__ void mmaTask(const Ctx& x, const MmaJob& j, uint3
   // A whole warp on a GPU whose `mma.sync` computes as this datapath does: each 16 x 8 block of
   // the tile one `mma.sync.m16n8k16`, its fragments the lanes' (`tilePos`: block-major, as
   // `accPos`), rows and columns past the tile's edge zero and not stored.
+#if LIFT_JOBS_MMA >= 2
   if (j.meta != NONE) {
     sparseTask(x, j, buf, row0, col0, nr, nc, r, n, st, sync, c, dp);
     return;
@@ -1790,6 +1807,7 @@ static __device__ __noinline__ void mmaTask(const Ctx& x, const MmaJob& j, uint3
     scaledTask(x, j, buf, row0, col0, nr, nc, r, n, st, sync, own);
     return;
   }
+#endif
   if (j.ty > BF16) {
     kindTask(x, j, buf, row0, col0, nr, nc, r, n, st, sync, own);
     return;
@@ -1952,8 +1970,12 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
 template <class Sync>
 __device__ inline void runTask(const Job& j, uint32_t t, uint32_t r, uint32_t n, uint32_t* st, Sync sync,
                                uint32_t* own, bool aKept = false) {
+#if LIFT_JOBS_MMA
   if (j.kind == 0) mmaTask(j.x, j.mma, j.buf, t, r, n, st, sync, own, aKept);
-  else copyTask(j.x, j.copy, t, r, n);
+#endif
+#if LIFT_JOBS_COPY
+  if (j.kind != 0) copyTask(j.x, j.copy, t, r, n);
+#endif
 }
 
 // The next task of slot `s`'s job of generation `gen`, if one is left.
@@ -2073,13 +2095,17 @@ static __device__ __noinline__ void helpCta(const Ctx& x, uint32_t warp, uint32_
       Ctx jx;
       for (uint32_t k = 0; k < sizeof(Ctx) / 4; ++k) ((uint32_t*)&jx)[k] = __ldcg((const uint32_t*)&j->x + k);
       if (kind == 1) {
+#if LIFT_JOBS_COPY
         CopyJob cj;
         for (uint32_t k = 0; k < sizeof(CopyJob) / 4; ++k) ((uint32_t*)&cj)[k] = __ldcg((const uint32_t*)&j->copy + k);
         copyTask(jx, cj, (uint32_t)t, r, n);
+#endif
       } else {
+#if LIFT_JOBS_MMA
         MmaJob mj;
         for (uint32_t k = 0; k < sizeof(MmaJob) / 4; ++k) ((uint32_t*)&mj)[k] = __ldcg((const uint32_t*)&j->mma + k);
         mmaTask(jx, mj, (uint32_t*)nullptr, (uint32_t)t, r, n, x.stage, [act] { __syncwarp(act); }, (uint32_t*)nullptr, false);
+#endif
       }
       __threadfence();
       __syncwarp(act);
@@ -2612,8 +2638,11 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 // peer's window (distributed shared memory) is written from another SM: accesses to it are at GPU
 // scope, so a load does not read a line the L1 kept from before the peer wrote it.
 #define LIFT_OWN(p) ((uint64_t)((const uint8_t*)(p) - ctx.shared) < ctx.sharedBytes)
-#define LD_SH(T, PT, p) ([&]() { T _v; if (LIFT_OWN(p)) asm volatile("ld.relaxed.cta.global." PT " %0, [%1];" : "=r"(_v) : "l"(p) : "memory"); \
-  else asm volatile("ld.relaxed.gpu.global." PT " %0, [%1];" : "=r"(_v) : "l"(p) : "memory"); return _v; }())
+// A statement expression, not a lambda: NVVM's -O0 (the accelerated mode's) emits a lambda as a function of its
+// own at every use, a third of a kernel's PTX.
+#define LD_SH(T, PT, p) ({ T _v; const auto _lp = (p); \
+  if (LIFT_OWN(_lp)) asm volatile("ld.relaxed.cta.global." PT " %0, [%1];" : "=r"(_v) : "l"(_lp) : "memory"); \
+  else asm volatile("ld.relaxed.gpu.global." PT " %0, [%1];" : "=r"(_v) : "l"(_lp) : "memory"); _v; })
 #define ST_SH(PT, p, v) do { if (LIFT_OWN(p)) asm volatile("st.relaxed.cta.global." PT " [%0], %1;" :: "l"(p), "r"(v) : "memory"); \
   else asm volatile("st.relaxed.gpu.global." PT " [%0], %1;" :: "l"(p), "r"(v) : "memory"); } while (0)
 // Local memory: the thread's own window, from address 0 (the simulator's per-thread store).
