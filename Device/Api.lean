@@ -61,32 +61,7 @@ def create (name : String) (base bytes : UInt64) : IO Device := do
   let p := match (← IO.getEnv "NVGPU_LEAN_CLOCK").bind String.toNat? with
     | some m => { p with clockMHz := { p.clockMHz with value := m } }
     | none => p
-  -- `NVGPU_LEAN_TCGEN05_MIN` (part/gdnfit's sweep, not a public knob): `tensor.tcgen05MinCycles` for this
-  -- run, so one build tries several floors.
-  let p := match (← IO.getEnv "NVGPU_LEAN_TCGEN05_MIN").bind String.toNat? with
-    | some m => { p with tensor := { p.tensor with tcgen05MinCycles := { p.tensor.tcgen05MinCycles with value := m } } }
-    | none => p
-  -- `NVGPU_LEAN_TMEM_LATENCY` (the same sweep's): `tensor.tmemLatency`, a tensor-memory load's cycles to
-  -- its data, whose 3 comes from a B200 bench that timed nothing (ld_lat_x1).
-  let p := match (← IO.getEnv "NVGPU_LEAN_TMEM_LATENCY").bind String.toNat? with
-    | some m => { p with tensor := { p.tensor with tmemLatency := { p.tensor.tmemLatency with value := m } } }
-    | none => p
-  -- `NVGPU_LEAN_UTCHMMA_ISSUE` (the same sweep's): cycles a `UTCHMMA` holds its sub-partition's pipe, so one
-  -- warp's MMAs issue that far apart, on the warp's own chain (the floor's time is the tensor core's, which
-  -- the chain sees only in part); the B200's back-to-back M128 N64 MMAs run 54 cycles apart (mma_rate_64).
-  let p := match (← IO.getEnv "NVGPU_LEAN_UTCHMMA_ISSUE").bind String.toNat? with
-    | some c => { p with ops := p.ops.map fun r => if r.opcode != "UTCHMMA" then r else
-        { r with timing := { r.timing with value := { r.timing.value with interval := c } } } }
-    | none => p
-  -- `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_L2_SLICE` (a sensitivity sweep's, not a public knob): `mem.gpcLinkBytesPerCycle`
-  -- and `mem.l2SliceBytesPerCycle` for this run; a held-out cell run under them says which one binds it,
-  -- and is then no fit (the value comes from a calibration bench).
-  let p := match (← IO.getEnv "NVGPU_LEAN_GPC_LINK").bind String.toNat? with
-    | some b => { p with mem := { p.mem with gpcLinkBytesPerCycle := { p.mem.gpcLinkBytesPerCycle with value := b } } }
-    | none => p
-  let p := match (← IO.getEnv "NVGPU_LEAN_L2_SLICE").bind String.toNat? with
-    | some b => { p with mem := { p.mem with l2SliceBytesPerCycle := { p.mem.l2SliceBytesPerCycle with value := b } } }
-    | none => p
+  let p ← NV.Arch.sweepOverrides p
   -- `NVGPU_LEAN_SMS`: the part with its first N SMs (GPCs filled in order), the whole part's memory
   -- system kept, as `lake exe sim --sms` takes it: a kernel's per-SM behaviour (a persistent kernel's
   -- tiles one after another on a CTA pair, say) at a fraction of a full chip's simulation.

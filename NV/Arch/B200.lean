@@ -88,10 +88,12 @@ def b200 : Params := {
   features := Blackwell.features
   sms := pub 148 "jarmusch2025" "§IV" "B200"
     ""
-  -- Whole TPCs of two SMs (rtxpro-whitepaper Table 1: Blackwell's 188 SMs are 94 TPCs), 74 over the eight
-  -- GPCs: a cluster runs in one GPC, so a GPC of 19 SMs would leave one idle under clusters of two, and a
-  -- persistent pair kernel's 74 clusters a second wave. `b200/bench/gpcs.cu` measures it.
-  gpcSMs := inferred [20, 20, 18, 18, 18, 18, 18, 18] "jarmusch2025" "§IV: 148 SMs in eight GPCs"
+  -- `gpcs.cu` on the B200 (calibration-e83e389072c9): the SM numbers of each resident cluster of 16 deal
+  -- whole TPCs round-robin over the GPCs, eight in each of the first five rounds and seven after, so
+  -- GPC 0 holds five TPCs and the other seven share 69: six of ten and one of nine (the last round's six
+  -- TPCs). 74 pair clusters and 7 of 16 run at once, as measured; 13 of the 16 cluster counts follow
+  -- from these sizes, and clusters of 4, 5 and 10 run 3 fewer each than they give (the known gaps).
+  gpcSMs := measOn [10, 20, 20, 20, 20, 20, 20, 18] "measurements/b200/out/gpcs.txt"
     ""
   smsps
   clockMHz := pub 1965 "jarmusch2025" "§IV" "B200"

@@ -20,6 +20,31 @@ def parts : List (String × Params) :=
    ("a100-40", a100_40), ("a100-80", a100_80), ("rtxpro6000", rtxPro6000), ("b200", b200),
    ("b300", b300)]
 
+/-- A sensitivity sweep's overrides of `p`, from the environment. They are not public knobs: a run under
+one is no calibration, and each fact keeps the value its bench gives it. `lake exe calibrate` and the
+emulated device both take them, so one build tries several values of a fact against its bench or a
+held-out cell.
+- `NVGPU_LEAN_TCGEN05_MIN`: `tensor.tcgen05MinCycles`.
+- `NVGPU_LEAN_TMEM_LATENCY`: `tensor.tmemLatency`, a tensor-memory load's cycles to its data.
+- `NVGPU_LEAN_UTCHMMA_ISSUE`: cycles a `UTCHMMA` holds its sub-partition's pipe, so one warp's MMAs issue
+  that far apart.
+- `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_L2_SLICE`: `mem.gpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`. -/
+def sweepOverrides (p : Params) : IO Params := do
+  let nat (k : String) : IO (Option Nat) := return (← IO.getEnv k).bind String.toNat?
+  let mut p := p
+  if let some m := (← nat "NVGPU_LEAN_TCGEN05_MIN") then
+    p := { p with tensor := { p.tensor with tcgen05MinCycles := { p.tensor.tcgen05MinCycles with value := m } } }
+  if let some m := (← nat "NVGPU_LEAN_TMEM_LATENCY") then
+    p := { p with tensor := { p.tensor with tmemLatency := { p.tensor.tmemLatency with value := m } } }
+  if let some c := (← nat "NVGPU_LEAN_UTCHMMA_ISSUE") then
+    p := { p with ops := p.ops.map fun r => if r.opcode != "UTCHMMA" then r else
+      { r with timing := { r.timing with value := { r.timing.value with interval := c } } } }
+  if let some b := (← nat "NVGPU_LEAN_GPC_LINK") then
+    p := { p with mem := { p.mem with gpcLinkBytesPerCycle := { p.mem.gpcLinkBytesPerCycle with value := b } } }
+  if let some b := (← nat "NVGPU_LEAN_L2_SLICE") then
+    p := { p with mem := { p.mem with l2SliceBytesPerCycle := { p.mem.l2SliceBytesPerCycle with value := b } } }
+  return p
+
 /-- The default part for a compiler target when a kernel names only its target (`Kernel.sm`). -/
 def forSm : Nat → Option Params
   | 80 => some a100_40

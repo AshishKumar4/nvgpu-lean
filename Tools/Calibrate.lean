@@ -337,12 +337,15 @@ def b200Word (bench : String) (line : Nat) (key kname : String) (grid threads : 
 
 /-- `b200/bench/l2tma.cu` on the B200 (`measurements/b200/out/l2tma.txt`): every CTA streaming 2 MB out of
 its own 256 KB of an L2-resident buffer through a ring of 16 KB bulk copies, one CTA, 19 (about a GPC), one
-an SM and two an SM, at four and eight copies in flight: the L2's TMA bandwidth to the SMs, each SM's and each
-GPC link's share, the path a tcgen05 GEMM's operands take. GB/s from the first CTA's start to the last's end
-(the global timer); the first pass (warming the windows into the L2) is run as the bench runs it. -/
+an SM and two an SM, at four and eight copies in flight (lines 1-8); then clusters of 16, one (one GPC's
+link alone) and seven (lines 9, 10). The L2's TMA bandwidth to the SMs, each SM's and each GPC link's share,
+the path a tcgen05 GEMM's operands take. GB/s from the first CTA's start to the last's end (the global
+timer); the first pass (warming the windows into the L2) is run as the bench runs it. -/
 def b200L2tmaCases : List Case :=
-  [1, 19, 148, 296].zipIdx.flatMap fun (ctas, i) => [4, 8].zipIdx.map fun (slots, j) =>
-    { out := s!"measurements/b200/out/l2tma.txt:{1 + 2 * i + j}", key := "gbps", bench := "b200/bench/l2tma",
+  let rows := ([1, 19, 148, 296].zipIdx.flatMap fun (ctas, i) => [4, 8].zipIdx.map fun (slots, j) =>
+      (1 + 2 * i + j, ctas, slots, 1)) ++ [(9, 16, 8, 16), (10, 112, 8, 16)]
+  rows.map fun (line, ctas, slots, cluster) =>
+    { out := s!"measurements/b200/out/l2tma.txt:{line}", key := "gbps", bench := "b200/bench/l2tma",
       part := "b200", tolerance := 0.07
       run := fun p ks => do
         let k ← kernel ks "_Z8l2streamPKcmmjiPy"
@@ -354,7 +357,7 @@ def b200L2tmaCases : List Case :=
           for ((off, sz), v) in k.params.toList.zip args do
             for (b, byte) in (List.range sz).zip (le v sz) do params := params.set! (off + b) byte
           return { kernel := k, grid := (ctas, 1, 1), block := (32, 1, 1), params, global := g,
-                   dynShared := slot * slots }
+                   dynShared := slot * slots, cluster := (cluster, 1, 1) }
         let g := Store.empty resultBase (8192 + window * ctas)
         let (m, r1) ← runOn p (Machine.fresh p) (call g)
         let (_, r) ← runOn p m (call r1.global)
@@ -392,7 +395,7 @@ def b200StreamCase : Case :=
 def b200Cases : List Case :=
   let out (f : String) := s!"measurements/b200/out/{f}.txt"
   let pf := out "pipes"
-  [b200StreamCase] ++ b200L2tmaCases ++ b200GpcsCases ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf "b200" ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf "b200" ++
+  [b200StreamCase] ++ b200L2tmaCases ++ b200GpcsCases ++ l2bwOn "b200" "b200" 148 (some 1965) ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf "b200" ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf "b200" ++
   opbench "k_OP_IMAD" "j" 3 7 pf "b200" ++ opbench "k_OP_IADD" "j" 3 10 pf "b200" ++
   opbench "k_OP_LOP3" "j" 0x12345678 13 pf "b200" ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf "b200" ++
   opbench "k_OP_PRMT" "j" 0x12345678 19 pf "b200" ++ opbench "k_OP_HFMA2" "j" 0x3c003c00 22 pf "b200" ++
@@ -435,10 +438,11 @@ def b200Cases : List Case :=
       let k := s!"_Z5groupILi{m}ELi{n}ELi{sw}EEvPmPj"
       [b200Word "b200/bench/tcgen05" (l + 6 * sw) s!"group_lat_{tag}{m}_{n}" k 1 128 [r, g] 0 "tcgen05",
        b200Word "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"]) ++
-  -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing.
+  -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing; its progress
+  -- words (`post`) in the flag page.
   ([(64, 1), (128, 3), (256, 5)].flatMap fun (n, l) =>
-    [b200Word "b200/bench/tcgen05_pair" l s!"pair_lat_{n}" s!"_Z4pairILi{n}EEvPm" 2 128 [r] 0 "tcgen05_pair",
-     b200Word "b200/bench/tcgen05_pair" (l + 1) s!"pair_rate_{n}" s!"_Z4pairILi{n}EEvPm" 2 128 [r] 1 "tcgen05_pair"])
+    [b200Word "b200/bench/tcgen05_pair" l s!"pair_lat_{n}" s!"_Z4pairILi{n}EEvPmPVj" 2 128 [r, g] 0 "tcgen05_pair",
+     b200Word "b200/bench/tcgen05_pair" (l + 1) s!"pair_rate_{n}" s!"_Z4pairILi{n}EEvPmPVj" 2 128 [r, g] 1 "tcgen05_pair"])
 where
   r := resultBase.toNat
   g := flagBase.toNat
@@ -1481,7 +1485,7 @@ the file's own leading comment lines, and, for a case that sets an SM clock, the
 when that is more than 2% off the case's (not compared: `run.sh`'s clock is a once-a-second sample, so
 an unlocked part's short bench may read its idle clock). A file with `run.sh`'s metadata must be from
 the case's part; a receipt without metadata is taken as the case's. -/
-def measured (dir : System.FilePath) (c : Case) : IO (Float × Option Nat) := do
+def measured (dir : System.FilePath) (c : Case) : IO (Option (Float × Option Nat)) := do
   let (path, rel, n) ← IO.ofExcept (citation dir c)
   let lines ← IO.FS.lines path
   let mut clock := none
@@ -1494,9 +1498,10 @@ def measured (dir : System.FilePath) (c : Case) : IO (Float × Option Nat) := do
       | some got => if (got.toFloat - want.toFloat).abs > 0.02 * want.toFloat then clock := some got
       | none => throw <| .userError s!"{path}: no sm_clock_mhz in its metadata"
   let output := lines.toList.dropWhile (·.startsWith "#")
-  let some line := output[n - 1]? | throw <| .userError s!"{path} has no output line {n}"
+  -- A results file from before a bench gained lines lacks them: none.
+  let some line := output[n - 1]? | return none
   let some v := lineValue line c.key | throw <| .userError s!"{c.out}: no {c.key}="
-  return (v, clock)
+  return some (v, clock)
 
 /-- A known gap (`--gaps FILE`, one JSON object a line): a case outside its tolerance for a reason
 recorded with it, up to its ceiling. -/
@@ -1648,13 +1653,14 @@ def main (args : List String) : IO UInt32 := do
   for c in todo do
     let part := partOf c
     let some p := NV.Arch.parts.lookup part | throw <| .userError s!"no part {part}"
-    -- A results directory from before a bench was added lacks its file: its cases are not compared.
-    let (path, _, _) ← IO.ofExcept (citation dir c)
+    -- Results from before a bench was added, or gained lines, lack its file or the line: not compared.
+    let (path, _, n) ← IO.ofExcept (citation dir c)
     unless ← path.pathExists do
       absent := absent + 1
       IO.println s!"{c.out} {c.key}: not compared: no {path}"
       continue
-    let (m, ranAt) ← measured dir c
+    let some (m, ranAt) ← measured dir c
+      | absent := absent + 1; IO.println s!"{c.out} {c.key}: not compared: {path} has no output line {n}"; continue
     if let some f := ranAt then
       uncompared := uncompared + 1
       IO.println s!"{c.out} {c.key}: not compared: measured at {f} MHz, the case at {c.clockMHz.getD 0}"
@@ -1662,6 +1668,7 @@ def main (args : List String) : IO UInt32 := do
     let p := match c.clockMHz with
       | some m => { p with clockMHz := { p.clockMHz with value := m } }
       | none => p
+    let p ← NV.Arch.sweepOverrides p
     let key := s!"{c.bench} {p.target.value}"
     let ks ← match benches.lookup key with
       | some ks => pure ks
@@ -1691,6 +1698,6 @@ def main (args : List String) : IO UInt32 := do
           if overCeiling then s!"FAIL: a known gap past its ceiling: {g.reason}" else s!"known gap: {g.reason}"
         | true, some _ => "FAIL: within tolerance, a stale known gap"
   IO.println <| s!"{todo.length} of {cases.length} cases checked: {pending} pending, {gapsSeen} known gaps, " ++
-    s!"{outside} outside tolerance, {uncompared} measured at another clock, {absent} without their results file"
+    s!"{outside} outside tolerance, {uncompared} measured at another clock, {absent} without their results file or line"
   if todo.isEmpty then IO.eprintln "--only selects no case"
   return if failed || todo.isEmpty || uncompared > 0 || absent > 0 || (strict && pending > 0) then 1 else 0

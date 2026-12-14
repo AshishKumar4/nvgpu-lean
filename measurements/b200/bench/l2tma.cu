@@ -2,8 +2,9 @@
 // streams `total` bytes (2 MB) out of its own `window`-byte slice of an L2-resident buffer (the slices of all
 // CTAs together far under the L2), through a ring of `slots` bulk copies of `slot` bytes, one thread
 // issuing (window, slot and slots powers of two). One line a configuration: GB/s over all CTAs and per SM, from the first CTA's start to the
-// last one's end (the global timer: SMs' cycle counters are not one clock). CTAs of one per SM up to two per SM, so the GPC links' share shows as
-// the per-SM rate falling from a lone CTA to a full chip (B200 and B300: eight GPCs of 18 or 20 SMs).
+// last one's end (the global timer: SMs' cycle counters are not one clock). CTAs of one per SM up to two per SM, so the shared paths' share
+// shows as the per-SM rate falling from a lone CTA to a full chip; then clusters of 16, which run in one GPC each, so
+// one cluster is one GPC's link alone (B200 and B300: GPCs of 10, 18 and 20 SMs, gpcs.cu).
 #include "../../h200/bench/common.cuh"
 
 constexpr int MAXSLOTS = 8;
@@ -57,5 +58,32 @@ int main() {
       printf("l2tma ctas=%d slot=%u slots=%d gbps=%.1f per_sm=%.2f\n", ctas, slot, slots, gbps,
              gbps / std::min(ctas, sms));
     }
+  // Clusters of 16, one CTA an SM: a cluster runs in one GPC, so one cluster loads one GPC's link alone and
+  // seven load the seven GPCs of 16 SMs or more (gpcs.cu) at once. Lines 9 and 10, after the rows above.
+  CK(cudaFuncSetAttribute(l2stream, cudaFuncAttributeNonPortableClusterSizeAllowed, 1));
+  for (int clusters : {1, 7}) {
+    const unsigned slot = 16384;
+    const int slots = 8, ctas = 16 * clusters;
+    cudaLaunchAttribute at[1];
+    at[0].id = cudaLaunchAttributeClusterDimension;
+    at[0].val.clusterDim.x = 16; at[0].val.clusterDim.y = 1; at[0].val.clusterDim.z = 1;
+    cudaLaunchConfig_t cfg = {};
+    cfg.gridDim = dim3(ctas);
+    cfg.blockDim = dim3(32);
+    cfg.dynamicSmemBytes = slot * slots;
+    cfg.attrs = at;
+    cfg.numAttrs = 1;
+    const char* csrc = src;
+    const size_t cwindow = window, ctotal = total;
+    for (int pass = 0; pass < 2; ++pass)  // the first warms the windows into L2
+      CK(cudaLaunchKernelEx(&cfg, l2stream, csrc, cwindow, ctotal, slot, slots, r));
+    CK(cudaDeviceSynchronize());
+    CK(cudaMemcpy(h.data(), r, 2 * ctas * sizeof(u64), cudaMemcpyDeviceToHost));
+    u64 lo = ~0ull, hi = 0;
+    for (int c = 0; c < ctas; ++c) { lo = std::min(lo, h[2 * c]); hi = std::max(hi, h[2 * c + 1]); }
+    const double gbps = (double)ctas * total / (double)(hi - lo);
+    printf("l2tma cluster=16 clusters=%d ctas=%d slot=%u slots=%d gbps=%.1f per_sm=%.2f\n", clusters, ctas, slot,
+           slots, gbps, gbps / ctas);
+  }
   return 0;
 }
