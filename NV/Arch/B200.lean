@@ -138,10 +138,10 @@ def b200 : Params := {
     -- bound); 60 gives 18.5 with the links at 1406, which still bind a little.
     l2SliceBytesPerCycle := measOn 60 "measurements/b200/out/l2tma.txt:5-8"
       ""
-    -- No B200 bench reaches a GPC's link: at one CTA an SM each 20-SM GPC carries its 2.57 TB/s with the
-    -- slices binding, a link at 1406 (that rate) costing the chip 3%. Until l2tma's clusters of 16 (lines 9,
-    -- 10) load one GPC alone, the link is taken as no tighter than its SMs' own paths: 20 x 204 GB/s.
-    gpcLinkBytesPerCycle := inferred 2230 "meas" "measurements/b200/out/l2tma.txt:1-8"
+    -- `l2tma.cu`'s cluster of 16 (calibration-472713f0b792), one GPC's SMs alone: 2655 GB/s, 166 an SM where
+    -- one SM alone streams 204, so the GPC's link binds; at the reference clock that is 1451 bytes a cycle.
+    -- Seven clusters, one a GPC, stream 17.6 TB/s (2.51 each), the slices starting to bind with them.
+    gpcLinkBytesPerCycle := measOn 1451 "measurements/b200/out/l2tma.txt:9"
       ""
     l2FarBytesPerCycle := inferred 2900 "meas" ""
       ""

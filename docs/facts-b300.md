@@ -329,7 +329,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2SliceBytesPerCycle` | 60 | measured | engine | `meas` measurements/b200/out/l2tma.txt:5-8 |  |
 | `mem.l2SliceWriteBytesPerCycle` | 21 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.xbarBytesPerCycle` | 115 | measured | engine | `meas` measurements/b200/out/l2tma.txt:1-4 |  |
-| `mem.gpcLinkBytesPerCycle` | 2230 | inferred | engine | `meas` measurements/b200/out/l2tma.txt:1-8 |  |
+| `mem.gpcLinkBytesPerCycle` | 1451 | measured | engine | `meas` measurements/b200/out/l2tma.txt:9 |  |
 | `mem.xbarWriteBytesPerCycle` | 32 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.xbarRedBytesPerCycle` | 25 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2RedF32BytesPerSec` | 4750100000000 | measured | engine | `meas` b200/out/red.txt: kind=f32 alone |  |
