@@ -326,10 +326,10 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l1Mshrs` | 512 | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 A:512:64 |  |
 | `mem.l1StoreInvalidates` | false | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 L:T:m:L |  |
 | `mem.l2Ways` | 20 | simulator | engine | `accelsim-h100` gpgpusim.config:120, dl2 S:256:128:20 |  |
-| `mem.l2SliceBytesPerCycle` | 52 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `mem.l2SliceBytesPerCycle` | 60 | measured | engine | `meas` measurements/b200/out/l2tma.txt:5-8 |  |
 | `mem.l2SliceWriteBytesPerCycle` | 21 | inferred (GH200) | engine | `meas-gh200`  |  |
-| `mem.xbarBytesPerCycle` | 107 | inferred (H200) | engine | `meas-h200`  |  |
-| `mem.gpcLinkBytesPerCycle` | 690 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `mem.xbarBytesPerCycle` | 115 | measured | engine | `meas` measurements/b200/out/l2tma.txt:1-4 |  |
+| `mem.gpcLinkBytesPerCycle` | 2230 | inferred | engine | `meas` measurements/b200/out/l2tma.txt:1-8 |  |
 | `mem.xbarWriteBytesPerCycle` | 32 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.xbarRedBytesPerCycle` | 25 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2RedF32BytesPerSec` | 4750100000000 | measured | engine | `meas` b200/out/red.txt: kind=f32 alone |  |
@@ -361,7 +361,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `tensor.wgmmaWaitCycles` | 0 | documented | engine | `ptx-isa-9.5` §9.7.15: wgmma needs sm_90a |  |
 | `tensor.wgmmaPipeSharePermille` | 0 | documented | engine | `ptx-isa-9.5` §9.7.15: wgmma needs sm_90a |  |
 | `tensor.tcgen05Latency` | 214 | inferred | engine | `meas`  |  |
-| `tensor.tmemLatency` | 3 | inferred | engine | `meas`  |  |
+| `tensor.tmemLatency` | 0 | measured | engine | `meas` measurements/b200/out/tcgen05.txt:13 |  |
 | `tensor.tcgen05MinCycles` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
 
 ## Synchronization (cycles unless the name says otherwise)
