@@ -440,9 +440,11 @@ def b200Cases : List Case :=
        b200Word "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"]) ++
   -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing; its progress
   -- words (`post`) in the flag page.
-  ([(64, 1), (128, 3), (256, 5)].flatMap fun (n, l) =>
-    [b200Word "b200/bench/tcgen05_pair" l s!"pair_lat_{n}" s!"_Z4pairILi{n}EEvPmPVj" 2 128 [r, g] 0 "tcgen05_pair",
-     b200Word "b200/bench/tcgen05_pair" (l + 1) s!"pair_rate_{n}" s!"_Z4pairILi{n}EEvPmPVj" 2 128 [r, g] 1 "tcgen05_pair"])
+  -- Lines 10-15: the same in the 128-byte swizzle (after the three status lines).
+  ([(64, 1), (128, 3), (256, 5)].flatMap fun (n, l) => [(0, "", 0), (1, "sw128_", 9)].flatMap fun (sw, tag, off) =>
+    let k := s!"_Z4pairILi{n}ELi{sw}EEvPmPVj"
+    [b200Word "b200/bench/tcgen05_pair" (l + off) s!"pair_lat_{tag}{n}" k 2 128 [r, g] 0 "tcgen05_pair",
+     b200Word "b200/bench/tcgen05_pair" (l + off + 1) s!"pair_rate_{tag}{n}" k 2 128 [r, g] 1 "tcgen05_pair"])
 where
   r := resultBase.toNat
   g := flagBase.toNat
