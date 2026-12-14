@@ -124,11 +124,25 @@ def b200 : Params := {
   mem := {
     sectorBytes, lineBytes, smemBanks, smemBankBytes, mioQueueDepth, lsuInterval, addressInterval,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
-    l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, dsmemBytesPerCycle,
-    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle,
-    gpcLinkBytesPerCycle
+    l2SliceWriteBytesPerCycle, dsmemBytesPerCycle,
+    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
     storeRegCycles := onH200 storeRegCycles
-    xbarBytesPerCycle := onH200 xbarBytesPerCycle
+    -- `l2tma.cu` (calibration-e83e389072c9), every CTA streaming its own L2-resident window through the TMA at
+    -- 1965 MHz. One CTA, and 19, each SM at its own path's rate: 204 GB/s an SM, where the H200's 107 gave
+    -- 190 (3602 GB/s for the 19); 115 scales both to the measured 204 and 3867 (these facts are at
+    -- `l2ClockRefMHz`, 1830).
+    xbarBytesPerCycle := measOn 115 "measurements/b200/out/l2tma.txt:1-4"
+      ""
+    -- The same bench at one CTA an SM and two: 19.0 and 19.4 TB/s over the chip, bound by the slices (the
+    -- model's rate there scales with this fact: 16.5 TB/s at the GH200's 52, 18.3 at 58, both with no link
+    -- bound); 60 gives 18.5 with the links at 1406, which still bind a little.
+    l2SliceBytesPerCycle := measOn 60 "measurements/b200/out/l2tma.txt:5-8"
+      ""
+    -- No B200 bench reaches a GPC's link: at one CTA an SM each 20-SM GPC carries its 2.57 TB/s with the
+    -- slices binding, a link at 1406 (that rate) costing the chip 3%. Until l2tma's clusters of 16 (lines 9,
+    -- 10) load one GPC alone, the link is taken as no tighter than its SMs' own paths: 20 x 204 GB/s.
+    gpcLinkBytesPerCycle := inferred 2230 "meas" "measurements/b200/out/l2tma.txt:1-8"
+      ""
     l2FarBytesPerCycle := inferred 2900 "meas" ""
       ""
     l1SmemBytes := doc 262144 "blackwell-tuning"
@@ -177,7 +191,9 @@ def b200 : Params := {
     wgmmaLatencyRS := doc [] "ptx-isa-9.5" "§9.7.17 Target ISA notes: wgmma requires sm_90a"
     tcgen05Latency := inferred 214 "meas" ""
       ""
-    tmemLatency := inferred 3 "meas" ""
+    -- `tcgen05.cu`'s ld_chain_x1 (calibration-e83e389072c9): 28 cycles a dependent tcgen05.ld.x1, all of
+    -- them the load's path through the MIO; its x8's 29 is three more than the model's (a known gap).
+    tmemLatency := measOn 0 "measurements/b200/out/tcgen05.txt:13"
       "" }
   sync := {
     mbarrierLatency := measOn 57 ""
