@@ -664,6 +664,24 @@ int main(int argc, char** argv) {
         fflush(stdout);
         continue;
       }
+      // `copy SD DOFF SS SOFF N`: N bytes from segment SS at SOFF to segment SD at DOFF, the ranges apart;
+      // `set S OFF V N`: N bytes of segment S at OFF set to V. A device-to-device copy or a set the backend
+      // leaves to this GPU, as a run: `seen` is left as it was, so `dirty` finds the pages it changed.
+      if (cmd == "copy" || cmd == "set") {
+        bool ok;
+        if (cmd == "copy") {
+          unsigned sd, ss; uint64_t doff, soff, n; in >> sd >> doff >> ss >> soff >> n;
+          ok = segs.count(sd) && segs.count(ss) && doff + n <= segs[sd].size && soff + n <= segs[ss].size &&
+               (n == 0 || cudaMemcpy(segs[sd].d + doff, segs[ss].d + soff, n, cudaMemcpyDeviceToDevice) == cudaSuccess);
+        } else {
+          unsigned i, v; uint64_t off, n; in >> i >> off >> v >> n;
+          ok = segs.count(i) && off + n <= segs[i].size &&
+               (n == 0 || cudaMemset(segs[i].d + off, (int)(v & 0xff), n) == cudaSuccess);
+        }
+        printf(ok ? "ok\n" : "fail\n");
+        fflush(stdout);
+        continue;
+      }
       // `run CUBIN DIR` on the resident segments, or `CUBIN DIR` from the files in DIR.
       const bool resident = cmd == "run";
       std::string cubin = resident ? "" : cmd, dir;

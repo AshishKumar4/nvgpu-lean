@@ -245,6 +245,7 @@ static void publish(int64_t delta) {
 // the host reads it, and what the host writes here sent there at the next launch.
 static int resPull(CUdeviceptr a, size_t n);
 static int resWrote(CUdeviceptr a, size_t n, int before);
+static int resDeviceOp(CUdeviceptr dst, CUdeviceptr src, int value, size_t n);
 // Managed memory (managed.h): the host's mapping of [a, a + n) when a managed allocation holds it
 // whole, which holds its bytes between device work (the lock held).
 static uint8_t *managedHost(CUdeviceptr a, size_t n);
@@ -349,7 +350,10 @@ static CUresult devCopy(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   int was = gpuEnter(gpuAt(dst));
   enterLean();
   CUresult r = CUDA_ERROR_ILLEGAL_ADDRESS;
-  if (resPull(src, n) && resWrote(dst, n, 1) && take(nvgpu_copy(G.lean, dst, src, n)) && resWrote(dst, n, 0))
+  const int there = resDeviceOp(dst, src, 0, n);
+  if (there)
+    r = there > 0 ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
+  else if (resPull(src, n) && resWrote(dst, n, 1) && take(nvgpu_copy(G.lean, dst, src, n)) && resWrote(dst, n, 0))
     r = CUDA_SUCCESS;
   gpuLeave(was);
   pthread_mutex_unlock(&lock);
@@ -368,7 +372,11 @@ static CUresult devSet(CUdeviceptr dst, uint8_t v, size_t n) {
   int was = gpuEnter(gpuAt(dst));
   enterLean();
   CUresult r = CUDA_ERROR_ILLEGAL_ADDRESS;
-  if (resWrote(dst, n, 1) && take(nvgpu_memset(G.lean, dst, v, n)) && resWrote(dst, n, 0)) r = CUDA_SUCCESS;
+  const int there = resDeviceOp(dst, 0, v, n);
+  if (there)
+    r = there > 0 ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
+  else if (resWrote(dst, n, 1) && take(nvgpu_memset(G.lean, dst, v, n)) && resWrote(dst, n, 0))
+    r = CUDA_SUCCESS;
   gpuLeave(was);
   pthread_mutex_unlock(&lock);
   return r;

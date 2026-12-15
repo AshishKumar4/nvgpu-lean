@@ -509,6 +509,36 @@ static int resDrop(int i) {
   return G.lean != NULL;
 }
 
+// A copy within one device's memory (`src` not 0), or a set of its bytes to `value`, made on the host's
+// GPU where the device's memory lives there (the harness holding its segments): made here, a copy fetched
+// its source's pages from there and the next launch sent its destination's back, which made each
+// copy and set of a launch-heavy program cost it two transfers of what it touched. The pages either
+// range holds here alone are sent first; the destination's segment then counts the operation as a run
+// (`runs`), so `dirty` names the pages it changed when this side next reads them. 1 when made there, 0
+// where this side makes it (no harness yet, overlapping ranges, past a segment), -1 on a failure
+// (the lock held).
+static int resDeviceOp(CUdeviceptr dst, CUdeviceptr src, int value, size_t n) {
+  int di, si = 0;
+  ResSeg *qd, *qs = NULL;
+  if (!resOn() || !res.server || res.server != server.pid || !(qd = resSegOf(dst, &di))) return 0;
+  if (src && (!(qs = resSegOf(src, &si)) || (si == di && src < dst + n && dst < src + n))) return 0;
+  const uint64_t limD = di ? MODULE_BYTES : G.part->memBytes, limS = si ? MODULE_BYTES : G.part->memBytes;
+  const uint64_t od = dst - resBase(di), os = src ? src - resBase(si) : 0;
+  if (od + n > limD || (src && os + n > limS)) return 0;
+  enterLean();
+  if (!resCover(di, od + n, limD) || (src && !resCover(si, os + n, limS))) return -1;
+  if (!resMove(di, od / RES_PAGE, (od + n + RES_PAGE - 1) / RES_PAGE, 1) ||
+      (src && !resMove(si, os / RES_PAGE, (os + n + RES_PAGE - 1) / RES_PAGE, 1)))
+    return -1;
+  const int ok = src ? resAsk("copy %d %llu %d %llu %llu\n", 2 * gcur + di, (unsigned long long)od, 2 * gcur + si,
+                              (unsigned long long)os, (unsigned long long)n)
+                     : resAsk("set %d %llu %d %llu\n", 2 * gcur + di, (unsigned long long)od, value & 0xff,
+                              (unsigned long long)n);
+  if (!ok) return -1;
+  qd->runs++;
+  return 1;
+}
+
 // The bytes [a, a + n) current here, before the host reads them (the lock held).
 static int resPull(CUdeviceptr a, size_t n) {
   int i;
