@@ -260,9 +260,15 @@ def l2Waiting (m : MemSys) : Bool := m.waiting
 /-- Phase A for one SM: run SM `si`'s events up to `t`, against the global memory as the quantum
 began. The deliveries, with ids across the GPU. -/
 def advanceSm (m : MemSys) (si t : Nat) : Except String (MemSys × Array Delivery) := do
+  let m := dbgTraceIfShared "PROBE advanceSm MemSys" m
   let snapshot := m.global
-  let s := m.sms[si]!
-  let m := { m with sms := m.sms.set! si default }
+  let sms := m.sms
+  let m := { m with sms := #[] }
+  let sms := dbgTraceIfShared "PROBE advanceSm sms" sms
+  let s := sms[si]!
+  let sms := sms.set! si default
+  let s := dbgTraceIfShared "PROBE advanceSm SmMem" s
+  let m := { m with sms }
   let (s, ds) ← s.advance t snapshot m.dir
   let m := { m with sms := m.sms.set! si s }
   return (m, m.globalIds ds)
