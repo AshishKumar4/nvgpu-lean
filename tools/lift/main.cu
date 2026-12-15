@@ -112,24 +112,6 @@ static Meta readMeta(const std::string& p) {
   return m;
 }
 
-// `n` bytes at `p` set to `v`, by thread `t` of `threads`: eight at a time, the tail one at a time.
-__device__ void fillBytes(uint8_t* p, uint64_t n, uint8_t v, uint64_t t, uint64_t threads) {
-  const uint64_t v8 = 0x0101010101010101ull * v, words = n / 8;
-  for (uint64_t i = t; i < words; i += threads) ((uint64_t*)p)[i] = v8;
-  for (uint64_t i = words * 8 + t; i < n; i += threads) p[i] = v;
-}
-
-// A run's starting state in one kernel: its CTAs' shared windows zero, the pool's slots zero and its
-// ring all ones (no job published), where three sets on the stream cost a short kernel's run three
-// operations of its own each.
-__global__ void resetRun(uint8_t* shared, uint64_t sharedBytes, uint8_t* slots, uint64_t slotBytes, uint8_t* ring,
-                         uint64_t ringBytes) {
-  const uint64_t t = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x, threads = (uint64_t)gridDim.x * blockDim.x;
-  fillBytes(shared, sharedBytes, 0, t, threads);
-  fillBytes(slots, slotBytes, 0, t, threads);
-  fillBytes(ring, ringBytes, 0xff, t, threads);
-}
-
 // Word `pairs[2i + 1]` at byte `pairs[2i]` of `base`, for every i below `n`.
 __global__ void scatterWords(uint8_t* base, const uint32_t* pairs, uint32_t n) {
   for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += gridDim.x * blockDim.x)
@@ -474,22 +456,16 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   auto run = [&](float* ms) -> int {
     memset(host + oFault, 0, 4);  // a run before this one read its fault word back here
     CK(cudaMemcpyAsync(dUp, host, upBytes, cudaMemcpyHostToDevice, 0));
-    {
-      const uint64_t slotBytes = sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), ringBytes = 8ull * ctx.ringSize;
-      const uint64_t words = (sharedBytes * ctas + slotBytes + ringBytes) / 8 + 1;
-      resetRun<<<(unsigned)std::min<uint64_t>((words + 255) / 256, 1024), 256>>>(dShared, sharedBytes * ctas,
-                                                                                (uint8_t*)dSlots, slotBytes,
-                                                                                (uint8_t*)dRing, ringBytes);
-      CK(cudaGetLastError());
-    }
+    CK(cudaMemsetAsync(dShared, 0, sharedBytes * ctas, 0));
     if (nInit) {
       scatterWords<<<(nInit + 255) / 256, 256>>>(dShared, dInit, nInit);
       CK(cudaGetLastError());
     }
     if (dTmem) CK(cudaMemsetAsync(dTmem, 0, lift::TMEM_BYTES * ctas, 0));
     if (traceHost && k.mbcount) CU(cuMemsetD32Async(k.mbcount, 0, 1, 0));
-    // The pool empty (`resetRun`): no job published (no ring entry's position matches), every slot at
-    // generation 0.
+    // The pool empty: no job published (no ring entry's position matches), every slot at generation 0.
+    CK(cudaMemsetAsync(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), 0));
+    CK(cudaMemsetAsync(dRing, 0xff, 8ull * ctx.ringSize, 0));
     if (!defer) CK(cudaEventRecord(evA));
     // The grid's blocks from `base` (`Ctx.ctaBase`), `wave` of them a launch; the helpers after the one
     // launch of a grid that runs whole.
