@@ -401,6 +401,18 @@ no queues, no timing), and its response (`words bytes` per lane, lane-major, as 
 `shared::cluster` lane performs on the shared memory of the CTA its address names (the cluster
 `Directory`), a local lane on its own lane's store. Each store is taken out while written, so it
 is written in place. -/
+/-- Global memory out of `m` (its place empty): not inlined, so its writes are in place (`NV.takeAt`). -/
+@[noinline] private def takeGlobal (m : MemSys) : Store × MemSys :=
+  (m.l2.flat.global, { m with l2 := { m.l2 with flat := { m.l2.flat with global := default } } })
+
+/-- CTA `cta`'s shared memory on SM `sm` out of `m` (its place empty), not inlined (`NV.takeAt`). -/
+@[noinline] private def takeShared (m : MemSys) (sm cta : Nat) : Store × MemSys :=
+  (m.sms[sm]!.shared[cta]!, { m with sms := m.sms.modify sm fun x => { x with shared := x.shared.set! cta default } })
+
+/-- SM `sm`'s tensor memory out of `m` (its place empty), not inlined (`NV.takeAt`). -/
+@[noinline] private def takeTmem (m : MemSys) (sm : Nat) : Store × MemSys :=
+  (m.sms[sm]!.tmem, { m with sms := m.sms.modify sm fun x => { x with tmem := default } })
+
 private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except String (MemSys × Resp) := do
   let n := words r.bytes
   let mut m := m
@@ -412,16 +424,18 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
   match r.space with
   | .global =>
     if m.logGlobal && r.op.writes then m := { m with globalLog := m.globalLog.push (cta, r) }
-    let mut g := m.l2.flat.global
-    m := { m with l2 := { m.l2 with flat := { m.l2.flat with global := default } } }
+    let (g0, m0) := takeGlobal m
+    m := m0
+    let mut g := g0
     for lane in lanes do
       let some l := Flat.loc cta r lane | continue
       let (g', ws) ← performLane g r lane l
       g := g'; out := put out lane ws
     m := { m with l2 := { m.l2 with flat := { m.l2.flat with global := g } } }
   | .shared =>
-    let mut st := m.sms[sm]!.shared[cta]!
-    m := { m with sms := m.sms.modify sm fun x => { x with shared := x.shared.set! cta default } }
+    let (st0, m0) := takeShared m sm cta
+    m := m0
+    let mut st := st0
     for lane in lanes do
       let some l := Flat.loc cta r lane | continue
       let (st', ws) ← performLane st r lane l
@@ -429,8 +443,9 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
     m := { m with sms := m.sms.modify sm fun x => { x with shared := x.shared.set! cta st } }
   | .sharedCluster =>
     for (psm, pcta, plns, part) in ← SmMem.clusterParts m.dir sm cta r do
-      let mut st := m.sms[psm]!.shared[pcta]!
-      m := { m with sms := m.sms.modify psm fun x => { x with shared := x.shared.set! pcta default } }
+      let (st0, m0) := takeShared m psm pcta
+      m := m0
+      let mut st := st0
       for lane in plns do
         let some l := Flat.loc pcta part lane | continue
         let (st', ws) ← performLane st part lane l
@@ -451,8 +466,9 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
     let peer : Req := { r with addrs := r.addrs.map (·.bind fun a => if a < 2 ^ 24 then none else some (a - 2 ^ 24)) }
     let parts ← if peer.addrs.any (·.isSome) then SmMem.clusterParts m.dir sm cta peer .tmem else pure #[]
     for (psm, ls, q) in #[(sm, own, r)] ++ parts.map fun (psm, _, pl, part) => (psm, pl.toList, part) do
-      let mut st := m.sms[psm]!.tmem
-      m := { m with sms := m.sms.modify psm fun x => { x with tmem := default } }
+      let (st0, m0) := takeTmem m psm
+      m := m0
+      let mut st := st0
       for lane in ls do
         let (st', ws) ← st.perform q lane
         st := st'; out := put out lane (ws.extract 0 n)

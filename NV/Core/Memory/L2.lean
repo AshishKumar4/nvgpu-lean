@@ -2,6 +2,7 @@ import Std.Data.HashMap
 import NV.Core.Heap
 import NV.Core.Memory.Config
 import NV.Core.Memory.Tags
+import NV.Core.Take
 
 /-!
 # The L2 side of the memory system
@@ -284,12 +285,16 @@ private def writeBack (m : L2Mem) (t : Nat) (victim : Option (Nat × Nat)) : L2M
     { m with counters := { m.counters with dramWriteBytes := m.counters.dramWriteBytes + bytes } }
   | none => m
 
-/-- Fill sectors of a line in slice `s` (dirty for a write), writing back what it evicts. -/
+/-- The slices' tags out of `m`, which keeps an empty array (not inlined: see `NV.takeAt`). -/
+@[noinline] private def detachTags (m : L2Mem) : Array Tags × L2Mem := (m.l2, { m with l2 := #[] })
+
+/-- Fill sectors of a line in slice `s` (dirty for a write), writing back what it evicts. The slice's
+tags are taken out, so they are filled in place. -/
 private def fillL2 (m : L2Mem) (t s line mask : Nat) (write : Bool) : L2Mem :=
-  let tags := m.l2[s]!
-  let m := { m with l2 := m.l2.set! s default }
+  let (l2, m) := detachTags m
+  let (tags, l2) := takeAt l2 s default
   let (tags, victim) := tags.fill line mask write
-  { m with l2 := m.l2.set! s tags }.writeBack t victim
+  { m with l2 := l2.set! s tags }.writeBack t victim
 
 /-- The cycle a fill still queued for its channel arrives at: none yet. -/
 private def queuedFill : Nat := 1000000000000000
