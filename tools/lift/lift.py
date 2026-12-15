@@ -466,13 +466,15 @@ def f_ret(i):
                         f"switch (_t) {{ {cases} default: __trap(); }} }}")
 
 
-@form("BRX")
+@form("BRX", "BRXU")
 def f_brx(i):
     # `BRX Ra off`: each lane to the instruction at its next pc + Ra:Ra+1 + off (Sem's "BRX"), lanes
     # going to different instructions apart; a target that is no instruction faults the launch.
+    # `BRXU URa off` (Sem's "BRXU"): the same through a uniform pair, every lane to one target.
     o = i["ops"]
-    if len(o) < 2 or o[0]["k"] != "reg" or o[0]["r"]["f"] != "r" or o[1]["k"] != "imm":
-        raise Lift("BRX form")
+    fam = "ur" if i["op"] == "BRXU" else "r"
+    if len(o) < 2 or o[0]["k"] != "reg" or o[0]["r"]["f"] != fam or o[1]["k"] != "imm":
+        raise Lift(f"{i['op']} form")
     t = f"({i['pc'] + 16:#x}ull + U64({val(o[0])}, {rhi(o[0]['r'])}) + {o[1]['v'] & 0xffffffffffffffff:#x}ull)"
     sites = BRX_SITES.get(i["pc"])
     if not sites:
@@ -1871,6 +1873,23 @@ def f_st(i):
     return f"{{ uint8_t* _p = GEN({addr(i['ops'][0])}); {store_regs(i['ops'][1], n, '_p')} }}"
 
 
+@form("QSPC")
+def f_qspc(i):
+    # `QSPC.E.{G|S|L} Pd, RZ, [addr]` (PTX `isspacep`): whether the generic address lies in the space's
+    # window (Sem's "QSPC", `Exec.genericTarget`, as `GEN` resolves it: the shared window by its high
+    # word, the thread's local window from its base in constant bank 0, global memory otherwise).
+    o, mods = i["ops"], i["mods"]
+    sp = next((m for m in ("G", "S", "L") if m in mods), None)
+    if sp is None or o[1]["k"] != "reg" or o[1]["r"]["f"] != "r" or o[1]["r"]["i"] != 255:
+        raise Lift("QSPC form")
+    sh = "((uint32_t)(_a >> 32) == SWINHI)"
+    loc = "(_lw != 0 && _a >= _lw && _a < _lw + (1ull << 24))"
+    r = {"S": sh, "L": f"(!{sh} && {loc})", "G": f"(!{sh} && !{loc})"}[sp]
+    return (f"{{ const uint64_t _a = (uint64_t)({addr(o[2])}); "
+            f"const uint64_t _lw = U64(C32(LIFT_LOCALWIN), C32(LIFT_LOCALWIN + 4)); (void)_lw; "
+            + wrP(o[0], r) + " }")
+
+
 @form("STG")
 def f_stg(i):
     n, _ = width(i["mods"])
@@ -2494,7 +2513,7 @@ def main():
         KERNEL_BARS.update(o["v"] & 0xffffffff for o in bars)
     pcs = {i["pc"] for i in prog}
     for i in prog:
-        if i["op"] == "BRX" and len(i["ops"]) > 1 and i["ops"][1]["k"] == "imm":
+        if i["op"] in ("BRX", "BRXU") and len(i["ops"]) > 1 and i["ops"][1]["k"] == "imm":
             # Ra:Ra+1 a table word, sign-extended: a target where it lands on an instruction.
             off = i["ops"][1]["v"]
             words = {w for ws in BANKS.values() for w in ws}
