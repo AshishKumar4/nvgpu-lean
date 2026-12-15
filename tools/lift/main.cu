@@ -93,23 +93,28 @@ static Meta readMetaFile(const std::string& p) {
   return m;
 }
 
-// A meta.txt's lines, kept by its path and parsed again only when its bytes changed: the driver's
-// resident launches of one shape reuse a directory whose meta.txt it does not rewrite, and parsing it
-// cost each such run about as much as running a small kernel (reading its few hundred bytes does not).
-static Meta readMeta(const std::string& p) {
-  struct Kept { std::vector<uint8_t> bytes; Meta m; };
-  static std::map<std::string, Kept> kept;
-  std::vector<uint8_t> bytes;
+// A meta.txt's lines, kept by its bytes and parsed once: the driver's resident launches go round a few
+// directories, each holding the meta.txt of the shape it last ran, and parsing it cost each run about as
+// much as running a small kernel (reading its few hundred bytes does not). At most 4096 kept; each
+// stays where it is, so a run holds it by reference.
+static const Meta& readMeta(const std::string& p) {
+  static const Meta none;
+  static std::map<std::string, Meta> kept;
+  std::string bytes;
   FILE* f = fopen(p.c_str(), "rb");
-  if (!f) return Meta();  // the caller reports what it lacks, as for readMetaFile's empty map
-  uint8_t buf[4096];
-  for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) bytes.insert(bytes.end(), buf, buf + n);
+  if (!f) return none;  // the caller reports what it lacks, as for readMetaFile's empty map
+  char buf[4096];
+  for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) bytes.append(buf, n);
   fclose(f);
-  auto it = kept.find(p);
-  if (it != kept.end() && it->second.bytes == bytes) return it->second.m;
+  auto it = kept.find(bytes);
+  if (it != kept.end()) return it->second;
   Meta m = readMetaFile(p);
-  kept[p] = Kept{std::move(bytes), m};
-  return m;
+  if (kept.size() < 4096) return kept.emplace(std::move(bytes), std::move(m)).first->second;
+  // Past that, not kept: the last two parsed stay valid for a run, which reads two at most.
+  static std::deque<Meta> recent;
+  recent.push_back(std::move(m));
+  if (recent.size() > 2) recent.pop_front();
+  return recent.back();
 }
 
 // Word `pairs[2i + 1]` at byte `pairs[2i]` of `base`, for every i below `n`.
@@ -222,22 +227,28 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
                   bool onDevice = false, unsigned gSeg = 0, unsigned mSeg = 1, Deferred* defer = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
   double tRead = 0, tSetup = 0, tRun = 0;
-  auto meta = readMeta(dir + "/meta.txt");
+  // The run's meta.txt, its lines by key (`at`: none for a key it lacks).
+  const Meta& metaKept = readMeta(dir + "/meta.txt");
+  static const std::vector<unsigned long long> noValues;
+  auto at = [&](const char* k) -> const std::vector<unsigned long long>& {
+    auto i = metaKept.find(k);
+    return i == metaKept.end() ? noValues : i->second;
+  };
   const double tMeta = msSince(t0);
   std::vector<uint8_t> const0, global, module, final_;
   // `onDevice`: the segments are on the device already (`--serve`'s `run`).
   if (!readFile(dir + "/const0.bin", &const0) || (!onDevice && !readFile(dir + "/global.bin", &global))) return 1;
-  bool hasModule = meta.count("moduleBase") > 0;
+  bool hasModule = metaKept.count("moduleBase") > 0;
   if (hasModule && !onDevice && !readFile(dir + "/module.bin", &module)) return 1;
   if (!out1 && !readFile(dir + "/final.bin", &final_)) return 1;
   // Compared only over one range: the simulator's result (final.txt's finalBase and finalSize, final.bin)
   // must cover exactly the memory the launch declares (meta.txt's globalBase and globalSize, global.bin).
   // Anything else is a different range, and nothing is run against it.
   if (!out1 && !onDevice) {
-    auto fin = readMeta(dir + "/final.txt");
-    const bool known = fin.count("finalBase") && fin.count("finalSize") && meta.count("globalBase") && meta.count("globalSize");
-    const uint64_t gb = known ? meta["globalBase"][0] : 0, gs = known ? meta["globalSize"][0] : 0;
-    const uint64_t fb = known ? fin["finalBase"][0] : 0, fs = known ? fin["finalSize"][0] : 0;
+    const Meta& fin = readMeta(dir + "/final.txt");
+    const bool known = fin.count("finalBase") && fin.count("finalSize") && metaKept.count("globalBase") && metaKept.count("globalSize");
+    const uint64_t gb = known ? at("globalBase")[0] : 0, gs = known ? at("globalSize")[0] : 0;
+    const uint64_t fb = known ? fin.at("finalBase")[0] : 0, fs = known ? fin.at("finalSize")[0] : 0;
     if (!known || fb != gb || fs != gs || global.size() != gs || final_.size() != fs) {
       fprintf(runLog, "not the same range: declared base %#llx size %llu (global.bin %zu bytes), simulator's result "
               "base %#llx size %llu (final.bin %zu bytes)%s\n", (unsigned long long)gb, (unsigned long long)gs,
@@ -248,15 +259,15 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     }
   }
   const double tFiles = msSince(t0) - tMeta;
-  dim3 grid(meta["grid"][0], meta["grid"][1], meta["grid"][2]);
-  dim3 block(meta["block"][0], meta["block"][1], meta["block"][2]);
+  dim3 grid(at("grid")[0], at("grid")[1], at("grid")[2]);
+  dim3 block(at("block")[0], at("block")[1], at("block")[2]);
   const uint32_t threads = block.x * block.y * block.z, warps = (threads + 31) / 32;
   if (threads != k.threads) { fprintf(runLog, "block size %u, lifted for %u\n", threads, k.threads); return 1; }
-  uint32_t cx = meta["cluster"][0], cy = meta["cluster"][1], cz = meta["cluster"][2];
+  uint32_t cx = at("cluster")[0], cy = at("cluster")[1], cz = at("cluster")[2];
   uint32_t csize = cx * cy * cz;
   // Each CTA's shared window starts 1024-aligned, as a CTA's shared memory does (its accesses'
   // alignment is the kernel's to keep within it).
-  uint64_t sharedBytes = (meta["shared"][0] + 1023) / 1024 * 1024, globalBase = meta["globalBase"][0];
+  uint64_t sharedBytes = (at("shared")[0] + 1023) / 1024 * 1024, globalBase = at("globalBase")[0];
   uint64_t ctas = (uint64_t)grid.x * grid.y * grid.z;
 
   // The device's properties, read once (the call takes milliseconds).
@@ -273,7 +284,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   Arena arena;
   uint8_t *dGlobal, *dShared, *dConst; uint32_t* dFault;
   if (onDevice) {
-    if (segs[gSeg].base != globalBase || segs[gSeg].size < meta["globalSize"][0]) {
+    if (segs[gSeg].base != globalBase || segs[gSeg].size < at("globalSize")[0]) {
       fprintf(runLog, "the resident allocations do not cover the launch's\n");
       return 1;
     }
@@ -290,23 +301,23 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   ctx.hiBase = ~0ull;
   uint8_t* dModule = nullptr;
   if (hasModule && onDevice) {
-    if (segs[mSeg].base != meta["moduleBase"][0] || segs[mSeg].size < meta["moduleSize"][0]) {
+    if (segs[mSeg].base != at("moduleBase")[0] || segs[mSeg].size < at("moduleSize")[0]) {
       fprintf(runLog, "the resident module data do not cover the launch's\n");
       return 1;
     }
     dModule = segs[mSeg].d;
-    ctx.hiBase = meta["moduleBase"][0];
+    ctx.hiBase = at("moduleBase")[0];
     ctx.hiDelta = (int64_t)((uint64_t)dModule - ctx.hiBase);
   } else if (hasModule) {
     CK(arena.alloc(&dModule, module.size() + 1));
     CK(cudaMemcpy(dModule, module.data(), module.size(), cudaMemcpyHostToDevice));
-    ctx.hiBase = meta["moduleBase"][0];
+    ctx.hiBase = at("moduleBase")[0];
     ctx.hiDelta = (int64_t)((uint64_t)dModule - ctx.hiBase);
   }
   ctx.paramBase = k.paramBase; ctx.paramBytes = k.paramBytes;
   // An export without the block's address (older) reads none there.
-  ctx.paramAddr = meta.count("paramAddr") ? meta["paramAddr"][0] : 0;
-  ctx.paramSpan = meta.count("paramAddr") ? (uint64_t)k.paramBytes + 128 : 0;
+  ctx.paramAddr = metaKept.count("paramAddr") ? at("paramAddr")[0] : 0;
+  ctx.paramSpan = metaKept.count("paramAddr") ? (uint64_t)k.paramBytes + 128 : 0;
   ctx.clusterSize = csize;
   ctx.cx = cx; ctx.cy = cy; ctx.cz = cz; ctx.gx = grid.x; ctx.gy = grid.y;
   // A cluster's CTAs wait on each other (its barrier, its peers' shared memory): the whole grid is
@@ -437,8 +448,8 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   for (uint64_t c = 0; c < ctas; ++c) {
     uint32_t x = c % grid.x, y = (c / grid.x) % grid.y, z = c / ((uint64_t)grid.x * grid.y);
     uint32_t rank = x % cx + cx * (y % cy + cy * (z % cz));
-    auto it = meta.find("sharedInit" + std::to_string(rank));
-    if (it == meta.end()) continue;
+    auto it = metaKept.find("sharedInit" + std::to_string(rank));
+    if (it == metaKept.end()) continue;
     for (size_t j = 0; j + 1 < it->second.size(); j += 2) {
       if (c * sharedBytes + it->second[j] > 0xfffffffcull) { fprintf(runLog, "shared windows past 4 GB\n"); return 1; }
       init.push_back((uint32_t)(c * sharedBytes + it->second[j]));
