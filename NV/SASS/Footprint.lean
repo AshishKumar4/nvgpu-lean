@@ -392,7 +392,7 @@ def formFootprint (i : Instr) : Footprint :=
     | "S2R" | "S2UR"
     | "VIADD" | "SHF" | "REDUX" | "CREDUX" | "FADD" | "FMUL" | "FFMA" | "FMNMX" | "FMNMX3" | "FCHK"
     | "FSEL" | "FSET"
-    | "HADD2" | "HMUL2" | "HFMA2" | "HMNMX2" | "F2FP" | "MUFU" => simple
+    | "HADD2" | "HMUL2" | "HFMA2" | "HMNMX2" | "VHMNMX" | "F2FP" | "MUFU" => simple
     | "R2UR" =>
       match o 0 with
       | .reg ⟨.p, _⟩ _ =>

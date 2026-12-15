@@ -1025,6 +1025,18 @@ def decodeFloat (d : Dec) : Option Run :=
         if isMin then NV.Num.min hf false nanProp false a b else NV.Num.max hf false nanProp false a b
       let isMin ← x.p l 3
       wr (x.o 0) l (packed (m ah bh isMin) (m al bl isMin))
+  | "VHMNMX" =>
+    -- `VHMNMX[.BF16_V2][.NAN] Rd, a, b, c, P` (sm_90's three-input `min`/`max.{f16x2|bf16x2}`; an
+    -- attention kernel's `VHMNMX.BF16_V2.NAN R58, R56, R57, R58, !PT`): per half, the minimum of the
+    -- three when P holds, else the maximum, as `HMNMX2`'s of two folded (a NaN propagates with `.NAN`,
+    -- else loses to a number, either way whichever input it is).
+    let nanProp := i.hasMod "NAN"
+    some <| d.res d.uniform fun x l => do
+      let (ah, al) ← pair x l 1; let (bh, bl) ← pair x l 2; let (ch, cl) ← pair x l 3
+      let isMin ← x.p l 4
+      let m (a b : Nat) : Nat :=
+        if isMin then NV.Num.min hf false nanProp false a b else NV.Num.max hf false nanProp false a b
+      wr (x.o 0) l (packed (m (m ah bh) ch) (m (m al bl) cl))
   | "FSEL" => some <| d.res d.uniform fun x l => do
       let a ← Float.src x.env x.v l 0x80000000 (x.o 1); let b ← Float.src x.env x.v l 0x80000000 (x.o 2)
       wr (x.o 0) l (if ← x.p l 3 then a else b)

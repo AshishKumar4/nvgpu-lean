@@ -1351,6 +1351,23 @@ def f_hmnmx2(i):
     return wr(o[0], f"({pred(o[3])} ? {back}(__hmin2{sfx}({a}, {b})) : {back}(__hmax2{sfx}({a}, {b})))")
 
 
+@form("VHMNMX")
+def f_vhmnmx(i):
+    # `VHMNMX[.BF16_V2][.NAN] Rd, a, b, c, P`: per half, the minimum of the three where P holds, else the
+    # maximum (Sem's `VHMNMX`: HMNMX2's of two folded, which a NaN either propagates or loses alike).
+    mods = i["mods"]
+    bf, nan = "BF16_V2" in mods, "NAN" in mods
+    rest = [m for m in mods if m not in ("BF16_V2", "NAN")]
+    if rest:
+        raise Lift(f"VHMNMX modifiers {rest}")
+    o = i["ops"]
+    u2, back = ("u2bf", "bf2u") if bf else ("u2h", "h2u")
+    sfx = "_nan" if nan else ""
+    a, b, c = (f"{u2}({hpair(o[k])})" for k in (1, 2, 3))
+    lo, hi = f"__hmin2{sfx}(__hmin2{sfx}({a}, {b}), {c})", f"__hmax2{sfx}(__hmax2{sfx}({a}, {b}), {c})"
+    return wr(o[0], f"({pred(o[4])} ? {back}({lo}) : {back}({hi}))")
+
+
 @form("HSETP2", "HSET2")
 def f_hsetp2(i):
     # `HSETP2[.BF16_V2].cmp[.FTZ].bop Pd, Pq, a, b, Pc`: per half (Pd the low, Pq the high) the comparison

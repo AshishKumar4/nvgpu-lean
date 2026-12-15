@@ -109,7 +109,7 @@ inductive FloatImm where
   | doubleHi
 
 def floatImm (opcode : String) (mods : Array String) : FloatImm :=
-  if ["HADD2", "HFMA2", "HMUL2", "HSET2", "HSETP2", "HMNMX2"].contains opcode then
+  if ["HADD2", "HFMA2", "HMUL2", "HSET2", "HSETP2", "HMNMX2", "VHMNMX"].contains opcode then
     .halves (if mods.contains "BF16_V2" then bf16 else f16)
   -- `MUFU.RCP64H`/`RSQ64H` take a binary64's high word too (`MUFU.RCP64H R7, 2.147…e+09`).
   else if ["DADD", "DFMA", "DMUL", "DSETP", "DMNMX"].contains opcode ||

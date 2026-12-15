@@ -236,6 +236,8 @@ def ops : Array OpRule := #[
     ""),
   op "HMNMX2" #[] (inferred (tm .fp16 2 5) "cuda-guide-12.6" (thr 256)
     ""),
+  op "VHMNMX" #[] (inferred (tm .fp16 2 5) "analogy" ""
+    "HMNMX2's: the same pipe's three-input form"),
   op "FCHK" #[] (inferred (tm .alu 2 4) "analogy" ""
     ""),
   op "MUFU" #["F16"] (encoded (tm .xu 8 10) ""
