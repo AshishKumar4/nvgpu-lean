@@ -363,6 +363,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `tensor.tcgen05Latency` | 214 | inferred | engine | `meas`  |  |
 | `tensor.tmemLatency` | 0 | measured | engine | `meas` measurements/b200/out/tcgen05.txt:13 |  |
 | `tensor.tcgen05MinCycles` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
+| `tensor.pairRoundTrip` | 38 | measured | engine | `meas` measurements/b200/out/tcgen05_pair.txt:1 |  |
 
 ## Synchronization (cycles unless the name says otherwise)
 
