@@ -448,14 +448,47 @@ structure Module where
   sm : Nat
   deriving Inhabited
 
-/-- A cubin's listing and `cuobjdump -elf` text, its data placed from `base`. -/
+/-- A cubin's listing and `cuobjdump -elf` text, its data placed from `base`. An empty listing
+leaves the functions to be listed as they are needed (`withListing`): a library's cubin listed
+whole is many times its size (NCCL's 108 MB, 1.6 GB of listing), and a program asks of a few of
+its functions; such a module is named by its ELF listing (`hash`). -/
 def Module.of (sass elf : String) (base : Nat := Elf.dataBase) : Module :=
   let ls := lines elf
   let attrs := Elf.parse elf ls
   let texts := attrs.filterMap (·.2.textOffset)
   let sl := lines sass
-  { sass, sassLines := sl, spans := functionSpans sl, attrs, textBase := texts.foldl min (texts.head?.getD 0), hash := Hashable.hash sass,
+  { sass, sassLines := sl, spans := functionSpans sl, attrs, textBase := texts.foldl min (texts.head?.getD 0),
+    hash := Hashable.hash (if sass.isEmpty then elf else sass),
     data := Elf.moduleData elf ls base, sm := (Elf.sm? elf ls).getD 90 }
+
+/-- `m` with `more`, a listing of more of its functions, after its listing. -/
+def Module.withListing (m : Module) (more : String) : Module :=
+  let sass := m.sass ++ more
+  let sl := lines sass
+  { m with sass, sassLines := sl, spans := functionSpans sl }
+
+/-- The device functions of the module that function `name` calls, transitively, in the order first
+referenced (`withCallees`). -/
+def Module.calleesOf (m : Module) (name : String) : Array String := Id.run do
+  let relas := m.data.textRelas
+  let mut order : Array String := #[name]
+  let mut i := 0
+  while i < order.size do
+    for (f, _, sym, _, _) in relas do
+      if f == order[i]! && !order.contains sym && !m.data.externs.any (·.2 == sym) &&
+          !m.data.symbols.any (·.1 == sym) then
+        order := order.push sym
+    i := i + 1
+  return order.extract 1 order.size
+
+/-- A kernel's numbers its ELF attributes give: its parameters (offset, bytes) in order, its
+parameter block's bytes, its static shared bytes and its local bytes per thread. The block covers
+every parameter, `EIATTR_CBANK_PARAM_SIZE` or not (an sm_90 cubin in PyTorch 2.9's wheel has only
+`EIATTR_KPARAM_INFO`). -/
+def _root_.NV.SASS.Elf.Attrs.layout (a : Elf.Attrs) : Array (Nat × Nat) × Nat × Nat × Nat :=
+  let params := (a.params.qsort (·.1 < ·.1)).map fun (_, off, n) => (off, n)
+  (params, params.foldl (fun m (off, n) => max m (off + n)) a.paramBytes,
+   a.sharedSection - Elf.reservedShared.value, a.minStackBytes)
 
 /-- A kernel's code with the module's device functions it calls appended (a relocatable module's
 `CALL.ABS.NOINC` to a function in its own section: `__cuda_sm20_div_rn_f64_full`, the binary64
@@ -470,16 +503,7 @@ def withCallees (m : Module) (name : String) (code : Array Instr) (codeOffset : 
     Except String (Array Instr) := do
   let relas := m.data.textRelas
   if !relas.any (·.1 == name) then return code
-  -- The callees, transitively, in the order first referenced.
-  let mut order : Array String := #[name]
-  let mut i := 0
-  while i < order.size do
-    for (f, _, sym, _, _) in relas do
-      if f == order[i]! && !order.contains sym && !m.data.externs.any (·.2 == sym) &&
-          !m.data.symbols.any (·.1 == sym) then
-        order := order.push sym
-    i := i + 1
-  let callees := order.extract 1 order.size
+  let callees := m.calleesOf name
   let fns ← if callees.isEmpty then pure #[] else listingOf m.sassLines 0 m.sassLines.size (callees.contains ·)
   -- Each function's place: the kernel at 0, each callee after the code before it.
   let mut base : Array (String × Nat) := #[(name, 0)]
@@ -531,10 +555,7 @@ def Module.kernelsIn (m : Module) (lo hi : Nat) (want : String → Bool) : Excep
     let calleeRegs := (code.extract own code.size).foldl (fun n i => i.operands.foldl (fun n o => match o with
       | .reg ⟨.r, r⟩ _ => if r < 255 then max n (r + 2) else n
       | _ => n) n) 0
-    let params := (a.params.qsort (·.1 < ·.1)).map fun (_, off, n) => (off, n)
-    -- The parameter block covers every parameter, `EIATTR_CBANK_PARAM_SIZE` or not (an sm_90
-    -- cubin in PyTorch 2.9's wheel has only `EIATTR_KPARAM_INFO`).
-    let paramBytes := params.foldl (fun m (off, n) => max m (off + n)) a.paramBytes
+    let (params, paramBytes, sharedBytes, localBytes) := a.layout
     -- `USETMAXREG.TRY_ALLOC UPd, n` raises the warp's allocation to n registers.
     let raised := code.foldl (fun m i => if i.opcode != "USETMAXREG" then m else
       i.operands.foldl (fun m o => match o with | .imm n => max m n.toNat | _ => m) m) 0
@@ -546,8 +567,7 @@ def Module.kernelsIn (m : Module) (lo hi : Nat) (want : String → Bool) : Excep
       | _, _ => (0x48, 0x50)
     return { name, code, regs, regFile := max regs raised, params, paramBytes, tmemAllocSlots,
              paramBase := a.paramBase, cluster := a.cluster,
-             sharedBytes := a.sharedSection - Elf.reservedShared.value,
-             sharedReserved := Elf.reservedShared.value, localBytes := a.minStackBytes,
+             sharedBytes, sharedReserved := Elf.reservedShared.value, localBytes,
              sm := m.sm, banks := a.banks.toArray ++ m.data.banks, data := m.data.data,
              externs := m.data.externs, codeOffset,
              module := m.hash }

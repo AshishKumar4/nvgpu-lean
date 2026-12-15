@@ -35,6 +35,7 @@ struct CUmod_st {
   size_t size;
   unsigned char *copy;      // the image copied, when the caller does not keep it
   int open[MAX_GPUS];       // read by device g's Lean side, as its module `index[g]`
+  int lazy;                 // opened without its SASS listing, each function listed as it is made (`listed`)
   uint32_t index[MAX_GPUS];
   uint64_t base[MAX_GPUS];  // where its data starts on device g
   CUresult failed;          // a failed preparation, reported at every later use
@@ -223,8 +224,28 @@ static int oldElf(const char *path) {
   return n == sizeof h && memcmp(h, "\x7f" "ELF", 4) == 0 && h[7] == 0x33;
 }
 
+// A cubin listed a function at a time (NVGPU_LEAN_LISTING_WHOLE: the most bytes listed whole, 4 MB unless
+// set): a library's, whose whole listing is many times its size and of which a program makes few
+// functions. NCCL's 108 MB cubin is 1.6 GB of listing, listed in 172 s and held at 4.6 GB on each device
+// that a question about one of its functions opened it on (test_gpu_training, killed at 44.5 GB).
+static int largeCubin(const char *path) {
+  struct stat st;
+  const char *v = getenv("NVGPU_LEAN_LISTING_WHOLE");
+  const long long most = v && *v ? atoll(v) : 4ll << 20;
+  return stat(path, &st) == 0 && (long long)st.st_size > most;
+}
+
+// The command that lists the cubin in `w` with cuobjdump `dump`: its ELF listing m.elf, and its SASS
+// listing m.sass if `whole`.
+static void listCommand(char *cmd, size_t n, const char *w, const char *dump, int whole) {
+  if (whole)
+    snprintf(cmd, n, "cd '%s' && '%s' -sass m.cubin > m.sass && '%s' -elf m.cubin > m.elf", w, dump, dump);
+  else
+    snprintf(cmd, n, "cd '%s' && '%s' -elf m.cubin > m.elf", w, dump);
+}
+
 // Prepare `w` (a fresh work directory holding `image`, of kind `kind`): the device's cubin as
-// m.cubin, and its listings m.sass and m.elf.
+// m.cubin, and its listings m.elf and, unless it is large (`largeCubin`), m.sass.
 static CUresult prepare(const char *w, int kind) {
   char cmd[3000], name[512];
   if (kind == 'e') {
@@ -280,15 +301,15 @@ static CUresult prepare(const char *w, int kind) {
     }
     snprintf(dump, sizeof dump, "%s", old);
   }
-  snprintf(cmd, sizeof cmd, "cd '%s' && '%s' -sass m.cubin > m.sass && '%s' -elf m.cubin > m.elf", w,
-           dump, dump);
+  // A large cubin's SASS is listed a function at a time as each is made (`listFunctions`), not whole here.
+  const int whole = !largeCubin(path);
+  listCommand(cmd, sizeof cmd, w, dump, whole);
   if (run(cmd) == 0) return CUDA_SUCCESS;
   // A cubin newer than the toolkit's cuobjdump reads (nvJitLink's, from a later CUDA release):
   // listed by the newer one NVGPU_LEAN_CUOBJDUMP_NEW names.
   const char *fresh = getenv("NVGPU_LEAN_CUOBJDUMP_NEW");
   if (fresh && *fresh) {
-    snprintf(cmd, sizeof cmd, "cd '%s' && '%s' -sass m.cubin > m.sass && '%s' -elf m.cubin > m.elf", w,
-             fresh, fresh);
+    listCommand(cmd, sizeof cmd, w, fresh, whole);
     if (run(cmd) == 0) return CUDA_SUCCESS;
   }
   note("cuobjdump could not list the module's cubin (a newer CUDA release's? NVGPU_LEAN_CUOBJDUMP_NEW "
@@ -408,8 +429,11 @@ static CUresult openModuleOnce(CUmodule m) {
   CUresult r = prepareModule(m);
   if (r != CUDA_SUCCESS) return r;
   char path[700];
+  // A large cubin opens with its ELF listing alone (`largeCubin`), whatever an earlier process listed.
+  snprintf(path, sizeof path, "%s/m.cubin", m->dir);
+  m->lazy = largeCubin(path);
   snprintf(path, sizeof path, "%s/m.sass", m->dir);
-  char *sass = slurp(path, NULL);
+  char *sass = m->lazy ? strdup("") : slurp(path, NULL);
   snprintf(path, sizeof path, "%s/m.elf", m->dir);
   char *elf = slurp(path, NULL);
   if (!sass || !elf) {
@@ -446,6 +470,106 @@ static CUresult openModuleOnce(CUmodule m) {
 
 static uint64_t kinfo(uint32_t k, uint32_t what) { return nvgpu_kernel_info(lend(), k, what); }
 
+// A SASS listing from its first `Function :` line on, without the fat binary's header before it: so
+// listings follow one another, each function's lines its own. NULL if it lists no function.
+static const char *firstFunction(const char *text) {
+  const char *at = strstr(text, "Function : ");
+  if (at)
+    while (at > text && at[-1] != '\n') at--;
+  return at;
+}
+
+// Function `name`'s SASS listing from its module's cubin, from its first `Function :` line on (the
+// fat binary's header left out, so listings follow one another), kept in the module's directory for
+// the processes after (`f-<digest>.sass`). NULL if cuobjdump could not list it.
+static char *functionListing(CUmodule m, const char *name) {
+  char path[800], cmd[2400], cubin[700];
+  snprintf(path, sizeof path, "%s/f-%016llx.sass", m->dir, (unsigned long long)fnv(name, strlen(name), 0xcbf29ce484222325ull));
+  char *text = slurp(path, NULL);
+  if (text) return text;
+  snprintf(cubin, sizeof cubin, "%s/m.cubin", m->dir);
+  const char *old = getenv("NVGPU_LEAN_CUOBJDUMP_OLD"), *fresh = getenv("NVGPU_LEAN_CUOBJDUMP_NEW");
+  char dump[700];
+  snprintf(dump, sizeof dump, "%s/bin/cuobjdump", toolkit);
+  const char *tools[2] = {oldElf(cubin) ? old : dump, fresh};
+  for (int t = 0; t < 2 && !text; t++) {
+    if (!tools[t] || !*tools[t]) continue;
+    snprintf(cmd, sizeof cmd, "'%s' -sass -fun '%s' '%s'", tools[t], name, cubin);
+    char *out = capture(cmd);
+    const char *at = out ? firstFunction(out) : NULL;
+    if (at) text = strdup(at);
+    free(out);
+  }
+  if (!text) return NULL;
+  char tmp[820];
+  snprintf(tmp, sizeof tmp, "%s.%d", path, (int)getpid());
+  FILE *f = fopen(tmp, "w");
+  int ok = f && fputs(text, f) >= 0;
+  if (f && fclose(f) != 0) ok = 0;
+  if (!ok || rename(tmp, path) != 0) remove(tmp);
+  return text;
+}
+
+// The SASS of function `name` and the device functions it calls given to its module on this device,
+// those not given before (`nvgpu_module_unlisted`), before its kernel is made in a module opened
+// without its listing. A function calling many (NCCL's kernels reach hundreds) takes the whole
+// listing instead, as one cuobjdump.
+static int listFunctions(CUmodule m, const char *name) {
+  pthread_mutex_lock(&m->prep);
+  pthread_mutex_lock(&lock);
+  lean_object *u = nvgpu_module_unlisted(lend(), m->index[gcur], lean_mk_string(name));
+  char *names = strdup(lean_string_cstr(u));
+  lean_dec(u);
+  pthread_mutex_unlock(&lock);
+  int n = 0, ok = 1;
+  for (char *c = names; *c; c++) n += *c == '\n';
+  if (*names && n + 1 > 16) {
+    char path[700], cmd[1600];
+    snprintf(path, sizeof path, "%s/m.sass", m->dir);
+    char *all = slurp(path, NULL);
+    if (!all) {
+      char cubin[700];
+      snprintf(cubin, sizeof cubin, "%s/m.cubin", m->dir);
+      const char *old = getenv("NVGPU_LEAN_CUOBJDUMP_OLD");
+      if (oldElf(cubin) && old && *old)
+        snprintf(cmd, sizeof cmd, "cd '%s' && '%s' -sass m.cubin > m.sass.%d && mv m.sass.%d m.sass", m->dir, old,
+                 (int)getpid(), (int)getpid());
+      else
+        snprintf(cmd, sizeof cmd, "cd '%s' && '%s/bin/cuobjdump' -sass m.cubin > m.sass.%d && mv m.sass.%d m.sass",
+                 m->dir, toolkit, (int)getpid(), (int)getpid());
+      all = run(cmd) == 0 ? slurp(path, NULL) : NULL;
+    }
+    const char *from = all ? firstFunction(all) : NULL;
+    ok = from != NULL;
+    if (ok) {
+      pthread_mutex_lock(&lock);
+      enterLean();
+      G.lean = nvgpu_module_listing(G.lean, m->index[gcur], lean_mk_string(from));
+      pthread_mutex_unlock(&lock);
+    }
+    free(all);
+  } else
+    for (char *fn = names, *next; ok && *fn; fn = next) {
+      char *nl = strchr(fn, '\n');
+      next = nl ? nl + 1 : fn + strlen(fn);
+      if (nl) *nl = 0;
+      char *text = functionListing(m, fn);
+      if (!text) {
+        note("cuobjdump could not list %s", fn);
+        ok = 0;
+        break;
+      }
+      pthread_mutex_lock(&lock);
+      enterLean();
+      G.lean = nvgpu_module_listing(G.lean, m->index[gcur], lean_mk_string(text));
+      pthread_mutex_unlock(&lock);
+      free(text);
+    }
+  free(names);
+  pthread_mutex_unlock(&m->prep);
+  return ok;
+}
+
 // The function's kernel made (the module opened first), its numbers read.
 static CUresult resolve(CUfunction f) {
   if (f->k[gcur] >= 0) return CUDA_SUCCESS;
@@ -454,6 +578,7 @@ static CUresult resolve(CUfunction f) {
     fprintf(stderr, "nvgpu-lean: %s opens its module on device %d\n", f->name, gcur);
   CUresult r = openModule(f->mod);
   if (r != CUDA_SUCCESS) return r;
+  if (f->mod->lazy && !listFunctions(f->mod, f->name)) return CUDA_ERROR_INVALID_IMAGE;
   pthread_mutex_lock(&lock);
   if (f->k[gcur] < 0) {
     enterLean();
@@ -486,6 +611,41 @@ static CUresult resolve(CUfunction f) {
   return r;
 }
 
+// The function's numbers known (`known`): from its kernel, made, unless its module was opened without
+// its listing (`lazy`); then from its ELF attributes alone where they give them all
+// (`nvgpu_module_fn_info`), so a program's questions about a library's functions (NCCL's of every one
+// of its kernels, as it starts) list none of them.
+static CUresult describe(CUfunction f) {
+  if (f->known) return CUDA_SUCCESS;
+  CUresult r = openModule(f->mod);
+  if (r != CUDA_SUCCESS) return r;
+  if (!f->mod->lazy) return resolve(f);
+  pthread_mutex_lock(&lock);
+  const uint32_t mi = f->mod->index[gcur];
+#define FN_INFO(w) nvgpu_module_fn_info(lend(), mi, lean_mk_string(f->name), (w))
+  const uint64_t pb = FN_INFO(0);
+  if (!f->known && pb != UINT64_MAX) {
+    f->paramBytes = (uint32_t)pb;
+    f->nparams = (uint32_t)FN_INFO(1);
+    f->poff = malloc(sizeof(uint32_t) * (f->nparams + 1));
+    f->psize = malloc(sizeof(uint32_t) * (f->nparams + 1));
+    for (uint32_t i = 0; i < f->nparams; i++) {
+      f->poff[i] = (uint32_t)FN_INFO(5 + 2 * i);
+      f->psize[i] = (uint32_t)FN_INFO(6 + 2 * i);
+    }
+    f->shared = (int)FN_INFO(2);
+    f->regs = (int)FN_INFO(3);
+    f->local = (int)FN_INFO(4);
+    f->maxThreads = (int)FN_INFO(1000);
+    for (int i = 0; i < 3; i++) f->cluster[i] = (int)FN_INFO(1001 + i);
+    f->sm = (int)FN_INFO(1004);
+    f->known = 1;
+  }
+#undef FN_INFO
+  pthread_mutex_unlock(&lock);
+  return f->known ? CUDA_SUCCESS : resolve(f);
+}
+
 // The module's function `name` (one per name), made now with `now`.
 static CUresult getFunction(CUfunction *out, CUmodule m, const char *name, int now) {
   if (!m || !name) return CUDA_ERROR_INVALID_VALUE;
@@ -504,7 +664,7 @@ static CUresult getFunction(CUfunction *out, CUmodule m, const char *name, int n
   }
   pthread_mutex_unlock(&lock);
   if (now || m->open[gcur]) {
-    CUresult r = resolve(f);
+    CUresult r = describe(f);
     if (r != CUDA_SUCCESS) {
       note("no kernel %s in the module", name);
       return r;
@@ -696,7 +856,7 @@ static int maxThreadsOf(CUfunction f) {
 
 CUresult CUDAAPI cuFuncGetAttribute(int *v, CUfunction_attribute a, CUfunction f) {
   NEED_INIT();
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   switch (a) {
     case CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK: *v = maxThreadsOf(f); break;
@@ -724,7 +884,7 @@ CUresult CUDAAPI cuFuncGetAttribute(int *v, CUfunction_attribute a, CUfunction f
 }
 CUresult CUDAAPI cuFuncSetAttribute(CUfunction f, CUfunction_attribute a, int v) {
   NEED_INIT();
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   queryTrace("cuFuncSetAttribute(%s, %d, %d)", f->name, (int)a, v);
   switch (a) {
@@ -758,7 +918,7 @@ CUresult CUDAAPI cuFuncGetName(const char **name, CUfunction f) {
   return CUDA_SUCCESS;
 }
 CUresult CUDAAPI cuFuncGetParamInfo(CUfunction f, size_t i, size_t *off, size_t *size) {
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   if (i >= f->nparams) return CUDA_ERROR_INVALID_VALUE;
   if (off) *off = f->poff[i];
@@ -817,7 +977,7 @@ static int blocksPerSm(CUfunction f, int block, size_t dyn) {
 CUresult CUDAAPI cuOccupancyMaxActiveBlocksPerMultiprocessor(int *n, CUfunction f, int block,
                                                              size_t smem) {
   NEED_INIT();
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   *n = block > maxThreadsOf(f) ? 0 : blocksPerSm(f, block, smem);
   queryTrace("cuOccupancyMaxActiveBlocks(%s, %d, %zu) = %d", f->name, block, smem, *n);
@@ -834,7 +994,7 @@ CUresult CUDAAPI cuOccupancyMaxPotentialBlockSizeWithFlags(int *minGrid, int *bl
                                                            int limit, unsigned int flags) {
   (void)flags;
   NEED_INIT();
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   int top = maxThreadsOf(f);
   if (limit > 0 && limit < top) top = limit;
@@ -857,7 +1017,7 @@ CUresult CUDAAPI cuOccupancyMaxPotentialBlockSize(int *minGrid, int *block, CUfu
 CUresult CUDAAPI cuOccupancyAvailableDynamicSMemPerBlock(size_t *out, CUfunction f, int blocks, int block) {
   NEED_INIT();
   (void)block;
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   if (blocks <= 0) return CUDA_ERROR_INVALID_VALUE;
   long per = attr(CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR) / blocks -
@@ -885,7 +1045,7 @@ static void clusterOf(const CUlaunchConfig *c, CUfunction f, unsigned d[3]) {
 // its GPCs, the documented partition sizes being unpublished per part).
 CUresult CUDAAPI cuOccupancyMaxActiveClusters(int *n, CUfunction f, const CUlaunchConfig *c) {
   NEED_INIT();
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   unsigned d[3];
   clusterOf(c, f, d);
@@ -902,7 +1062,7 @@ CUresult CUDAAPI cuOccupancyMaxActiveClusters(int *n, CUfunction f, const CUlaun
 CUresult CUDAAPI cuOccupancyMaxPotentialClusterSize(int *n, CUfunction f, const CUlaunchConfig *c) {
   NEED_INIT();
   (void)c;
-  CUresult r = resolve(f);
+  CUresult r = describe(f);
   if (r != CUDA_SUCCESS) return r;
   *n = G.part->ccMajor < 9 ? 1 : f->nonPortable ? 16 : 8;
   return CUDA_SUCCESS;
