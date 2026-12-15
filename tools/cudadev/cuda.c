@@ -21,6 +21,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <lean/lean.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>

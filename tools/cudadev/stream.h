@@ -238,7 +238,11 @@ static void memstat(void) {
     if (fscanf(f, "%ld %ld", &size, &rss) != 2) rss = 0;
     fclose(f);
   }
-  fprintf(stderr, "nvgpu-lean: memstat rss %ld MB", rss * (sysconf(_SC_PAGESIZE) >> 10) >> 10);
+  // The C heap's share (glibc's malloc: the process's other libraries, XLA's among them), beside what
+  // the Lean side holds below.
+  struct mallinfo2 mi = mallinfo2();
+  fprintf(stderr, "nvgpu-lean: memstat rss %ld MB, C heap %zu MB in use (%zu MB mapped)",
+          rss * (sysconf(_SC_PAGESIZE) >> 10) >> 10, (mi.uordblks + mi.hblkhd) >> 20, mi.hblkhd >> 20);
   for (int d = 0; d < ngpus; d++) {
     if (!gpus[d].lean) continue;
     lean_inc(gpus[d].lean);
