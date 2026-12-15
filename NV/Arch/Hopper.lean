@@ -459,8 +459,8 @@ def ops : Array OpRule := #[
   issueOnly "UCGABAR_ARV", issueOnly "UCGABAR_WAIT", issueOnly "ACQBULK", issueOnly "PREEXIT",
   op "UPLOP3" #[] (inferred (tm .uniform 2 4) "analogy" ""
     ""),
-  -- Uniform predicates to a uniform register (Mosaic GPU's dew_tgmm): the uniform datapath's
-  -- predicate operations' class.
+  -- Uniform predicates to a uniform register (Mosaic GPU's dew_tgmm; Blackwell's parts take it from
+  -- here): the uniform datapath's predicate operations' class.
   op "UP2UR" #[] (inferred (tm .uniform 2 4) "analogy" "" ""),
   -- Generic loads and stores (an address any state space may hold): the global forms' classes,
   -- the memory system resolving the space.

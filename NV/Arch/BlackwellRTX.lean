@@ -120,7 +120,7 @@ FHFMA, binary32 arithmetic on a narrow operand, as FADD and FFMA). -/
 private def analogues : List (String × String) :=
   [("LDCU", "LDC"), ("CS2UR", "CS2R"), ("UI2F", "I2F"), ("IADD", "IADD3"), ("UFMUL", "FMUL"),
    ("UFSEL", "USEL"), ("UFSETP", "UISETP"), ("QMMA", "HMMA"), ("OMMA", "HMMA"),
-   ("UVIMNMX", "UIMNMX"), ("UP2UR", "ULOP3"),
+   ("UVIMNMX", "UIMNMX"),
    ("FADD2", "FADD"), ("FMUL2", "FMUL"), ("FFMA2", "FFMA"), ("FHADD", "FADD"), ("FHFMA", "FFMA")]
 
 /-- The paired binary32 instructions (PTX `add`, `mul` and `fma` on `.f32x2`): two results a lane.
