@@ -579,7 +579,19 @@ static CUresult runMemOp(const CUstreamBatchMemOpParams *p) {
   }
 }
 
+static CUresult runOpKind(Op *o);
+static void profCopy(const Op *o, uint32_t corr, uint64_t began);
+
+// An operation run; a traced copy or set reported (profiler.h) once it has.
 static CUresult runOp(Op *o) {
+  const uint32_t corr = o->kind == OP_COPY || o->kind == OP_SET ? (o->corr ? o->corr : profExecCorr) : 0;
+  const uint64_t began = corr ? nvgpuProfNow() : 0;
+  const CUresult r = runOpKind(o);
+  if (corr && r == CUDA_SUCCESS) profCopy(o, corr, began);
+  return r;
+}
+
+static CUresult runOpKind(Op *o) {
   switch (o->kind) {
     case OP_KERNEL: return runKernel(o);
     case OP_COPY: return runCopy(o);
@@ -613,6 +625,18 @@ static CUresult runOp(Op *o) {
     case OP_NOP: return CUDA_SUCCESS;
   }
   return CUDA_ERROR_INVALID_VALUE;
+}
+
+static void profCopy(const Op *o, uint32_t corr, uint64_t began) {
+  const NvgpuProfHooks *h = __atomic_load_n(&profHooks, __ATOMIC_ACQUIRE);
+  if (!h || !h->copy) return;
+  const int set = o->kind == OP_SET;
+  NvgpuProfCopy c = {.correlation = corr, .stream = o->corr ? o->profStream : profExecStream, .value = o->value,
+                     .device = gcur, .set = set, .srcDevice = !set && onDevice(o->src), .dstDevice = onDevice(o->dst),
+                     .srcPinned = !set && pinned((void *)o->src) != 0, .dstPinned = pinned((void *)o->dst) != 0,
+                     .bytes = set ? (uint64_t)o->width * o->elem * o->height : (uint64_t)o->width * o->height * o->depth,
+                     .issued = o->corr ? o->issued : profExecIssued, .began = began, .ended = nvgpuProfNow()};
+  h->copy(&c);
 }
 
 // Work done: the device's failure kept, every waiter told.
@@ -1006,21 +1030,26 @@ static Op *copyOp(uintptr_t dst, uintptr_t src, size_t n) {
   return o;
 }
 
+// Traced (profiler.h) where a profiler asks: each call's arguments as CUPTI's <name>_params lay them out.
 CUresult CUDAAPI cuMemcpyHtoD(CUdeviceptr dst, const void *src, size_t n) {
   NEED_INIT();
-  return submit(NULL, copyOp(dst, (uintptr_t)src, n));
+  const struct { CUdeviceptr dst; const void *src; size_t n; } p = {dst, src, n};
+  PROF_TRACED(cuMemcpyHtoD_v2, p, submit(NULL, copyOp(dst, (uintptr_t)src, n)));
 }
 CUresult CUDAAPI cuMemcpyDtoH(void *dst, CUdeviceptr src, size_t n) {
   NEED_INIT();
-  return submit(NULL, copyOp((uintptr_t)dst, src, n));
+  const struct { void *dst; CUdeviceptr src; size_t n; } p = {dst, src, n};
+  PROF_TRACED(cuMemcpyDtoH_v2, p, submit(NULL, copyOp((uintptr_t)dst, src, n)));
 }
 CUresult CUDAAPI cuMemcpyDtoD(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   NEED_INIT();
-  return submit(NULL, copyOp(dst, src, n));
+  const struct { CUdeviceptr dst, src; size_t n; } p = {dst, src, n};
+  PROF_TRACED(cuMemcpyDtoD_v2, p, submit(NULL, copyOp(dst, src, n)));
 }
 CUresult CUDAAPI cuMemcpy(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   NEED_INIT();
-  return submit(NULL, copyOp(dst, src, n));
+  const struct { CUdeviceptr dst, src; size_t n; } p = {dst, src, n};
+  PROF_TRACED(cuMemcpy, p, submit(NULL, copyOp(dst, src, n)));
 }
 CUresult CUDAAPI cuMemcpyPeer(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CUcontext sc, size_t n) {
   (void)dc; (void)sc;
@@ -1028,19 +1057,23 @@ CUresult CUDAAPI cuMemcpyPeer(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CU
 }
 CUresult CUDAAPI cuMemcpyHtoDAsync(CUdeviceptr dst, const void *src, size_t n, CUstream s) {
   NEED_INIT();
-  return enqueueCopy(s, copyOp(dst, (uintptr_t)src, n));
+  const struct { CUdeviceptr dst; const void *src; size_t n; CUstream s; } p = {dst, src, n, s};
+  PROF_TRACED(cuMemcpyHtoDAsync_v2, p, enqueueCopy(s, copyOp(dst, (uintptr_t)src, n)));
 }
 CUresult CUDAAPI cuMemcpyDtoHAsync(void *dst, CUdeviceptr src, size_t n, CUstream s) {
   NEED_INIT();
-  return enqueueCopy(s, copyOp((uintptr_t)dst, src, n));
+  const struct { void *dst; CUdeviceptr src; size_t n; CUstream s; } p = {dst, src, n, s};
+  PROF_TRACED(cuMemcpyDtoHAsync_v2, p, enqueueCopy(s, copyOp((uintptr_t)dst, src, n)));
 }
 CUresult CUDAAPI cuMemcpyDtoDAsync(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
   NEED_INIT();
-  return enqueueCopy(s, copyOp(dst, src, n));
+  const struct { CUdeviceptr dst, src; size_t n; CUstream s; } p = {dst, src, n, s};
+  PROF_TRACED(cuMemcpyDtoDAsync_v2, p, enqueueCopy(s, copyOp(dst, src, n)));
 }
 CUresult CUDAAPI cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
   NEED_INIT();
-  return enqueueCopy(s, copyOp(dst, src, n));
+  const struct { CUdeviceptr dst, src; size_t n; CUstream s; } p = {dst, src, n, s};
+  PROF_TRACED(cuMemcpyAsync, p, enqueueCopy(s, copyOp(dst, src, n)));
 }
 CUresult CUDAAPI cuMemcpyPeerAsync(CUdeviceptr dst, CUcontext dc, CUdeviceptr src, CUcontext sc,
                                    size_t n, CUstream s) {
@@ -1146,12 +1179,18 @@ static CUresult enqueueSet(CUstream s, CUdeviceptr dst, uint32_t v, unsigned ele
   return submit(s, o);
 }
 
-CUresult CUDAAPI cuMemsetD8(CUdeviceptr d, unsigned char v, size_t n) { return enqueueSet(NULL, d, v, 1, n, 1, 0); }
-CUresult CUDAAPI cuMemsetD16(CUdeviceptr d, unsigned short v, size_t n) { return enqueueSet(NULL, d, v, 2, n, 1, 0); }
-CUresult CUDAAPI cuMemsetD32(CUdeviceptr d, unsigned int v, size_t n) { return enqueueSet(NULL, d, v, 4, n, 1, 0); }
-CUresult CUDAAPI cuMemsetD8Async(CUdeviceptr d, unsigned char v, size_t n, CUstream s) { return enqueueSet(s, d, v, 1, n, 1, 0); }
-CUresult CUDAAPI cuMemsetD16Async(CUdeviceptr d, unsigned short v, size_t n, CUstream s) { return enqueueSet(s, d, v, 2, n, 1, 0); }
-CUresult CUDAAPI cuMemsetD32Async(CUdeviceptr d, unsigned int v, size_t n, CUstream s) { return enqueueSet(s, d, v, 4, n, 1, 0); }
+// A set's traced call, `T` its value's type (CUPTI's cuMemsetD<bits>[Async]_params).
+#define SET_TRACED(name, T, s, elem)                                                                   \
+  do {                                                                                                 \
+    const struct { CUdeviceptr d; T v; size_t n; CUstream s_; } p = {d, v, n, s};                       \
+    PROF_TRACED(name, p, enqueueSet(s, d, v, elem, n, 1, 0));                                          \
+  } while (0)
+CUresult CUDAAPI cuMemsetD8(CUdeviceptr d, unsigned char v, size_t n) { SET_TRACED(cuMemsetD8_v2, unsigned char, NULL, 1); }
+CUresult CUDAAPI cuMemsetD16(CUdeviceptr d, unsigned short v, size_t n) { SET_TRACED(cuMemsetD16_v2, unsigned short, NULL, 2); }
+CUresult CUDAAPI cuMemsetD32(CUdeviceptr d, unsigned int v, size_t n) { SET_TRACED(cuMemsetD32_v2, unsigned int, NULL, 4); }
+CUresult CUDAAPI cuMemsetD8Async(CUdeviceptr d, unsigned char v, size_t n, CUstream s) { SET_TRACED(cuMemsetD8Async, unsigned char, s, 1); }
+CUresult CUDAAPI cuMemsetD16Async(CUdeviceptr d, unsigned short v, size_t n, CUstream s) { SET_TRACED(cuMemsetD16Async, unsigned short, s, 2); }
+CUresult CUDAAPI cuMemsetD32Async(CUdeviceptr d, unsigned int v, size_t n, CUstream s) { SET_TRACED(cuMemsetD32Async, unsigned int, s, 4); }
 CUresult CUDAAPI cuMemsetD2D8(CUdeviceptr d, size_t p, unsigned char v, size_t w, size_t h) { return enqueueSet(NULL, d, v, 1, w, h, p); }
 CUresult CUDAAPI cuMemsetD2D16(CUdeviceptr d, size_t p, unsigned short v, size_t w, size_t h) { return enqueueSet(NULL, d, v, 2, w, h, p); }
 CUresult CUDAAPI cuMemsetD2D32(CUdeviceptr d, size_t p, unsigned int v, size_t w, size_t h) { return enqueueSet(NULL, d, v, 4, w, h, p); }

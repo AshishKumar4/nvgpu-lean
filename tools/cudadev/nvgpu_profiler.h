@@ -23,6 +23,16 @@ typedef struct {
   uint64_t data;
 } NvgpuProfCall;
 
+// A traced copy or set once it ran (a graph node's carrying its graph launch's correlation): where from
+// and to (device memory or the host's, page-locked or not), its bytes, a set's value.
+typedef struct {
+  uint32_t correlation, stream, value;
+  int device, set;
+  int srcDevice, dstDevice, srcPinned, dstPinned;
+  uint64_t bytes;
+  uint64_t issued, began, ended;  // as a kernel's (`NvgpuProfKernel`)
+} NvgpuProfCopy;
+
 // A traced launch's kernel once it ran: a kernel launch's, or a kernel node's of a traced graph launch
 // (the graph launch's correlation).
 typedef struct {
@@ -38,10 +48,25 @@ typedef struct {
 typedef struct {
   void (*call)(int exit, NvgpuProfCall *c);
   void (*kernel)(const NvgpuProfKernel *k);
+  void (*copy)(const NvgpuProfCopy *c);
 } NvgpuProfHooks;
 
 // The calls traced, by CUPTI's ids for them (cupti_driver_cbid.h).
 enum {
+  NVGPU_PROF_cuMemsetD8Async = 216,
+  NVGPU_PROF_cuMemsetD16Async = 218,
+  NVGPU_PROF_cuMemsetD32Async = 220,
+  NVGPU_PROF_cuMemsetD8_v2 = 249,
+  NVGPU_PROF_cuMemsetD16_v2 = 250,
+  NVGPU_PROF_cuMemsetD32_v2 = 251,
+  NVGPU_PROF_cuMemcpyHtoD_v2 = 276,
+  NVGPU_PROF_cuMemcpyHtoDAsync_v2 = 277,
+  NVGPU_PROF_cuMemcpyDtoH_v2 = 278,
+  NVGPU_PROF_cuMemcpyDtoHAsync_v2 = 279,
+  NVGPU_PROF_cuMemcpyDtoD_v2 = 280,
+  NVGPU_PROF_cuMemcpyDtoDAsync_v2 = 281,
+  NVGPU_PROF_cuMemcpy = 305,
+  NVGPU_PROF_cuMemcpyAsync = 306,
   NVGPU_PROF_cuLaunchKernel = 307,
   NVGPU_PROF_cuLaunchCooperativeKernel = 477,
   NVGPU_PROF_cuGraphLaunch = 514,

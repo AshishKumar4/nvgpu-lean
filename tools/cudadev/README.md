@@ -193,9 +193,9 @@ A profiler finds the bundle's own libcupti (`cupti.c`, loaded under the names XL
 `libcupti.so.13` and `.12`): `jax.profiler` traces and JAX's profile-guided latency estimator see each
 launch's kernel, with its call's annotations, timed by the emulated device (its clock's cycles over the
 launch at the part's clock; an accelerated launch's under `NVGPU_LEAN_TIMED=1`, else the time the driver
-took to run it). It serves CUPTI's callback API for kernel and graph launches, and kernel, driver API and
-external correlation records (PyTorch's profiler ties kernels to its ops by the last); copies, sets and
-the hardware counter (profiler) APIs record nothing. Every function of CUPTI's headers is exported under
+took to run it). It serves CUPTI's callback API for kernel and graph launches and linear copies and sets,
+and kernel, copy, set, driver API and external correlation records (PyTorch's profiler ties kernels to
+its ops by the last); the hardware counter (profiler) APIs answer that they are not supported. Every function of CUPTI's headers is exported under
 NVIDIA's symbol version, so PyTorch, linked against NVIDIA's `libcupti.so.13`, loads against it.
 
 Each commit on `main` publishes its bundle as the release `bundle-<commit>`

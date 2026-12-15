@@ -40,3 +40,11 @@ static CUresult profExit(const NvgpuProfHooks *h, NvgpuProfCall *c, CUresult r) 
   h->call(1, c);
   return r;
 }
+
+// A traced call returning `expr`, its arguments `params` (CUPTI's <name>_params layout).
+#define PROF_TRACED(name, params, expr)                                                                \
+  do {                                                                                                 \
+    NvgpuProfCall call_;                                                                               \
+    const NvgpuProfHooks *h_ = profEnter(&call_, NVGPU_PROF_##name, #name, &(params), NULL);           \
+    return profExit(h_, &call_, (expr));                                                               \
+  } while (0)
