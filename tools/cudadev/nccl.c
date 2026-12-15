@@ -15,13 +15,22 @@ on each other; a receive waits for its send. Work captured into a CUDA graph (XL
 buffers) runs at each replay; it is numbered as it runs, so replays meet as calls do.
 
 Ranks must run on streams of their own (not the legacy default stream of one thread), as XLA's
-do: a collective waits on its stream's worker for the other ranks' calls. Window and device-side
-APIs (symmetric memory, ncclDevComm) are not provided. */
+do: a collective waits on its stream's worker for the other ranks' calls.
+
+Windows (ncclCommWindowRegister, NCCL 2.27's symmetric memory, which XLA registers for its
+cross-device barriers and clique semaphores) are kept: every rank's buffer, so each rank's pointer
+into a peer's (ncclGetPeerDevicePointer) is the peer's own device address, which the emulated devices
+read and write as peers do over NVLink. The device-side API (ncclDevComm) and multimem are not
+provided: ncclCommQueryProperties says so, as NCCL does for a communicator without them. The
+per-call configured collectives (ncclAllReduceConfig, ...) run as the plain ones; a launch completion
+event is recorded before the collective, as NCCL does under CUDA before 12.3. */
 
 #include <cuda.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,7 +54,7 @@ typedef enum {
 typedef enum { ncclScalarDevice = 0, ncclScalarHostImmediate = 1 } ncclScalarResidence_t;
 typedef void ncclConfig_t;  // read for nothing: blocking or not, a call here completes
 typedef void ncclSimInfo_t;
-typedef void *ncclWindow_t;
+typedef struct ncclWindow_vidmem *ncclWindow_t;
 
 // The libcuda's device memory through the host (cuda.c), callable from a stream's host function.
 CUresult nvgpuLeanRead(void *dst, CUdeviceptr src, size_t n);
@@ -261,6 +270,7 @@ struct ncclComm {
   uint64_t seq, runSeq;
   uint64_t *sendSeq, *recvSeq, *runSendSeq, *runRecvSeq;
   uint64_t splits;   // its ncclCommSplit calls so far
+  uint64_t windows;  // its ncclCommWindowRegister calls so far
   ncclResult_t asyncError;
 };
 typedef struct ncclComm *ncclComm_t;
@@ -304,6 +314,14 @@ typedef struct Staged {
   struct Staged *next;
 } Staged;
 
+// A window's registration across the clique: the k-th ncclCommWindowRegister of every rank.
+typedef struct WinGroup {
+  uint64_t round;
+  int arrived, left;
+  char **buff;
+  struct WinGroup *next;
+} WinGroup;
+
 typedef struct Split {
   uint64_t round;
   int arrived;
@@ -321,6 +339,7 @@ struct Clique {
   Round *rounds;
   Staged *staged;
   Split *splits;
+  WinGroup *windows;
   // A rank aborted its communicator (ncclCommAbort): work waiting on its peers ends with an error,
   // as NCCL's abort ends it, where it waited for a peer that would never come (the stream stuck, the
   // run hung: nvgpu-measure-training-21, 84 minutes).
@@ -954,4 +973,176 @@ ncclResult_t ncclCommRegister(const ncclComm_t comm, void *buff, size_t size, vo
 ncclResult_t ncclCommDeregister(const ncclComm_t comm, void *handle) {
   (void)comm; (void)handle;
   return ncclSuccess;
+}
+
+// ---- Windows: every rank's buffer of a registration, each a peer's device address ----
+
+struct ncclWindow_vidmem {
+  ncclComm_t comm;
+  WinGroup *group;
+  char *buff;
+};
+
+// Collective: each rank's call waits for its peers' (on their own threads, as XLA's are).
+ncclResult_t ncclCommWindowRegister(ncclComm_t comm, void *buff, size_t size, ncclWindow_t *win, int winFlags) {
+  (void)size; (void)winFlags;
+  if (!comm || !win) return ncclInvalidArgument;
+  Clique *c = comm->clique;
+  const int n = c->nranks;
+  const uint64_t round = comm->windows++;
+  pthread_mutex_lock(&c->lock);
+  WinGroup *g = c->windows;
+  while (g && g->round != round) g = g->next;
+  if (!g) {
+    g = calloc(1, sizeof *g);
+    g->round = round;
+    g->left = n;
+    g->buff = calloc((size_t)n, sizeof *g->buff);
+    g->next = c->windows;
+    c->windows = g;
+  }
+  g->buff[comm->rank] = buff;
+  g->arrived++;
+  pthread_cond_broadcast(&c->changed);
+  while (g->arrived < n && !c->aborted) pthread_cond_wait(&c->changed, &c->lock);
+  const int complete = g->arrived == n;
+  pthread_mutex_unlock(&c->lock);
+  if (!complete) return ncclRemoteError;
+  struct ncclWindow_vidmem *w = calloc(1, sizeof *w);
+  *w = (struct ncclWindow_vidmem){comm, g, buff};
+  *win = w;
+  ncclTrace("comm %p rank %d: window %p over %p, %zu bytes", (void *)comm, comm->rank, (void *)w, buff, size);
+  return ncclSuccess;
+}
+
+ncclResult_t ncclCommWindowDeregister(ncclComm_t comm, ncclWindow_t win) {
+  if (!comm || !win) return ncclInvalidArgument;
+  Clique *c = comm->clique;
+  pthread_mutex_lock(&c->lock);
+  if (--win->group->left == 0) {
+    WinGroup **q = &c->windows;
+    while (*q != win->group) q = &(*q)->next;
+    *q = win->group->next;
+    free(win->group->buff);
+    free(win->group);
+  }
+  pthread_mutex_unlock(&c->lock);
+  free(win);
+  return ncclSuccess;
+}
+
+ncclResult_t ncclWinGetUserPtr(ncclComm_t comm, ncclWindow_t win, void **outUserPtr) {
+  (void)comm;
+  if (!win || !outUserPtr) return ncclInvalidArgument;
+  *outUserPtr = win->buff;
+  return ncclSuccess;
+}
+
+ncclResult_t ncclGetPeerDevicePointer(ncclWindow_t win, size_t offset, int peer, void **outPtr) {
+  if (!win || !outPtr || peer < 0 || peer >= win->comm->clique->nranks) return ncclInvalidArgument;
+  *outPtr = win->group->buff[peer] + offset;
+  return ncclSuccess;
+}
+
+// Every rank is in the one load/store-accessible team, ranked as in the communicator.
+ncclResult_t ncclGetLsaDevicePointer(ncclWindow_t win, size_t offset, int lsaRank, void **outPtr) {
+  return ncclGetPeerDevicePointer(win, offset, lsaRank, outPtr);
+}
+
+ncclResult_t ncclGetLsaMultimemDevicePointer(ncclWindow_t win, size_t offset, void **outPtr) {
+  (void)win; (void)offset;
+  if (!outPtr) return ncclInvalidArgument;
+  *outPtr = NULL;  // no multimem (NVLS)
+  return ncclSuccess;
+}
+
+// ---- Communicator properties (nccl_device/host.h's ncclCommProperties_t) ----
+
+typedef struct {
+  size_t size;
+  unsigned int magic, version;
+  int rank, nRanks, cudaDev, nvmlDev;
+  bool deviceApiSupport, multimemSupport;
+  int ginType;
+  int nLsaTeams;
+  bool hostRmaSupport;
+  int railedGinType;
+  uint64_t commHash;
+  int ginMinStride;
+  int ginConnectionType;
+  bool ginSupport[64];
+  size_t devCommRuntimeVersionSize;
+  bool cftSupport, cftMulticastSupport, cftCountedSupport;
+} CommProperties;
+
+// No device API, multimem, GIN, host RMA or CFT; one team of every rank. Fields past the caller's
+// `size` (an older header's struct) are left alone.
+ncclResult_t ncclCommQueryProperties(ncclComm_t comm, CommProperties *props) {
+  if (!comm || !props || props->size < offsetof(CommProperties, rank)) return ncclInvalidArgument;
+  CommProperties p;
+  memset(&p, 0, sizeof p);
+  p.rank = comm->rank;
+  p.nRanks = comm->clique->nranks;
+  p.cudaDev = comm->device;
+  p.nvmlDev = comm->device;
+  p.nLsaTeams = 1;
+  p.commHash = 1469598103934665603ull;  // the unique id's FNV-1a: one per communicator, every rank's the same
+  for (size_t i = 0; i < sizeof comm->clique->id; i++)
+    p.commHash = (p.commHash ^ (unsigned char)comm->clique->id.internal[i]) * 1099511628211ull;
+  const size_t at = offsetof(CommProperties, rank);
+  const size_t upto = props->size < sizeof p ? props->size : sizeof p;
+  memcpy((char *)props + at, (char *)&p + at, upto - at);
+  return ncclSuccess;
+}
+
+// ---- Configured collectives (NCCL 2.32's ncclCollConfig_t): the plain ones ----
+
+typedef struct {
+  size_t size;
+  unsigned int magic, version;
+  void *ext;
+  int minCTAs, maxCTAs, nvlsCTAs, cgaClusterSize;
+  const char *algSelection;
+  int forceAlgSelection, CTAPolicy;
+  uint64_t userProfilerTag;
+  CUevent launchCompletionEvent;
+} CollConfig;
+
+// The configuration's launch completion event, recorded on the stream before the collective.
+static ncclResult_t configured(const CollConfig *config, CUstream st) {
+  if (config && config->size >= offsetof(CollConfig, launchCompletionEvent) + sizeof(CUevent) &&
+      config->launchCompletionEvent && cuEventRecord(config->launchCompletionEvent, st) != CUDA_SUCCESS)
+    return ncclUnhandledCudaError;
+  return ncclSuccess;
+}
+
+ncclResult_t ncclAllReduceConfig(const void *s, void *r, size_t n, ncclDataType_t t, ncclRedOp_t op, ncclComm_t c,
+                                 CUstream st, const CollConfig *config) {
+  ncclResult_t e = configured(config, st);
+  return e != ncclSuccess ? e : ncclAllReduce(s, r, n, t, op, c, st);
+}
+ncclResult_t ncclBroadcastConfig(const void *s, void *r, size_t n, ncclDataType_t t, int root, ncclComm_t c,
+                                 CUstream st, const CollConfig *config) {
+  ncclResult_t e = configured(config, st);
+  return e != ncclSuccess ? e : ncclBroadcast(s, r, n, t, root, c, st);
+}
+ncclResult_t ncclReduceConfig(const void *s, void *r, size_t n, ncclDataType_t t, ncclRedOp_t op, int root,
+                              ncclComm_t c, CUstream st, const CollConfig *config) {
+  ncclResult_t e = configured(config, st);
+  return e != ncclSuccess ? e : ncclReduce(s, r, n, t, op, root, c, st);
+}
+ncclResult_t ncclAllGatherConfig(const void *s, void *r, size_t n, ncclDataType_t t, ncclComm_t c, CUstream st,
+                                 const CollConfig *config) {
+  ncclResult_t e = configured(config, st);
+  return e != ncclSuccess ? e : ncclAllGather(s, r, n, t, c, st);
+}
+ncclResult_t ncclReduceScatterConfig(const void *s, void *r, size_t n, ncclDataType_t t, ncclRedOp_t op,
+                                     ncclComm_t c, CUstream st, const CollConfig *config) {
+  ncclResult_t e = configured(config, st);
+  return e != ncclSuccess ? e : ncclReduceScatter(s, r, n, t, op, c, st);
+}
+ncclResult_t ncclAlltoAllConfig(const void *s, void *r, size_t n, ncclDataType_t t, ncclComm_t c, CUstream st,
+                                const CollConfig *config) {
+  ncclResult_t e = configured(config, st);
+  return e != ncclSuccess ? e : ncclAlltoAll(s, r, n, t, c, st);
 }
