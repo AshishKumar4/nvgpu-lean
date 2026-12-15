@@ -977,13 +977,6 @@ private def tmemStage (m : SmMem) (t id : Nat) (lanes : Array Nat) : Except Stri
     if r.op.returns then m := m.answerLane id lane ws
   return ({ m with tmem := s }.passed id).complete id t
 
-/-- A CTA pair's tensor-core traffic with the peer: an MMA's reads and writes of the peer's half of D in
-the peer's tensor memory, and its operand reads of the peer's shared memory (an async-proxy load of
-another CTA's shared memory is nothing else). The pair's tensor cores do these over their own path
-(inferred), not the cluster network: no bytes cross the SMs' network ports. -/
-def pairTensor (r : Req) : Bool :=
-  r.space == .tmem || (r.proxy == .async && r.op == .ld && (r.space == .shared || r.space == .sharedCluster))
-
 /-- Another SM's cluster request part reaches this SM's data port: performed, and answered over
 the network. -/
 private def remoteStage (m : SmMem) (t : Nat) (x : PeerReq) : Except String SmMem := do
@@ -996,7 +989,7 @@ private def remoteStage (m : SmMem) (t : Nat) (x : PeerReq) : Except String SmMe
       s := s'
       out := out.push (lane, ws)
     let m := { m with tmem := s }
-    return m.send (t + m.cfg.tmemLatency) (.peerAnswer x.key (if x.req.op.returns then out else #[]))
+    return m.send (t + m.cfg.tmemLatency) (.peerAnswer x.key (if x.req.op.returns then out else #[]) true)
   let (w, cost, conflicts) := bankCost m.cfg x.req x.lanes
   -- A CTA pair's operand read is this SM's tensor core reading its own shared memory, through its
   -- port at its conflict-free wavefronts (as `bankStage`'s), not the warps' data stage.
@@ -1005,7 +998,7 @@ private def remoteStage (m : SmMem) (t : Nat) (x : PeerReq) : Except String SmMe
   let m := if m.cfg.races then { m with race := m.race.peerWrite x.cta x.req x.lanes } else m
   -- The answer goes back over the network, even to a peer CTA on this SM.
   let (m, out) ← (m.countBank w conflicts).performShared t x.cta 0 x.key x.req x.lanes (answer := false)
-  return m.send last (.peerAnswer x.key (if x.req.op.returns then out else #[]))
+  return m.send last (.peerAnswer x.key (if x.req.op.returns then out else #[]) (pairTensor x.req))
 
 /-- A cluster request part leaves for its SM over the network port. -/
 private def sendStage (m : SmMem) (t : Nat) (x : PeerReq) : SmMem :=
@@ -1048,7 +1041,7 @@ private def arriveStage (m : SmMem) (t : Nat) (msg : Msg) (snapshot : Store) : E
       m := m'.complete w ready
     return m
   | .peer x => return m.push t (.remote x)
-  | .peerAnswer key resp =>
+  | .peerAnswer key resp _ =>
     let r := m.reqs[key.req]!
     let (_, l, m) := m.take .dsIn t (if pairTensor r.req then 0 else resp.size * r.req.bytes)
     let m := resp.foldl (fun m (lane, ws) => m.answerLane key.req lane ws) m

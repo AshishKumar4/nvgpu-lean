@@ -194,6 +194,11 @@ def b200 : Params := {
     -- `tcgen05.cu`'s ld_chain_x1 (calibration-e83e389072c9): 28 cycles a dependent tcgen05.ld.x1, all of
     -- them the load's path through the MIO; its x8's 29 is three more than the model's (a known gap).
     tmemLatency := measOn 0 "measurements/b200/out/tcgen05.txt:13"
+      ""
+    -- `tcgen05_pair.cu` (calibration-0c7ef465bd77): one paired MMA to its commit's arrival takes 341 cycles
+    -- against one CTA's 303 (tcgen05.cu), its peer's operand half and D half over the pair's own path. The
+    -- cluster network's round trip (`dsmemLatency`) put it at 503.
+    pairRoundTrip := measOn 38 "measurements/b200/out/tcgen05_pair.txt:1"
       "" }
   sync := {
     mbarrierLatency := measOn 57 ""

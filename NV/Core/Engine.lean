@@ -2179,7 +2179,11 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let mut global ← match stageGlobal l with
     | .ok g => pure g
     | .error e => return .error e
-  let mut mem := MemSys.init { Memory.Config.ofParams p (ctasPerSM * smemPerCta) with races := l.races }
+  -- A CTA pair's own path (`Config.pairOut`) only where pairs can be: a launch without clusters of two keeps
+  -- the network's quanta.
+  let memCfg := Memory.Config.ofParams p (ctasPerSM * smemPerCta)
+  let memCfg := if csize == 2 then memCfg else { memCfg with pairOut := 0, pairBack := 0 }
+  let mut mem := MemSys.init { memCfg with races := l.races }
     nSms global machine.l2
   -- Without clusters each CTA is its own cluster of one (`Directory.solo`).
   mem := { mem with dir := { solo := csize == 1 } }

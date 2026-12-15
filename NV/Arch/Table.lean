@@ -131,7 +131,7 @@ def sections (p : Params) : List (String × List Row) :=
   let ⟨fmaPerCycle16, fmaPerCycle8, fmaPerCycleTF32, fmaPerCycleF64, wgmmaLatency, wgmmaLatencyRS,
     mmaSyncLatency, wgmmaOperandDataPermille, wgmmaIssueSharePermille, wgmmaQueueCycles, wgmmaWaitCycles,
     wgmmaPipeSharePermille,
-    tcgen05Latency, tmemLatency, tcgen05MinCycles⟩ := tensor
+    tcgen05Latency, tmemLatency, tcgen05MinCycles, pairRoundTrip⟩ := tensor
   let ⟨mbarrierLatency, clusterMbarrierLatency, clusterBarrierCycles, namedBarrierLatency, barArriveCycles, barSync,
     fenceProxyAsync,
     fenceAcqRelCta, fenceAcqRelGpu, fenceScGpu, fenceAcqRelSys, fenceCycles, fenceDrainCycles,
@@ -223,7 +223,8 @@ def sections (p : Params) : List (String × List Row) :=
      rowN "tensor.wgmmaPipeSharePermille" wgmmaPipeSharePermille,
      rowN "tensor.tcgen05Latency" tcgen05Latency,
      rowN "tensor.tmemLatency" tmemLatency,
-     rowN "tensor.tcgen05MinCycles" tcgen05MinCycles]),
+     rowN "tensor.tcgen05MinCycles" tcgen05MinCycles,
+     rowN "tensor.pairRoundTrip" pairRoundTrip]),
    ("Synchronization (cycles unless the name says otherwise)",
     [rowN "sync.mbarrierLatency" mbarrierLatency,
      rowN "sync.clusterMbarrierLatency" clusterMbarrierLatency,

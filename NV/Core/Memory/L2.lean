@@ -530,8 +530,11 @@ def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (s
   for msg in msgs.qsort (·.before ·) do
     match msg.body with
     | .line x => m := m.push msg.stamp (.enter msg.sm x)
-    | .peer x => m := m.send (msg.stamp + c.dsmemOut) x.to (.peer x)
-    | .peerAnswer key resp => m := m.send (msg.stamp + c.dsmemBack) key.sm (.peerAnswer key resp)
+    | .peer x =>
+      m := m.send (msg.stamp + if pairTensor x.req && c.pairOut > 0 then c.pairOut else c.dsmemOut) x.to (.peer x)
+    | .peerAnswer key resp pair =>
+      m := m.send (msg.stamp + if pair && c.pairBack > 0 then c.pairBack else c.dsmemBack) key.sm
+        (.peerAnswer key resp pair)
     | .answer .. => throw "an answer sent to the L2"
   -- Each event is taken once; the bound only guards a defect.
   for _ in [0:1000000000] do

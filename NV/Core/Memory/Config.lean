@@ -106,6 +106,11 @@ structure Config where
   dsmem : Rate
   dsmemOut : Nat
   dsmemBack : Nat
+  /-- A CTA pair's tensor-core traffic with its peer, each way (`TensorParams.pairRoundTrip`); 0 takes
+  the network's (`dsmemOut`, `dsmemBack`). A launch without clusters of two sets them to 0, so its
+  quanta (`lookahead`) stay the network's. -/
+  pairOut : Nat := 0
+  pairBack : Nat := 0
   smemAtomInterval : Nat
   /-- `tcgen05.ld`/`st` to their data (`TensorParams.tmemLatency`). -/
   tmemLatency : Nat := 0
@@ -208,6 +213,8 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     dsmem := { units := m.dsmemBytesPerCycle.value }
     dsmemOut := dsExtra / 2
     dsmemBack := dsExtra - dsExtra / 2
+    pairOut := p.tensor.pairRoundTrip.value / 2
+    pairBack := p.tensor.pairRoundTrip.value - p.tensor.pairRoundTrip.value / 2
     smemAtomInterval := m.smemAtomicInterval.value
     tmemLatency := p.tensor.tmemLatency.value
     wgmmaOperandData := p.tensor.wgmmaOperandDataPermille.value
@@ -302,7 +309,8 @@ def Counters.add (a b : Counters) : Counters where
 /-- The fewest cycles between an SM sending anything off the SM (to the L2, or to a peer SM) and
 anything it causes reaching any SM: the longest quantum the two halves may run apart for. -/
 def Config.lookahead (c : Config) : Nat :=
-  [c.out[0]!, c.out[1]!, c.back[0]!, c.back[1]!, c.dsmemOut, c.dsmemBack].foldl min c.out[0]!
+  ([c.out[0]!, c.out[1]!, c.back[0]!, c.back[1]!, c.dsmemOut, c.dsmemBack] ++
+    [c.pairOut, c.pairBack].filter (· > 0)).foldl min c.out[0]!
 
 /-- Where local memory sits in the device address space, for the caches: above any real address. -/
 def localBase : Nat := 1 <<< 56
@@ -382,6 +390,14 @@ structure PeerReq where
   lanes : Array Nat
   deriving Inhabited
 
+/-- A CTA pair's tensor-core traffic with the peer: an MMA's reads and writes of the peer's half of D in
+the peer's tensor memory, and its operand reads of the peer's shared memory (an async-proxy load of
+another CTA's shared memory is nothing else). The pair's tensor cores do these over their own path,
+not the cluster network: no bytes cross the SMs' network ports, and the trip takes
+`pairOut`/`pairBack` where the part sets them (`TensorParams.pairRoundTrip`). -/
+def pairTensor (r : Req) : Bool :=
+  r.space == .tmem || (r.proxy == .async && r.op == .ld && (r.space == .shared || r.space == .sharedCluster))
+
 /-- What crosses between the halves. -/
 inductive Msg where
   /-- SM → L2: a line request. -/
@@ -390,8 +406,9 @@ inductive Msg where
   | answer (txn : Nat) (resp : Array (Nat × Array UInt32))
   /-- SM → peer SM, through the L2 half's network: a cluster request part. -/
   | peer (x : PeerReq)
-  /-- Peer SM → SM: the answer to part `key`, with its lanes' response words. -/
-  | peerAnswer (key : Key) (resp : Array (Nat × Array UInt32))
+  /-- Peer SM → SM: the answer to part `key`, with its lanes' response words; `pair`, a CTA pair's
+  tensor-core traffic (`pairTensor`). -/
+  | peerAnswer (key : Key) (resp : Array (Nat × Array UInt32)) (pair : Bool)
   deriving Inhabited
 
 /-- A message, stamped with its cycle and its sender's sequence number (a total order). -/

@@ -28,7 +28,11 @@ held-out cell.
 - `NVGPU_LEAN_TMEM_LATENCY`: `tensor.tmemLatency`, a tensor-memory load's cycles to its data.
 - `NVGPU_LEAN_UTCHMMA_ISSUE`: cycles a `UTCHMMA` holds its sub-partition's pipe, so one warp's MMAs issue
   that far apart.
-- `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_L2_SLICE`: `mem.gpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`. -/
+- `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_L2_SLICE`: `mem.gpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`.
+- `NVGPU_LEAN_PAIR_RT`: `tensor.pairRoundTrip`.
+- `NVGPU_LEAN_L2_CLOCK`: the L2 and crossbar run at this many MHz instead of `mem.l2ClockRefMHz`, their rates
+  (crossbar, GPC links, slices, the far partition's) scaled with it: what a locked SM clock that drags the
+  L2 down with it would do, which no measurement here has settled. -/
 def sweepOverrides (p : Params) : IO Params := do
   let nat (k : String) : IO (Option Nat) := return (← IO.getEnv k).bind String.toNat?
   let mut p := p
@@ -43,6 +47,15 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with mem := { p.mem with gpcLinkBytesPerCycle := { p.mem.gpcLinkBytesPerCycle with value := b } } }
   if let some b := (← nat "NVGPU_LEAN_L2_SLICE") then
     p := { p with mem := { p.mem with l2SliceBytesPerCycle := { p.mem.l2SliceBytesPerCycle with value := b } } }
+  if let some c := (← nat "NVGPU_LEAN_PAIR_RT") then
+    p := { p with tensor := { p.tensor with pairRoundTrip := { p.tensor.pairRoundTrip with value := c } } }
+  if let some mhz := (← nat "NVGPU_LEAN_L2_CLOCK") then
+    let ref := max p.mem.l2ClockRefMHz.value 1
+    let at_ (f : Fact Nat) : Fact Nat := { f with value := f.value * mhz / ref }
+    p := { p with mem := { p.mem with
+      xbarBytesPerCycle := at_ p.mem.xbarBytesPerCycle, xbarWriteBytesPerCycle := at_ p.mem.xbarWriteBytesPerCycle,
+      gpcLinkBytesPerCycle := at_ p.mem.gpcLinkBytesPerCycle, l2SliceBytesPerCycle := at_ p.mem.l2SliceBytesPerCycle,
+      l2FarBytesPerCycle := at_ p.mem.l2FarBytesPerCycle } }
   return p
 
 /-- The default part for a compiler target when a kernel names only its target (`Kernel.sm`). -/

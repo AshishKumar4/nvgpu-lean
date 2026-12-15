@@ -299,6 +299,12 @@ structure TensorParams where
   one's multiply-adds alone would take fewer); 0 for none, or on a part without tensor memory. -/
   tcgen05MinCycles : Fact Nat :=
     { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
+  /-- A CTA pair's (`cta_group::2`) tensor-core traffic with its peer SM, the other of its TPC: cycles
+  there and back over the pair's own path, which its operand reads of the peer's shared memory and its
+  writes of the peer's tensor memory take instead of the cluster network's (`dsmemLatency`); 0 for the
+  network's, or on a part without CTA pairs. -/
+  pairRoundTrip : Fact Nat :=
+    { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
   deriving Repr, Inhabited
 
 /-- Synchronization costs on an idle machine, in cycles unless the name says otherwise. -/
