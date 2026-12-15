@@ -46,6 +46,8 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <deque>
+#include <poll.h>
 #include <unistd.h>
 
 // rt.cuh's types (`Ctx`, the work pool's) do not depend on the block size; its device functions
@@ -184,8 +186,40 @@ static double msSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
+// A resident run left in flight (`--serve`): launched, its fault word on its way back into its staging slot,
+// answered once that has arrived (`finish`), while the runs after it are read and launched. Waiting for each
+// run before reading the next cost a launch-heavy program the whole host GPU's round trip a launch.
+constexpr int kSlots = 4;
+struct Deferred {
+  int slot = -1;
+  FILE* log = nullptr;
+  size_t oFault = 0, inBytes = 0;
+  double tRead = 0, tMeta = 0, tFiles = 0, tSetup = 0;
+  std::chrono::steady_clock::time_point t0;
+};
+// Per slot: the pinned staging a run uploads from and reads its fault word back into, and the event its
+// read-back completes.
+static uint8_t* slotHost[kSlots];
+static size_t slotBytes[kSlots];
+static cudaEvent_t slotDone[kSlots];
+static bool slotBusy[kSlots];
+
+// A deferred run's answer: its fault word, its phases in its run log (closed).
+static int finish(Deferred& d) {
+  CK(cudaEventSynchronize(slotDone[d.slot]));
+  slotBusy[d.slot] = false;
+  uint32_t fault;
+  memcpy(&fault, slotHost[d.slot] + d.oFault, 4);
+  const double total = msSince(d.t0);
+  fprintf(d.log, "fault flags %#x\n", fault);
+  fprintf(d.log, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out 0 ms\n",
+          d.tRead, d.tMeta, d.tFiles, d.inBytes, d.tSetup, total - d.tRead - d.tSetup);
+  if (d.log != stdout && d.log != stderr) fclose(d.log);
+  return fault == 0 ? 0 : 4;
+}
+
 static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, long long helpersMax,
-                  bool onDevice = false, unsigned gSeg = 0, unsigned mSeg = 1) {
+                  bool onDevice = false, unsigned gSeg = 0, unsigned mSeg = 1, Deferred* defer = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
   double tRead = 0, tSetup = 0, tRun = 0;
   auto meta = readMeta(dir + "/meta.txt");
@@ -362,8 +396,20 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   auto up16 = [](size_t n) { return (n + 15) / 16 * 16; };
   const size_t oBars = up16(const0.size() + 256), oPool = oBars + up16(8 * clusters),
                oFault = oPool + up16(sizeof pool0), upBytes = oFault + 16;
-  static uint8_t* host = nullptr;
-  static size_t hostBytes = 0;
+  static uint8_t* hostOwn = nullptr;
+  static size_t hostOwnBytes = 0;
+  // A deferred run stages in a slot of its own (the runs before it may not have uploaded theirs yet); not while
+  // tracing, whose run waits on the kernel itself.
+  if (defer && (traceSeconds > 0 || !onDevice)) defer = nullptr;
+  int slot = -1;
+  if (defer) {
+    for (int i = 0; i < kSlots && slot < 0; ++i)
+      if (!slotBusy[i]) slot = i;
+    if (slot < 0) defer = nullptr;
+    else if (!slotDone[slot]) CK(cudaEventCreateWithFlags(&slotDone[slot], cudaEventDisableTiming));
+  }
+  uint8_t*& host = defer ? slotHost[slot] : hostOwn;
+  size_t& hostBytes = defer ? slotBytes[slot] : hostOwnBytes;
   if (hostBytes < upBytes) {
     if (host) CK(cudaFreeHost(host));
     host = nullptr, hostBytes = 0;
@@ -420,7 +466,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     // The pool empty: no job published (no ring entry's position matches), every slot at generation 0.
     CK(cudaMemsetAsync(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), 0));
     CK(cudaMemsetAsync(dRing, 0xff, 8ull * ctx.ringSize, 0));
-    CK(cudaEventRecord(evA));
+    if (!defer) CK(cudaEventRecord(evA));
     // The grid's blocks from `base` (`Ctx.ctaBase`), `wave` of them a launch; the helpers after the one
     // launch of a grid that runs whole.
     for (uint64_t base = 0; base < ctas; base += wave) {
@@ -432,8 +478,12 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       if (cooperative) CU(cuLaunchCooperativeKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args));
       else CU(cuLaunchKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args, nullptr));
     }
-    CK(cudaEventRecord(evB));
+    if (!defer) CK(cudaEventRecord(evB));
     CK(cudaMemcpyAsync(host + oFault, dFault, 4, cudaMemcpyDeviceToHost, 0));
+    if (defer) {
+      CK(cudaEventRecord(slotDone[slot], 0));
+      return 0;
+    }
     if (traceHost) {
       const auto t = std::chrono::steady_clock::now();
       while (cudaStreamQuery(0) == cudaErrorNotReady)
@@ -512,6 +562,16 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   tSetup = msSince(t0) - tRead;
   float first;
   if (run(&first)) return 1;
+  if (defer) {
+    slotBusy[slot] = true;
+    defer->slot = slot;
+    defer->log = runLog;
+    defer->oFault = oFault;
+    defer->inBytes = const0.size();
+    defer->tRead = tRead, defer->tMeta = tMeta, defer->tFiles = tFiles, defer->tSetup = tSetup;
+    defer->t0 = t0;
+    return -1;
+  }
   tRun = msSince(t0) - tRead - tSetup;
   uint32_t fault;
   memcpy(&fault, host + oFault, 4);
@@ -581,10 +641,32 @@ int main(int argc, char** argv) {
     uint8_t* stage = nullptr;
     uint64_t stageBytes = 0;
     std::string line;
-    while (std::getline(std::cin, line)) {
+    // Runs in flight, oldest first: answered in order, each once nothing waits to be read or the slots
+    // are full; every one before a request of another kind, which may read or change what they write.
+    std::deque<Deferred> pending;
+    auto answerOldest = [&]() -> bool {
+      Deferred d = pending.front();
+      pending.pop_front();
+      const int code = finish(d);
+      printf("exit %d\n", code);
+      fflush(stdout);
+      return cudaGetLastError() == cudaSuccess;
+    };
+    auto inputWaits = [&]() {
+      if (std::cin.rdbuf()->in_avail() > 0) return true;
+      struct pollfd p = {0, POLLIN, 0};
+      return poll(&p, 1, 0) > 0;
+    };
+    for (;;) {
+      while (!pending.empty() && !inputWaits())
+        if (!answerOldest()) return 1;
+      if (!std::getline(std::cin, line)) break;
       std::istringstream in(line);
       std::string cmd;
       in >> cmd;
+      if (cmd != "run")
+        while (!pending.empty())
+          if (!answerOldest()) return 1;
       // The staging buffer the backend shares: a fixed window that `put` and `get` move bytes
       // through, never a whole segment.
       if (cmd == "shm") {
@@ -698,14 +780,26 @@ int main(int argc, char** argv) {
         code = loadKernel(cubin, &k);
         if (code == 0) it = kernels.emplace(cubin, k).first;
       }
-      if (code == 0) code = runDir(it->second, dir, true, 0, helpersDefault(), resident, gSeg, mSeg);
-      if (f) fclose(f);
+      Deferred d;
+      if (code == 0) {
+        // Its slot free first: at most kSlots in flight.
+        while (resident && pending.size() >= (size_t)kSlots)
+          if (!answerOldest()) return 1;
+        code = runDir(it->second, dir, true, 0, helpersDefault(), resident, gSeg, mSeg, resident ? &d : nullptr);
+      }
       runLog = stdout;
+      if (code == -1) {
+        pending.push_back(d);  // its run log is closed when it is answered
+        continue;
+      }
+      if (f) fclose(f);
       printf("exit %d\n", code);
       fflush(stdout);
       // A failed CUDA call may have left the context unusable: the next request starts afresh.
       if (cudaGetLastError() != cudaSuccess) return 1;
     }
+    while (!pending.empty())
+      if (!answerOldest()) return 1;
     return 0;
   }
   if (argc < 3) { fprintf(stderr, "usage: lift-run CUBIN EXPORT_DIR [REPS | --out] [--helpers N] | --serve\n"); return 2; }
