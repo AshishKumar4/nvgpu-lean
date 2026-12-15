@@ -94,9 +94,7 @@ static int accelServer(void) {
   }
   // Never this library: the harness runs on the host's own driver.
   const char *libs = getenv("NVGPU_LEAN_ACCEL_LIBRARY_PATH");
-  // A profiling timer the process runs (an LD_PRELOADed sampler's ITIMER_PROF) outlives exec, and SIGPROF's
-  // default ends the harness: ignored, which exec keeps.
-  snprintf(cmd, sizeof cmd, "trap '' PROF; exec env -u LD_PRELOAD LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
+  snprintf(cmd, sizeof cmd, "exec env -u LD_PRELOAD LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
            libs ? libs : "", bin, sdir);
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
@@ -104,10 +102,21 @@ static int accelServer(void) {
   posix_spawn_file_actions_adddup2(&fa, fromServer[1], 1);
   posix_spawn_file_actions_addclose(&fa, toServer[1]);
   posix_spawn_file_actions_addclose(&fa, fromServer[0]);
+  // A profiling timer the process runs (an LD_PRELOADed sampler's ITIMER_PROF) outlives exec, and SIGPROF's
+  // default ends the harness: blocked in it, which exec keeps (a shell's `trap ''` does not hold where the
+  // preloaded sampler handles the signal in the shell itself).
+  posix_spawnattr_t sa;
+  posix_spawnattr_init(&sa);
+  sigset_t mask;
+  pthread_sigmask(SIG_SETMASK, NULL, &mask);
+  sigaddset(&mask, SIGPROF);
+  posix_spawnattr_setsigmask(&sa, &mask);
+  posix_spawnattr_setflags(&sa, POSIX_SPAWN_SETSIGMASK);
   char *argv[] = {"/bin/sh", "-c", cmd, NULL};
   extern char **environ;
-  int e = posix_spawn(&server.pid, "/bin/sh", &fa, NULL, argv, environ);
+  int e = posix_spawn(&server.pid, "/bin/sh", &fa, &sa, argv, environ);
   posix_spawn_file_actions_destroy(&fa);
+  posix_spawnattr_destroy(&sa);
   close(toServer[0]);
   close(fromServer[1]);
   if (e != 0) {
