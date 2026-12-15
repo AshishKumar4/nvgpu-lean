@@ -1107,7 +1107,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           s := { s with atTryWait := false, readyAt := max s.readyAt d.at_ }
         let (w, s0) := takeField s (·.w) (fun x => { x with w := default })
         s := { s0 with w := mw.wb d.resp w, pw := s.pw.remove fps[mw.pc]!.writes,
-                      inflight := s.inflight.erase mw.load, sharedLoads := s.sharedLoads.erase mw.load }
+                       inflight := s.inflight.erase mw.load, sharedLoads := s.sharedLoads.erase mw.load }
         -- Shuffles held behind shared loads land, in order, once those have: no earlier than
         -- this delivery, nor than their own latency; their counters release then.
         while !s.mioHeld.isEmpty && !(s.mioHeld[0]!.1.any s.inflight.contains) do
@@ -1637,13 +1637,13 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
               if !landedIds.contains (key, pg.land) then
                 let early : TraceEv := .land pg.land #[]
                 traces := traces.modify key fun wt => { wt with evs := wt.evs.insertIdxIfInBounds tix early }
-                asyncU := { asyncU with agents := asyncU.agents.modify a fun x => { x with tix := some (tix + 1) } }
+                asyncU := { asyncU with agents := asyncU.agents.modify a ({ · with tix := some (tix + 1) }) }
                 match pg.task with
                 | some tk =>
                   let ev : TraceEv := .land pg.land (landed fps[pg.pc]!.writes (pg.wb tk.get w))
                   traces := traces.modify key fun wt => { wt with evs := wt.evs.set! tix ev }
                   landedIds := landedIds.insert (key, pg.land)
-                | none => asyncU := { asyncU with agents := asyncU.agents.modify pr fun x => { x with early := some tix } }
+                | none => asyncU := { asyncU with agents := asyncU.agents.modify pr ({ · with early := some tix }) }
           s := { s with w, pw := if x.writesRegisters then (s.pw.add fp.writes on).setMma fp.writes else s.pw }
       | .exit => s := { s with live := false }
       | .fault msg => return .error msg
@@ -1984,9 +1984,9 @@ private def Worker.step (kit : Kit) (w : Worker) (cmd : Cmd) : Except String (Wo
     { runs[j]! with t := max runs[j]!.t cmd.t, doneCtas := 0, phases, clusterLog := #[],
                     reserved := ((cmd.reserved.find? (·.1 == ids[j]!)).map (·.2)).getD #[] }
   for (si, shared) in cmd.codeShared do
-    sms := sms.modify si fun x => { x with codeShared := shared }
+    sms := sms.modify si ({ · with codeShared := shared })
   for (si, shared) in cmd.constShared do
-    sms := sms.modify si fun x => { x with constShared := shared }
+    sms := sms.modify si ({ · with constShared := shared })
   let (sms', mem', states) ← runGroup kit ids cmd.stop sms mem states
   -- The snapshot is dropped, so the master's global memory stays unshared; functionally it is the
   -- store itself, handed back. So is the directory, which the next quantum's command brings again:
@@ -2002,7 +2002,7 @@ private def Worker.step (kit : Kit) (w : Worker) (cmd : Cmd) : Except String (Wo
     let (m2, o, lg) := mem.takeOutSm si
     mem := m2
     let sm := sms'[si]!
-    sms' := sms'.modify si fun x => { x with codeRefills := 0, constMisses := 0 }
+    sms' := sms'.modify si ({ · with codeRefills := 0, constMisses := 0 })
     let cands := [st.wbs.minKey?, mem.nextSm si, if sm.resident > 0 then some sm.next else none,
                   if st.outs.isEmpty && st.atoms.isEmpty then none else some cmd.stop]
     let earliest := cands.foldl (fun acc x => match acc, x with

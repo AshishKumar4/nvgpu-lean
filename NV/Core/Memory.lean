@@ -457,13 +457,13 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
     let parts ← if peer.addrs.any (·.isSome) then SmMem.clusterParts m.dir sm cta peer .tmem else pure #[]
     for (psm, ls, q) in #[(sm, own, r)] ++ parts.map fun (psm, _, pl, part) => (psm, pl.toList, part) do
       let (st0, m0) := takeField m (·.sms[psm]!.tmem)
-        (fun m => { m with sms := m.sms.modify psm fun x => { x with tmem := default } })
+        (fun m => { m with sms := m.sms.modify psm ({ · with tmem := default }) })
       m := m0
       let mut st := st0
       for lane in ls do
         let (st', ws) ← st.perform q lane
         st := st'; out := put out lane (ws.extract 0 n)
-      m := { m with sms := m.sms.modify psm fun x => { x with tmem := st } }
+      m := { m with sms := m.sms.modify psm ({ · with tmem := st }) }
   | sp => throw s!"{repr sp} memory is not modelled yet"
   return (m, out)
 

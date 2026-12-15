@@ -646,7 +646,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
   | .global =>
     let groups := coalesce c.sectorBytes c.lineBytes req.bytes req.addrs
     if active then m := m.record t (.issue key (m.agent r) (m.sm, r.origin.cta) req)
-    m := (m.modReq id fun x => { x with parts := groups.size, toOrder := groups.size + 1 }).passed id
+    m := (m.modReq id ({ · with parts := groups.size, toOrder := groups.size + 1 })).passed id
     if groups.isEmpty then m := m.push t (.done id)
     for g in groups do
       if r.async && req.op.writes then m := m.asyncWriteLine t id g
@@ -670,7 +670,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
       for k in [0:wordsPer] do taddrs := taddrs.push (req.addrs[l]!.map fun a => at_ l (a + (4 * k).toUInt64))
     let groups := (coalesce c.sectorBytes c.lineBytes (min req.bytes 4) taddrs).map fun g =>
       { g with lanes := (g.lanes.filter (· % wordsPer == 0)).map (· / wordsPer) }
-    m := (m.modReq id fun x => { x with parts := groups.size, toOrder := groups.size + 1 }).passed id
+    m := (m.modReq id ({ · with parts := groups.size, toOrder := groups.size + 1 })).passed id
     if groups.isEmpty then m := m.push t (.done id)
     for g in groups do
       let i := SmRes.tag.index c
@@ -678,7 +678,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
       m := { m with ports := m.ports.set! i p }.push tt (.tag id g)
   | .shared =>
     if active then m := m.record t (.issue key (m.agent r) (m.sm, r.origin.cta) req)
-    m := m.modReq id fun x => { x with parts := 1, toOrder := 1 }
+    m := m.modReq id ({ · with parts := 1, toOrder := 1 })
     let lanes := (List.range req.addrs.size).toArray.filter (req.addrs[·]!.isSome)
     m := m.push t (.bank id r.origin.cta lanes key req)
   | .sharedCluster =>
@@ -703,7 +703,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
     let peer : Req := { req with addrs := req.addrs.map (·.bind fun a => if a < 2 ^ 24 then none else some (a - 2 ^ 24)) }
     let parts ← if peer.addrs.any (·.isSome) then clusterParts dir m.sm r.origin.cta peer .tmem else pure #[]
     let own := if lanes.isEmpty then 0 else 1
-    m := (m.modReq id fun x => { x with parts := parts.size + own, toOrder := parts.size + own + 1 }).passed id
+    m := (m.modReq id ({ · with parts := parts.size + own, toOrder := parts.size + own + 1 })).passed id
     if parts.size + own == 0 then m := m.push t (.done id)
     if own == 1 then m := m.push (t + c.tmemLatency) (.tmem id lanes)
     for i in [0:parts.size] do
@@ -720,7 +720,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
     if !lanes.isEmpty then m := m.record t (.issue pkey (m.agent r) (m.sm, r.origin.cta) part)
     -- The other space's path counted its parts (and finished the request if it had none).
     let r' := m.reqs[id]!
-    m := m.modReq id fun x => { x with parts := r'.parts + 1, toOrder := r'.toOrder + 1 }
+    m := m.modReq id ({ · with parts := r'.parts + 1, toOrder := r'.toOrder + 1 })
     m := m.push t (.bank id r.origin.cta lanes pkey part)
   return m
 
