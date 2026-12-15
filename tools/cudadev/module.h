@@ -449,6 +449,9 @@ static uint64_t kinfo(uint32_t k, uint32_t what) { return nvgpu_kernel_info(lend
 // The function's kernel made (the module opened first), its numbers read.
 static CUresult resolve(CUfunction f) {
   if (f->k[gcur] >= 0) return CUDA_SUCCESS;
+  // Which function opens a module on a device, and so reads its listings in whole.
+  if (!f->mod->open[gcur] && getenv("NVGPU_LEAN_VERBOSE"))
+    fprintf(stderr, "nvgpu-lean: %s opens its module on device %d\n", f->name, gcur);
   CUresult r = openModule(f->mod);
   if (r != CUDA_SUCCESS) return r;
   pthread_mutex_lock(&lock);
