@@ -325,7 +325,7 @@ done:
   return ok;
 }
 
-// Background builds (NVGPU_LEAN_ACCEL_JOBS of them at once; by default a third of the CPUs, at most 4;
+// Background builds (NVGPU_LEAN_ACCEL_JOBS of them at once; by default a third of the CPUs, at most 8;
 // 0: none): at a module's first accelerated launch on a device, the module's other kernels the program
 // has asked for (`cuModuleGetFunction`) and that name their block size (`.reqntid`/`.maxntid`: XLA's
 // kernels name theirs) are lifted and compiled here while the launches run, where each was built
@@ -400,7 +400,7 @@ static int accelJobs(void) {
   const char *v = getenv("NVGPU_LEAN_ACCEL_JOBS");
   if (v) return atoi(v);
   const long cpus = sysconf(_SC_NPROCESSORS_ONLN) / 3;
-  return cpus < 1 ? 1 : cpus > 4 ? 4 : (int)cpus;
+  return cpus < 1 ? 1 : cpus > 8 ? 8 : (int)cpus;
 }
 
 static int accelSimulated(const char *name);
@@ -542,8 +542,14 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
     ok = stat(cubin, &st) == 0;
   }
   if (!ok) {
+    // Built with the device lock (`lock`, which every caller holds) let go: the lift and compile read
+    // only the launch's own directory, and meanwhile the other streams and devices launch, copy and
+    // run their collectives, where a cold program's first launches each held every other thread
+    // through their compiles (a frontier fit: 960 builds, one at a time, the NCCL workers waiting).
     const uint64_t t0 = nvgpuProfNow();
+    pthread_mutex_unlock(&lock);
     ok = accelCubinMake(name, dir, threads, h, kdir, cubin);
+    pthread_mutex_lock(&lock);
     profBuilt += nvgpuProfNow() - t0;
   }
   if (!ok) return 0;
