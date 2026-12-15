@@ -175,7 +175,7 @@ theorem plan_result {s : Share} {d : Desc} {km : Bool} (ha : s.a = .smem d km)
       c := by
   have hsA := rows_blocks (w := 16 * s.warp) (g := fun r k => d.addr s.ty km r k) hA
   have hsB := cols_blocks (g := fun j k => s.b.addr s.ty s.bKMajor j k) hB
-  simp only [Share.plan, ha, rows_full hl, mapM_ok hsA, mapM_ok hsB] at hp
+  simp only [Share.plan, Desc.addrs, ha, rows_full hl, mapM_ok hsA, mapM_ok hsB] at hp
   split at hp
   · cases hp
   split at hp

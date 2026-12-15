@@ -74,7 +74,7 @@ its index along K within the instruction (`k < t.k`). `kMajor` is `imm-trans = 0
 offset `b` names the 128-byte line of the swizzle's pattern the matrix starts at: the swizzle counts
 lines from `b` lines before the address (a GH200 with the 128-byte swizzle: a matrix 128·j bytes
 past a 1024-byte boundary with base offset j reads as one at the boundary with offset 0). -/
-def Desc.addr (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Except String Nat := do
+def Desc.addrOf (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Nat :=
   let esz := t.bits / 8
   let T := 16 / esz
   let W := d.swizzle.span
@@ -89,7 +89,31 @@ def Desc.addr (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Except Stri
         (mn % T) * esz + ((mn / T) % w) * 16 + (mn / (T * w)) * d.lbo + (k % 8) * W + (k / 8) * d.sbo
   -- Shifting the address by whole lines moves only the swizzle's line index.
   let shift := 128 * ((8 - d.baseOffset % 8) % 8)
-  return d.swizzle.apply (d.start + off + shift) - shift
+  d.swizzle.apply (d.start + off + shift) - shift
+
+/-- `addrOf` as the operand reads that may fail take it. -/
+def Desc.addr (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Except String Nat :=
+  pure (d.addrOf t kMajor mn k)
+
+/-- The addresses of an operand's elements, `K` of each of `rows`, in that order (`addr`'s). -/
+def Desc.addrs (d : Desc) (t : InType) (kMajor : Bool) (rows : Array Nat) (K : Nat) :
+    Except String (Array Nat) :=
+  (rows.flatMap fun r => (Array.range K).map fun k => d.addr t kMajor r k).mapM id
+
+/-- `addrs` without boxing each element's address in an `Except` and taking them out again
+(`addrs_eq_addrsFast`): that was a twentieth of a wgmma GEMM's simulation. -/
+def Desc.addrsFast (d : Desc) (t : InType) (kMajor : Bool) (rows : Array Nat) (K : Nat) :
+    Except String (Array Nat) :=
+  pure (rows.flatMap fun r => (Array.range K).map fun k => d.addrOf t kMajor r k)
+
+@[csimp] theorem Desc.addrs_eq_addrsFast : @Desc.addrs = @Desc.addrsFast := by
+  funext d t kMajor rows K
+  have h : (rows.flatMap fun r => (Array.range K).map fun k => d.addr t kMajor r k) =
+      (rows.flatMap fun r => (Array.range K).map fun k => d.addrOf t kMajor r k).map pure := by
+    simp [Desc.addr, Array.map_flatMap, Array.map_map, Function.comp_def]
+  simp only [Desc.addrs, Desc.addrsFast, h, Array.mapM_map]
+  show (_ : Array Nat).mapM (fun x => (pure x : Except String Nat)) = _
+  rw [Array.mapM_pure, Array.map_id']
 
 /-- Row and column of value `v` of the accumulator fragment of lane `l` of warp `w` (0–3) in the
 warpgroup: `d[v]` of an `.f32`/`.s32` accumulator; value `v` of an `.f16` one sits in the

@@ -511,8 +511,7 @@ def gmma (env : Env) (w : View) (i : Instr) : Except String (Op × (Resp → Lis
   -- The loads after A's chunks (32 a request) read B alone, which the four shares read once.
   let aChunks ← match share.a with
     | .smem dsc km => do
-      let addrs ← (share.rows.toArray.flatMap fun r => (Array.range ta.k).map fun k => dsc.addr ta km r k).mapM id
-      pure (Wgmma.chunks addrs).size
+      pure (Wgmma.chunks (share.rows.toArray.flatMap fun r => (Array.range ta.k).map fun k => dsc.addrOf ta km r k)).size
     | .regs _ => pure 0
   return (.mma { mma with warpInGroup := some share.warp, bFrom := some ((aChunks + 31) / 32) }, wb)
 

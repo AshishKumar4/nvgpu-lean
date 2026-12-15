@@ -132,6 +132,25 @@ theorem getElem_toBytes (ws : List UInt32) (k : Nat) (h : k < (toBytes ws).lengt
       have h3 : k % 4 = (k - 4) % 4 := by omega
       simp only [h2, h3, List.getElem_cons_succ]
 
+/-- `toWords` four bytes at a time off the list (`toWords_eq_toWordsFast`): the spec's `take` and
+`drop` built a list for each word of every memory response. -/
+def toWordsFast : List UInt8 → List UInt32
+  | [] => []
+  | [a] => [UInt32.ofNat a.toNat]
+  | [a, b] => [UInt32.ofNat (a.toNat + 256 * b.toNat)]
+  | [a, b, c] => [UInt32.ofNat (a.toNat + 256 * (b.toNat + 256 * c.toNat))]
+  | a :: b :: c :: d :: rest =>
+    UInt32.ofNat (a.toNat + 256 * (b.toNat + 256 * (c.toNat + 256 * d.toNat))) :: toWordsFast rest
+
+@[csimp] theorem toWords_eq_toWordsFast : @toWords = @toWordsFast := by
+  funext bs
+  induction bs using toWordsFast.induct with
+  | case1 => simp [toWords, toWordsFast]
+  | case2 a => simp [toWords, toWordsFast, leNat]
+  | case3 a b => simp [toWords, toWordsFast, leNat]
+  | case4 a b c => simp [toWords, toWordsFast, leNat]
+  | case5 a b c d rest ih => simp [toWords, toWordsFast, leNat, ih]
+
 theorem toWords_wordBytes (w : UInt32) : toWords (wordBytes w) = [w] := by
   obtain ⟨b₀, b₁, b₂, b₃, hb⟩ : ∃ b₀ b₁ b₂ b₃, wordBytes w = [b₀, b₁, b₂, b₃] := ⟨_, _, _, _, rfl⟩
   have hl := leNat_wordBytes w

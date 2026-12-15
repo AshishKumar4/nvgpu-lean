@@ -366,14 +366,14 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
   let half (n i : Nat) : Nat × Nat :=
     if x.pair.isSome && i ≥ n / 2 then (peerShared, i - n / 2) else (0, i)
   -- The shared address of element `k` of row `mn`: an FP6 or FP4 element's chunk.
-  let at_ (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Except String Nat :=
-    if sub t then d.addr .u8 true mn (16 * (k / perChunk)) else d.addr t kMajor mn k
-  let aAddrs ← match x.a with
-    | .smem d => ((Array.range M).flatMap fun r => (Array.range K).map fun k =>
-        let (o, r) := half M r; (at_ d ta (!idc.transA) r k).map (o + ·)).mapM id
-    | .tmem _ => pure #[]
-  let bAddrs ← ((Array.range N).flatMap fun c => (Array.range KB).map fun k =>
-    let (o, c) := half N c; (at_ x.b tb (!idc.transB) c k).map (o + ·)).mapM id
+  let at_ (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Nat :=
+    if sub t then d.addrOf .u8 true mn (16 * (k / perChunk)) else d.addrOf t kMajor mn k
+  let aAddrs := match x.a with
+    | .smem d => (Array.range M).flatMap fun r => (Array.range K).map fun k =>
+        let (o, r) := half M r; o + at_ d ta (!idc.transA) r k
+    | .tmem _ => #[]
+  let bAddrs := (Array.range N).flatMap fun c => (Array.range KB).map fun k =>
+    let (o, c) := half N c; o + at_ x.b tb (!idc.transB) c k
   let cs := chunks (aAddrs ++ bAddrs)
   -- A in tensor memory: per row, the columns holding its K elements, 16 bytes a chunk; FP4 two to
   -- a byte under `mxf4`.

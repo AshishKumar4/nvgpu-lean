@@ -44,7 +44,7 @@ apart: row `mn` is 128 bytes, element `k` two. -/
 theorem addr_kMajor_b128 {d : Desc} (hs : d.swizzle = .b128) (hb : d.baseOffset = 0)
     (hsbo : d.sbo = 1024) (mn k : Nat) :
     d.addr .bf16 true mn k = .ok (Swizzle.b128.apply (d.start + 128 * mn + 2 * k)) := by
-  simp only [Desc.addr, hb, hs, hsbo, bne_self_eq_false, Bool.false_eq_true, ite_false]
+  simp only [Desc.addr, Desc.addrOf, hb, hs, hsbo, bne_self_eq_false, Bool.false_eq_true, ite_false]
   simp [Swizzle.span, InType.bits]
   congr 2
   omega

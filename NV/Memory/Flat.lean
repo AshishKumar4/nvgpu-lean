@@ -142,6 +142,25 @@ def setStore (m : Flat) (l : Loc) (s : Store) : Flat :=
 def readBytes (s : Store) (off size : Nat) : List UInt8 :=
   (List.range size).map fun i => s.readByte (off + i)
 
+/-- `readBytes` built from its last byte back (`readBytes_eq_readBytesFast`): the spec's `List.range`
+was a list of its own for every lane's read. -/
+def readBytesFast (s : Store) (off size : Nat) : List UInt8 := go size []
+where
+  go : Nat → List UInt8 → List UInt8
+    | 0, acc => acc
+    | n + 1, acc => go n (s.readByte (off + n) :: acc)
+
+theorem readBytesFast_go (s : Store) (off : Nat) :
+    ∀ n acc, readBytesFast.go s off n acc = (List.range n).map (fun i => s.readByte (off + i)) ++ acc
+  | 0, acc => by simp [readBytesFast.go]
+  | n + 1, acc => by
+    rw [readBytesFast.go, readBytesFast_go s off n, List.range_succ, List.map_append]
+    simp
+
+@[csimp] theorem readBytes_eq_readBytesFast : @readBytes = @readBytesFast := by
+  funext s off size
+  simp [readBytes, readBytesFast, readBytesFast_go]
+
 /-- Bytes `bs` at offset `off`. -/
 def writeBytes (s : Store) (off : Nat) : List UInt8 → Store
   | [] => s

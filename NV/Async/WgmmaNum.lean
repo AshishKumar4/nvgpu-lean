@@ -280,9 +280,9 @@ def Share.plan (s : Share) (addr : Nat → UInt64) : Except String Plan := do
   if t.isInt && s.acc != .s32 then throw "wgmma: integer inputs accumulate into .s32"
   let rows := s.rows
   let aAddrs ← match s.a with
-    | .smem d km => (rows.toArray.flatMap fun r => (Array.range K).map fun k => d.addr t km r k).mapM id
+    | .smem d km => d.addrs t km rows.toArray K
     | .regs _ => pure #[]
-  let bAddrs ← ((Array.range s.n).flatMap fun c => (Array.range K).map fun k => s.b.addr t s.bKMajor c k).mapM id
+  let bAddrs ← s.b.addrs t s.bKMajor (Array.range s.n) K
   let cs := chunks (aAddrs ++ bAddrs)
   let result (data : Resp) (c : Array UInt32) : Array UInt32 :=
     let img := image cs data
