@@ -169,12 +169,16 @@ def moduleKernel (d : Device) (m : UInt32) (name : String) : Device × String :=
 
 /-- Module `m`'s functions that `name` needs listed before it is made (`moduleListing`), where the
 module was opened without its listing (`Module.of`): itself and the device functions it calls
-(`Module.calleesOf`), those its listing lacks, one per line. -/
+(`Module.calleesOf`), those its listing lacks, one per line; none for a name its ELF does not hold,
+whose making then finds no kernel (`cuModuleGetFunction`'s `CUDA_ERROR_NOT_FOUND`, where listing it
+failed as an unreadable image). -/
 @[export nvgpu_module_unlisted]
 def moduleUnlisted (d : Device) (m : UInt32) (name : String) : String :=
   match d.modules[m.toNat]? with
   | none => ""
-  | some md => "\n".intercalate ((#[name] ++ md.calleesOf name).filter (!md.spans.contains ·)).toList
+  | some md =>
+    if !md.attrs.any (·.1 == name) then ""
+    else "\n".intercalate ((#[name] ++ md.calleesOf name).filter (!md.spans.contains ·)).toList
 
 /-- Module `m` with `sass`, a `cuobjdump -sass` listing of more of its functions, after its listing. -/
 @[export nvgpu_module_listing]
