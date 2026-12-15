@@ -12,6 +12,7 @@ static __thread uint32_t profCorr;  // the traced call in progress on this threa
 static __thread uint32_t profExecCorr, profExecStream;
 static __thread uint64_t profExecIssued;
 static unsigned long long profPending;  // traced work submitted and not yet run (under workLock)
+static __thread uint64_t profBuilt;     // ns this thread spent building lifted kernels (accel.h's `accelCubin`)
 
 void nvgpu_profiler_hooks(const NvgpuProfHooks *h) { __atomic_store_n(&profHooks, h, __ATOMIC_RELEASE); }
 

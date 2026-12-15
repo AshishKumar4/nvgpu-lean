@@ -298,7 +298,7 @@ static CUresult runKernel(Op *o) {
   if (state) state->busy = 1;
   // Traced (profiler.h): this launch's call's, or the graph launch's whose node it is.
   const uint32_t corr = o->corr ? o->corr : profExecCorr;
-  const uint64_t began = corr ? nvgpuProfNow() : 0;
+  const uint64_t began = corr ? nvgpuProfNow() : 0, built = profBuilt;
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   uint64_t c0 = G.lean ? nvgpu_device_cycles(lend()) : 0;
@@ -418,7 +418,8 @@ static CUresult runKernel(Op *o) {
                          .cluster = {o->cluster[0], o->cluster[1], o->cluster[2]}, .dynamicShared = o->smem,
                          .staticShared = (uint32_t)f->shared, .localPerThread = (uint32_t)f->local,
                          .registers = (uint32_t)f->regs, .issued = o->corr ? o->issued : profExecIssued,
-                         .began = began, .ended = nvgpuProfNow(), .cycles = cycles1 - c0, .mhz = mhz};
+                         .began = began + (profBuilt - built),  // the run's time, not its kernel's build
+                         .ended = nvgpuProfNow(), .cycles = cycles1 - c0, .mhz = mhz};
     h->kernel(&k);
   }
   return r;

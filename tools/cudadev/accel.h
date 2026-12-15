@@ -416,21 +416,36 @@ static void accelPrebuild(CUfunction f) {
   free(fs);
 }
 
+static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, const char *kdir,
+                          const char *cubin);
+
 // The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
-// `cubin` set to it, lifting and compiling it on first use (or waiting for its background build).
+// `cubin` set to it, lifting and compiling it on first use (or waiting for its background build); the
+// time that took added to the thread's `profBuilt`, which a profiler's kernel time leaves out.
 static int accelCubin(const char *name, const char *dir, int k, unsigned threads, char *cubin, size_t cubinSize) {
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   if (!lift) {
     note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
     return 0;
   }
-  char kdir[600], failed[700];
+  char kdir[600];
   const uint64_t h = accelCubinPaths(accelKernelDigest(gcur, k, dir), threads, lift, kdir, sizeof kdir, cubin,
                                      cubinSize);
   struct stat st;
   if (stat(cubin, &st) == 0) return 1;
+  const uint64_t t0 = nvgpuProfNow();
+  const int ok = accelCubinMake(name, dir, threads, h, kdir, cubin);
+  profBuilt += nvgpuProfNow() - t0;
+  return ok;
+}
+
+// `accelCubin`'s kernel not built yet: built here, or waited for where a background build has it.
+static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, const char *kdir,
+                          const char *cubin) {
+  struct stat st;
   // A kernel this key failed to lift before fails again at once (the build is a function of the key):
   // its build.log says why. Each launch of an unliftable kernel retried the whole build.
+  char failed[700];
   snprintf(failed, sizeof failed, "%s/failed", kdir);
   if (stat(failed, &st) == 0) return 0;
   // Built in the background: waited for; queued there: built here.
