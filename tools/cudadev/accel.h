@@ -593,7 +593,6 @@ typedef struct ShapeExport {
   size_t const0Bytes;
   char *metaHead, *metaTail;       // meta.txt as exported, before and after its memory ranges' lines
   int built;                       // a launch of it got its lifted kernel
-  char *cubin;                     // which (`accelCubin`'s), for its later launches
   struct ShapeExport *next;
 } ShapeExport;
 #define SHAPE_BUCKETS 4096
@@ -633,8 +632,6 @@ typedef struct {
   int k;                           // the kernel whose kernel.jsonl the directory holds (-1: none)
   ShapeExport *se;                 // the shape whose meta.txt it holds (NULL: none kept)
   char extra[256];                 // and the memory ranges in it
-  int c0fd;                        // its const0.bin, open (0: not), and the bytes it holds (-1: unknown)
-  size_t c0bytes;
   unsigned long long req;          // the harness request that last read the directory (0: none)
 } RunDir;
 #define RUN_RING 4
@@ -673,23 +670,6 @@ static void accelScratchRemove(void) {
 static void runDirForget(RunDir *rd) {
   rd->k = -1;
   rd->se = NULL;
-  rd->c0bytes = (size_t)-1;
-}
-
-// The directory's const0.bin replaced by `n` bytes at `p` through the descriptor it keeps open: a launch
-// of a kept shape opened, wrote and closed it each time (a quarter of the driver's time per tiny launch).
-static int runDirConst0(RunDir *rd, const void *p, size_t n) {
-  if (rd->c0fd <= 0) {
-    char path[700];
-    snprintf(path, sizeof path, "%s/const0.bin", rd->dir);
-    rd->c0fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-    rd->c0bytes = (size_t)-1;
-    if (rd->c0fd <= 0) return rd->c0fd = 0;
-  }
-  if (pwrite(rd->c0fd, p, n, 0) != (ssize_t)n) return 0;
-  if (rd->c0bytes != n && ftruncate(rd->c0fd, (off_t)n) != 0) return 0;
-  rd->c0bytes = n;
-  return 1;
 }
 
 // The calling thread's next run directory on this device, created on first use, once the harness has
@@ -737,8 +717,6 @@ static void accelKeepRunDir(char *dir, size_t dirSize) {
   RunDir *rd = runCur[gcur];
   if (!rd || !rd->dir[0] || strcmp(dir, rd->dir) != 0) return;
   runDirForget(rd);
-  if (rd->c0fd > 0) close(rd->c0fd);
-  rd->c0fd = 0;
   char kept[600];
   if (accelKeepFiles(rd->dir, kept, sizeof kept)) snprintf(dir, dirSize, "%s", kept);
   accelRemove(rd->dir);
@@ -812,7 +790,8 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   ShapeExport *se = shapeFind(gcur, k, shape, o->paramBytes);
   if (se && se->built) {
     memcpy(se->const0 + se->paramBase, o->params, o->paramBytes);
-    if (!runDirConst0(rd, se->const0, se->const0Bytes)) return 0;
+    snprintf(path, sizeof path, "%s/const0.bin", dir);
+    if (!spill(path, se->const0, se->const0Bytes)) return 0;
     if (rd->se == se && !strcmp(rd->extra, extra)) return 1;
     snprintf(path, sizeof path, "%s/meta.txt", dir);
     if (!shapeMeta(se, path, extra)) return 0;
@@ -923,18 +902,12 @@ static CUresult accelKernel(Op *o) {
         !resDrop(1))
       goto done;
     tp[2] = accelNow();
-    // A kept shape's kernel built before: its cubin's path kept with it (no lookup, no stat).
-    ShapeExport *se = runCur[gcur]->se;
-    if (se && se->cubin)
-      snprintf(bin, sizeof bin, "%s", se->cubin);
-    else {
-      accelPrebuild(f);
-      if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
-        accelLiftFailed = 1;
-        goto done;
-      }
-      if (se) se->built = 1, se->cubin = strdup(bin);
+    accelPrebuild(f);
+    if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+      accelLiftFailed = 1;
+      goto done;
     }
+    if (runCur[gcur]->se) runCur[gcur]->se->built = 1;
     tp[3] = accelNow();
     char req[1600];
     snprintf(req, sizeof req, "run %s %s %d %d", bin, dir, 2 * gcur, 2 * gcur + 1);
