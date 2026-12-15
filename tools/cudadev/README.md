@@ -45,7 +45,8 @@ suite runs on them unchanged.
 | `NVGPU_LEAN_PROGRESS=SECONDS` | every that many seconds of a launch, the cycle it has reached and its CTAs done to stderr (`KERNEL: cycle C, D of N CTAs done`) |
 | `NVGPU_LEAN_ACCEL` | the host GPU's target (`sm_80`, `sm_90a`, …): launches run on it as the lifter's CUDA (`accel.h`: each kernel compiled once to a cubin and cached, one harness process running every launch), with `NVGPU_LEAN_LIFT` (the `tools/lift` directory), `NVGPU_LEAN_ACCEL_NVCC` and `NVGPU_LEAN_ACCEL_NVCC_FLAGS` (the host's compiler), `NVGPU_LEAN_ACCEL_LIBRARY_PATH` (where the host's libcuda is) |
 | `NVGPU_LEAN_ACCEL` with `NVGPU_LEAN_TIMED=1` | the device's clock the simulator's: a kernel's first launch with its grid, block, cluster and dynamic shared memory runs in the simulator, timed, and every later one accelerated, the device's clock advanced by that launch's cycles (a kernel whose time depends on its data is charged its first launch's); the times are kept in the cache (`accel/times.txt`) for later runs |
-| `NVGPU_LEAN_ACCEL_OPTIMIZE=1` | with `NVGPU_LEAN_ACCEL`: each lifted kernel compiled with NVVM's optimizer (default off: a lifted kernel compiles about nine times faster, for test-sized launches that run briefly; the results are the same) |
+| `NVGPU_LEAN_ACCEL_OPTIMIZE=1` | with `NVGPU_LEAN_ACCEL`: each lifted kernel compiled with NVVM's and ptxas's optimizers (default off: a lifted kernel compiles several times faster, for test-sized launches that run briefly; the results are the same) |
+| `NVGPU_LEAN_LISTING_WHOLE` | the largest cubin, in bytes, listed whole when loaded (default 4 MB); a larger one is listed a function at a time |
 | `NVGPU_LEAN_ACCEL_NOSIM=1` | with `NVGPU_LEAN_ACCEL` and `NVGPU_LEAN_TIMED=1`: a launch whose shape has no time kept fails instead of running in the simulator |
 | `NVGPU_LEAN_ACCEL_PREPARE=1` | with `NVGPU_LEAN_ACCEL`, no GPU needed: every launch runs in the simulator (timed with `NVGPU_LEAN_TIMED=1`), each kernel is lifted and compiled for the target and the harness built, all into the cache, with each shape's time; a later accelerated run with the same cache compiles nothing and simulates none of the shapes it holds. The launches are the simulator's: a kernel that cannot be lifted is noted and left out of the cache, and the program goes on (its accelerated run fails that launch) |
 | `NVGPU_LEAN_ACCEL_SIMULATE=a,b` | with `NVGPU_LEAN_ACCEL`: kernels whose names hold any of these substrings run in the simulator, as a kernel the lifter cannot take does |
@@ -85,7 +86,12 @@ suite runs on them unchanged.
   the device's architecture's cubin (`sm_XYa` only on that architecture, `sm_XY` on its major with
   an equal or older minor), else the newest PTX not newer than the device, compiled by `ptxas` as
   the driver JITs it. The cubin is listed with `cuobjdump` (`-sass`, `-elf`) and kept in the cache,
-  so a library's modules are prepared once per machine. A library (`cuLibraryLoadData`, how cudart
+  so a library's modules are prepared once per machine. A cubin larger than
+  `NVGPU_LEAN_LISTING_WHOLE` bytes (4 MB unless set) has only its ELF listing made and read; its
+  functions' numbers (`cuFuncGetAttribute`, occupancy, parameters) come from their ELF attributes,
+  and a function is listed (`cuobjdump -sass -fun`) when its kernel is first made for a launch, with
+  the device functions it calls. NCCL's 108 MB cubin lists as 1.6 GB of SASS: read whole, a question
+  about one of its kernels cost 172 s and 4.6 GB per device. A library (`cuLibraryLoadData`, how cudart
   registers every fat binary of a program and of the libraries it links) is read when one of its
   kernels or variables is first used. The Lean side reads a module once (`SASS.Read.Module`),
   places its `__device__` and `__constant__` data in device memory (so `cuModuleGetGlobal` and

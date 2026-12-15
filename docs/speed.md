@@ -76,3 +76,9 @@ then the default workers):
 - `Req.storeSlice`: a store piece's bytes read off its operand words, without building the lane's
   whole byte list once per piece (`Req.storeSlice_eq`): 255 s to 251 s, 139 s to 137 s.
 - `Flat.deliverShared` (above): 112 s to 90 s on the default workers.
+- An SM's side, a warp's slot, an event heap and the L2 taken out of what holds them through
+  functions the compiler does not inline (`NV.takeAt`, `NV.takeField`). Written as `x := a[i]!`
+  then `a := a.set! i default`, the placeholder's write was moved past the change into the branch
+  after a matched call, so the change ran on a value still shared and copied every array it
+  touched (`dbgTraceIfShared`: 2 150 242 shared SM sides). On a fleet node, one worker: 141 s to
+  115 s.
