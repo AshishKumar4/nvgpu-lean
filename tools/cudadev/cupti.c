@@ -22,6 +22,7 @@
 #define _GNU_SOURCE
 #include <cupti_activity.h>
 #include <cupti_callbacks.h>
+#include <cupti_driver_cbid.h>
 #include <cupti_result.h>
 #include <cupti_version.h>
 #include <dlfcn.h>
