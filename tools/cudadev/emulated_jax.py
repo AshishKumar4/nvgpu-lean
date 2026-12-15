@@ -4,7 +4,7 @@ under its env.sh, tools/cudadev/bundle.sh), or `defaults` and `ready` called by 
 
 What it does:
 - the environment's defaults for the emulated device (`defaults`): no autotuning, no collective
-  rendezvous timeouts, no CUDA constraint check;
+  rendezvous timeouts, no CUDA constraint check, no ragged all-to-all barrier kernel;
 - when JAX looks for NVIDIA device nodes (`jax._src.hardware_utils`), the driver's state file standing
   for one, and the emulated NCCL loaded before XLA dlopens its own (`ready`);
 - the emulated device's libcupti loaded as the process starts (`profiler`).
@@ -33,7 +33,26 @@ def defaults() -> None:
                     "xla_gpu_executable_terminate_timeout", "xla_gpu_executable_warn_stuck_timeout"):
         if timeout not in flags:
             flags += f" --{timeout}=86400"
+    # XLA's ragged all-to-all (jaxlib 0.12's, by default) ends its one-shot kernel with a barrier kernel on
+    # every device that spins until its peers' have signalled through an NCCL window: the devices run one
+    # kernel at a time between them, so the first would spin forever. Without it XLA's one-shot kernel
+    # synchronizes the devices through the host instead.
+    barrier = "xla_gpu_experimental_ragged_all_to_all_use_barrier_with_nccl"
+    if barrier not in flags and _jaxlib_at_least(0, 12):
+        flags += f" --{barrier}=false"
     os.environ["XLA_FLAGS"] = flags.strip()
+
+
+def _jaxlib_at_least(major: int, minor: int) -> bool:
+    """Whether the installed jaxlib is at least `major.minor` (an older one's XLA refuses a flag it lacks)."""
+    import importlib.metadata
+    import re
+
+    try:
+        found = re.match(r"(\d+)\.(\d+)", importlib.metadata.version("jaxlib"))
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    return bool(found) and (int(found[1]), int(found[2])) >= (major, minor)
 
 
 def ready(hardware_utils) -> None:
