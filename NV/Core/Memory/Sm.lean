@@ -1099,9 +1099,12 @@ def advance (m : SmMem) (t : Nat) (snapshot : Store) (dir : Directory) :
     match m.events.minKey? with
     | some at_ => if at_ > t then break
     | none => break
+    -- `m` itself the one without them: were it still the one before, live past the `break`, the heap
+    -- would be shared, and each pop copy it.
     let (h, m0) := takeField m (·.events) (fun x => { x with events := {} })
+    m := m0
     let some (at_, e, h) := h.pop? | break
-    let (m', d) ← { m0 with events := h }.step at_ snapshot dir e
+    let (m', d) ← { m with events := h }.step at_ snapshot dir e
     m := m'
     if let some d := d then out := out.push d
   return (m, out)

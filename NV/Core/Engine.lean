@@ -1106,8 +1106,8 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         if s.atTryWait && (k.code[mw.pc]?.any fun i => i.opcode == "SYNCS" && i.hasMod "TRYWAIT") then
           s := { s with atTryWait := false, readyAt := max s.readyAt d.at_ }
         let (w, s0) := takeField s (·.w) (fun x => { x with w := default })
-        s := { s0 with w := mw.wb d.resp w, pw := s.pw.remove fps[mw.pc]!.writes,
-                       inflight := s.inflight.erase mw.load, sharedLoads := s.sharedLoads.erase mw.load }
+        s := { s0 with w := mw.wb d.resp w, pw := s0.pw.remove fps[mw.pc]!.writes,
+                       inflight := s0.inflight.erase mw.load, sharedLoads := s0.sharedLoads.erase mw.load }
         -- Shuffles held behind shared loads land, in order, once those have: no earlier than
         -- this delivery, nor than their own latency; their counters release then.
         while !s.mioHeld.isEmpty && !(s.mioHeld[0]!.1.any s.inflight.contains) do

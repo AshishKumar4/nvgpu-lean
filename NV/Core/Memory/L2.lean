@@ -546,9 +546,11 @@ def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (s
     match m.events.minKey? with
     | some at_ => if at_ ≥ stop then break
     | none => break
+    -- `m` itself the one without them, so the heap is not shared past the `break` (`SmMem.advance`).
     let (h, m0) := takeField m (·.events) (fun x => { x with events := {} })
+    m := m0
     let some (at_, e, h) := h.pop? | break
-    m ← { m0 with events := h }.step at_ e
+    m ← { m with events := h }.step at_ e
   return ({ m with outbox := #[] }, m.outbox)
 
 end L2Mem
