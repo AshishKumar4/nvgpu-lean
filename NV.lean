@@ -1,6 +1,7 @@
 import NV.Fact
 import NV.Num
 import NV.Rel
+import NV.Take
 import NV.PTX.Memory.Execution
 import NV.PTX.Memory.Model
 import NV.PTX.Memory.Litmus

@@ -2,7 +2,7 @@ import Std.Data.HashMap
 import NV.Core.Heap
 import NV.Core.Memory.Config
 import NV.Core.Memory.Tags
-import NV.Core.Take
+import NV.Take
 
 /-!
 # The L2 side of the memory system
@@ -546,10 +546,9 @@ def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (s
     match m.events.minKey? with
     | some at_ => if at_ ≥ stop then break
     | none => break
-    let h := m.events
-    m := { m with events := {} }
+    let (h, m0) := takeField m (·.events) ({ · with events := {} })
     let some (at_, e, h) := h.pop? | break
-    m ← { m with events := h }.step at_ e
+    m ← { m0 with events := h }.step at_ e
   return ({ m with outbox := #[] }, m.outbox)
 
 end L2Mem

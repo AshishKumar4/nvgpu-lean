@@ -1,5 +1,6 @@
 import NV.PTX.Sem
 import NV.Memory.Atomic
+import NV.Take
 
 /-!
 # The PTX interpreter
@@ -183,12 +184,11 @@ def init (prog : Prog) (l : Launch) : Except String Machine := do
 
 /-- Perform thread `k`'s one-lane request on the store its space names. -/
 def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) := do
-  -- Each store is taken out of the machine before it is written, so that, used linearly, it is
-  -- updated in place rather than copied a page at a time.
+  -- Each store is taken out of the machine before it is written (`takeField`), so that, used
+  -- linearly, it is updated in place rather than copied a page at a time.
   match r.space with
   | .global =>
-    let s := m.global
-    let m := { m with global := default }
+    let (s, m) := takeField m (·.global) ({ · with global := default })
     let (s, out) ← s.perform r 0
     return ({ m with global := s }, out)
   | .const _ =>
@@ -198,14 +198,12 @@ def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) 
     let (s, out) ← m.param.perform r 0
     return ({ m with param := s }, out)
   | .local =>
-    let s := m.local[k]!
-    let m := { m with «local» := m.local.set! k default }
+    let (s, m) := takeField m (·.local[k]!) fun m => { m with «local» := m.local.set! k default }
     let (s, out) ← s.perform r 0
     return ({ m with «local» := m.local.set! k s }, out)
   | .shared =>
     let c := m.cta k
-    let s := m.shared[c]!
-    let m := { m with shared := m.shared.set! c default }
+    let (s, m) := takeField m (·.shared[c]!) fun m => { m with shared := m.shared.set! c default }
     let (s, out) ← s.perform r 0
     return ({ m with shared := m.shared.set! c s }, out)
   | .tmem =>
@@ -214,8 +212,7 @@ def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) 
     let addr := ((r.addrs[0]!).getD 0).toNat
     let c := if addr < 2 ^ 24 then m.cta k else m.clusterOf k * m.clusterCtas + (addr / 2 ^ 24 - 1)
     unless c < m.tmem.size do throw s!"tensor memory address {addr} names no CTA of the cluster"
-    let s := m.tmem[c]!
-    let m := { m with tmem := m.tmem.set! c default }
+    let (s, m) := takeField m (·.tmem[c]!) fun m => { m with tmem := m.tmem.set! c default }
     let (s', out) ← s.perform { r with addrs := #[some (addr % 2 ^ 24).toUInt64] } 0
     return ({ m with tmem := m.tmem.set! c s' }, out)
   | .sharedCluster =>
@@ -226,8 +223,7 @@ def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) 
       | some r => m.clusterOf k * m.clusterCtas + r
     unless c < m.shared.size && (rank.isNone || rank.get! < m.clusterCtas) do
       throw s!"shared::cluster address {addr} names no CTA of the cluster"
-    let s := m.shared[c]!
-    let m := { m with shared := m.shared.set! c default }
+    let (s, m) := takeField m (·.shared[c]!) fun m => { m with shared := m.shared.set! c default }
     let (s', out) ← s.perform { r with addrs := #[some off] } 0
     return ({ m with shared := m.shared.set! c s' }, out)
 

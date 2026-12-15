@@ -3,6 +3,7 @@ import NV.Core.Heap
 import NV.Core.Memory.Config
 import NV.Core.Memory.Tags
 import NV.Core.Memory.Race
+import NV.Take
 
 /-!
 # The SM's side of the memory system
@@ -889,8 +890,7 @@ private def countBank (m : SmMem) (w conflicts : Nat) : SmMem :=
 /-- Perform `lanes` of `r` on CTA `cta`'s shared memory, as part `key`: the SM and the answers. -/
 private def performShared (m : SmMem) (t cta id : Nat) (key : Key) (r : Req) (lanes : Array Nat)
     (answer := true) : Except String (SmMem × Array (Nat × Array UInt32)) := do
-  let s := m.shared[cta]!
-  let m := { m with shared := m.shared.set! cta default }
+  let (s, m) := takeField m (·.shared[cta]!) fun m => { m with shared := m.shared.set! cta default }
   let (m, s, out) ← m.performOn t s cta id key r lanes true answer
   let mut m := { m with shared := m.shared.set! cta s }
   -- A write to a barrier a `try_wait` is held on: the wait looks again (`bankStage`), its wake
@@ -1099,10 +1099,9 @@ def advance (m : SmMem) (t : Nat) (snapshot : Store) (dir : Directory) :
     match m.events.minKey? with
     | some at_ => if at_ > t then break
     | none => break
-    let h := m.events
-    m := { m with events := {} }
+    let (h, m0) := takeField m (·.events) ({ · with events := {} })
     let some (at_, e, h) := h.pop? | break
-    let (m', d) ← { m with events := h }.step at_ snapshot dir e
+    let (m', d) ← { m0 with events := h }.step at_ snapshot dir e
     m := m'
     if let some d := d then out := out.push d
   return (m, out)

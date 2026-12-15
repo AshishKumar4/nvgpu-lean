@@ -1,6 +1,6 @@
 import NV.Core.Memory.Sm
 import NV.Core.Memory.L2
-import NV.Core.Take
+import NV.Take
 
 /-!
 # The memory system
@@ -310,8 +310,7 @@ def deliverAnswers (m : MemSys) (answers : Array (Stamped Msg)) : MemSys :=
 workers: the L2 side runs to `stop`; its answers, for later quanta. -/
 def endQuantumWith (m : MemSys) (msgs : Array (Stamped Msg)) (logs : Array (Stamped Log))
     (stop : Nat) : Except String (MemSys × Array (Stamped Msg)) := do
-  let l2 := m.l2
-  let m := { m with l2 := default }
+  let (l2, m) := takeField m (·.l2) ({ · with l2 := default })
   let (l2, answers) ← l2.run logs msgs stop
   for a in answers do
     if a.stamp < stop then
@@ -355,8 +354,8 @@ def advance (m : MemSys) (t : Nat) : Except String (MemSys × Array Delivery) :=
       m := m'
       msgs := msgs ++ o
       logs := logs ++ l
-    let l2 := m.l2
-    m := { m with l2 := default }
+    let (l2, m0) := takeField m (·.l2) ({ · with l2 := default })
+    m := m0
     let (l2, answers) ← l2.run logs msgs stop
     m := { m with l2, start := stop }
     -- The SMs have run to `stop`; an answer stamped earlier would change their past, so the

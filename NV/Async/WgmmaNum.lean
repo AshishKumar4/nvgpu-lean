@@ -209,13 +209,16 @@ def Share.fast (s : Share) (cs aAddrs bAddrs : Array Nat) : Fast :=
   let (bw, bsh) := wordsAt cs bAddrs
   let words := accWords s.acc s.n
   let half := s.acc == .f16
+  -- Each lane's place among the share's lanes, once (`lanes.idxOf?` per element searched all 32).
+  let place : Array (Option Nat) :=
+    s.lanes.zipIdx.foldl (fun a (l, k) => if l < 32 && a[l]!.isNone then a.set! l (some k) else a) (Array.replicate 32 none)
   let src := (Array.range (16 * s.n)).map fun x =>
     let i := x / s.n
     let j := x % s.n
     let l := 4 * (i % 8) + j % 8 / 2
     let v := j % 2 + 2 * (i / 8) + 4 * (j / 8)
     if s.scaleD then
-      match s.lanes.idxOf? l with
+      match place[l]! with
       | some k => ((k * words + (if half then v / 2 else v) + 1).toUInt32, (v % 2).toUInt32)
       | none => (0, 0)
     else (0, 0)
