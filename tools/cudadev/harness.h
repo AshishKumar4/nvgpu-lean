@@ -152,7 +152,12 @@ static int accelAnswer(const char *request, const char *dir) {
     accelServerStop();
     return 0;
   }
-  if (fscanf(server.out, " exit %d", &code) != 1) {
+  int got;
+  // Read again where a signal interrupted the wait (a program's profiler's, its runtime's own): the harness
+  // writes an answer whole, so nothing of it was consumed.
+  while ((got = fscanf(server.out, " exit %d", &code)) != 1 && ferror(server.out) && errno == EINTR)
+    clearerr(server.out);
+  if (got != 1) {
     note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
     accelServerStop();
     return 0;
@@ -329,7 +334,11 @@ static int resAsk(const char *fmt, ...) {
   va_start(ap, fmt);
   int bad = vfprintf(server.in, fmt, ap) < 0;
   va_end(ap);
-  if (bad || fflush(server.in) != 0 || fscanf(server.out, " %15s", ans) != 1 || strcmp(ans, "ok") != 0) {
+  int got = 0;
+  if (!bad && fflush(server.in) == 0)
+    while ((got = fscanf(server.out, " %15s", ans)) != 1 && ferror(server.out) && errno == EINTR)
+      clearerr(server.out);  // a signal's interruption: nothing of the answer was consumed (`accelAnswer`)
+  if (bad || got != 1 || strcmp(ans, "ok") != 0) {
     note("the accelerated mode's harness refused a resident-memory request (%s)", ans);
     return 0;
   }
