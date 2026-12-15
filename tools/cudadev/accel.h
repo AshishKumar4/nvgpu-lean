@@ -1005,13 +1005,18 @@ static CUresult accelChecked(Op *o) {
   lean_object *before = accelRead(lo, hi - lo);
   if (!before) return CUDA_ERROR_LAUNCH_FAILED;
   CUresult r = accelKernel(o);
-  lean_object *accel = r == CUDA_SUCCESS ? accelRead(lo, hi - lo) : NULL;
+  // The pages the take-backs wrote straight to the host's GPU (`resPoke`) brought here before the device's
+  // memory is read raw, or run by the simulator: read stale, every page the lifted kernel wrote there
+  // differed from the simulator's (receipt nvgpu-walk-6, recurrence_solved_mosaic_gpu_kernel, 6112 bytes).
+  const int pulled = !resOn() || accelHostAll(0);
+  lean_object *accel = r == CUDA_SUCCESS && pulled ? accelRead(lo, hi - lo) : NULL;
   if (!accel) {
     lean_dec(before);
     return r == CUDA_SUCCESS ? CUDA_ERROR_LAUNCH_FAILED : r;
   }
   // The memory as it was, then the simulator's run.
-  if (!accelTakeBack(lo, lean_sarray_cptr(accel), lean_sarray_cptr(before), hi - lo)) r = CUDA_ERROR_LAUNCH_FAILED;
+  if (!accelTakeBack(lo, lean_sarray_cptr(accel), lean_sarray_cptr(before), hi - lo) || (resOn() && !accelHostAll(0)))
+    r = CUDA_ERROR_LAUNCH_FAILED;
   lean_dec(before);
   lean_object *sim = NULL;
   if (r == CUDA_SUCCESS) {
@@ -1041,6 +1046,8 @@ static CUresult accelChecked(Op *o) {
       accelRemove(accelLastDir);
     }
     lean_dec(sim);
+    // The simulator's result, kept, sent before the next accelerated launch.
+    if (resOn() && !accelHostAll(1)) r = CUDA_ERROR_LAUNCH_FAILED;
   }
   lean_dec(accel);
   return r;
