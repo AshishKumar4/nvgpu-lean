@@ -310,7 +310,7 @@ def deliverAnswers (m : MemSys) (answers : Array (Stamped Msg)) : MemSys :=
 workers: the L2 side runs to `stop`; its answers, for later quanta. -/
 def endQuantumWith (m : MemSys) (msgs : Array (Stamped Msg)) (logs : Array (Stamped Log))
     (stop : Nat) : Except String (MemSys × Array (Stamped Msg)) := do
-  let (l2, m) := takeField m (·.l2) fun x => { x with l2 := default }
+  let (l2, m) := takeField m (·.l2) (fun x => { x with l2 := default })
   let (l2, answers) ← l2.run logs msgs stop
   for a in answers do
     if a.stamp < stop then
@@ -354,7 +354,7 @@ def advance (m : MemSys) (t : Nat) : Except String (MemSys × Array Delivery) :=
       m := m'
       msgs := msgs ++ o
       logs := logs ++ l
-    let (l2, m0) := takeField m (·.l2) fun x => { x with l2 := default }
+    let (l2, m0) := takeField m (·.l2) (fun x => { x with l2 := default })
     m := m0
     let (l2, answers) ← l2.run logs msgs stop
     m := { m with l2, start := stop }
@@ -412,7 +412,7 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
   | .global =>
     if m.logGlobal && r.op.writes then m := { m with globalLog := m.globalLog.push (cta, r) }
     let (g0, m0) := takeField m (·.l2.flat.global)
-      fun m => { m with l2 := { m.l2 with flat := { m.l2.flat with global := default } } }
+      (fun m => { m with l2 := { m.l2 with flat := { m.l2.flat with global := default } } })
     m := m0
     let mut g := g0
     for lane in lanes do
@@ -422,7 +422,7 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
     m := { m with l2 := { m.l2 with flat := { m.l2.flat with global := g } } }
   | .shared =>
     let (st0, m0) := takeField m (·.sms[sm]!.shared[cta]!)
-      fun m => { m with sms := m.sms.modify sm fun x => { x with shared := x.shared.set! cta default } }
+      (fun m => { m with sms := m.sms.modify sm fun x => { x with shared := x.shared.set! cta default } })
     m := m0
     let mut st := st0
     for lane in lanes do
@@ -433,7 +433,7 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
   | .sharedCluster =>
     for (psm, pcta, plns, part) in ← SmMem.clusterParts m.dir sm cta r do
       let (st0, m0) := takeField m (·.sms[psm]!.shared[pcta]!)
-        fun m => { m with sms := m.sms.modify psm fun x => { x with shared := x.shared.set! pcta default } }
+        (fun m => { m with sms := m.sms.modify psm fun x => { x with shared := x.shared.set! pcta default } })
       m := m0
       let mut st := st0
       for lane in plns do
@@ -457,7 +457,7 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
     let parts ← if peer.addrs.any (·.isSome) then SmMem.clusterParts m.dir sm cta peer .tmem else pure #[]
     for (psm, ls, q) in #[(sm, own, r)] ++ parts.map fun (psm, _, pl, part) => (psm, pl.toList, part) do
       let (st0, m0) := takeField m (·.sms[psm]!.tmem)
-        fun m => { m with sms := m.sms.modify psm fun x => { x with tmem := default } }
+        (fun m => { m with sms := m.sms.modify psm fun x => { x with tmem := default } })
       m := m0
       let mut st := st0
       for lane in ls do

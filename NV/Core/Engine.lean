@@ -1033,7 +1033,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         sm := { sm with slots := sm.slots.set! d.slot s }
       | _ => return .error s!"cycle {t}: a late-reading instruction at {pc} changed its effect"
     | .wb f pc land =>
-      let (w, s) := takeField s (·.w) fun x => { x with w := default }
+      let (w, s) := takeField s (·.w) (fun x => { x with w := default })
       let pw := match pc with | some pc => s.pw.remove fps[pc]!.writes | none => s.pw
       let w := f w
       if l.recordTrace then
@@ -1105,7 +1105,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         memWbs := memWbs.erase d.id
         if s.atTryWait && (k.code[mw.pc]?.any fun i => i.opcode == "SYNCS" && i.hasMod "TRYWAIT") then
           s := { s with atTryWait := false, readyAt := max s.readyAt d.at_ }
-        let (w, s0) := takeField s (·.w) fun x => { x with w := default }
+        let (w, s0) := takeField s (·.w) (fun x => { x with w := default })
         s := { s0 with w := mw.wb d.resp w, pw := s.pw.remove fps[mw.pc]!.writes,
                       inflight := s.inflight.erase mw.load, sharedLoads := s.sharedLoads.erase mw.load }
         -- Shuffles held behind shared loads land, in order, once those have: no earlier than
@@ -1146,7 +1146,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         if let some b := mw.bar then
           -- One of the counter's pending entries becomes this delivery's cycle; a readiness
           -- cached behind a pending entry is recomputed from it.
-          let (sb0, s0) := takeField s (·.sb) fun x => { x with sb := #[] }
+          let (sb0, s0) := takeField s (·.sb) (fun x => { x with sb := #[] })
           s := s0
           let mut sb := sb0
           if let some i := sb[b.val]!.findIdx? (· ≥ pendingAt) then
@@ -1338,7 +1338,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       -- The race check counts a proxy fence as it issues: a `MEMBAR.ALL.CTA` precedes
       -- `FENCE.VIEW.ASYNC.S`, so the warp's earlier requests have reached memory by then.
       if l.races && ins.opcode == "FENCE" && ins.mods.contains "ASYNC" then mem := mem.raceProxyFence si pick
-      let (w, s0) := takeField s (·.w) fun x => { x with w := default }
+      let (w, s0) := takeField s (·.w) (fun x => { x with w := default })
       s := s0
       let on := guarded ins w m
       let ex := (ops[pc]!).run env w m
@@ -1648,7 +1648,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       | .exit => s := { s with live := false }
       | .fault msg => return .error msg
       -- A counter gaining an event drops its released ones.
-      let (sb0, s0) := takeField s (·.sb) fun x => { x with sb := #[] }
+      let (sb0, s0) := takeField s (·.sb) (fun x => { x with sb := #[] })
       s := s0
       let mut sb := sb0
       if let some b := ins.ctrl.wbar then
