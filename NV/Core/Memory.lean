@@ -142,12 +142,32 @@ def accepts (m : MemSys) (sm smsp queue : Nat) : Bool := m.sms[sm]!.accepts smsp
 def reserve (m : MemSys) (sm smsp cta queue : Nat) : MemSys :=
   { m with sms := m.sms.modify sm (·.reserve smsp cta queue) }
 
+/-! ### An SM's side taken out
+
+An SM's side changes in place only while nothing else holds it. Taken out with `let s := m.sms[i]!`
+then `m.sms.set! i default`, the compiler may move the `set!` past the change (nothing it reads
+depends on it), so the change ran on a side the array still held, and every array it touched was
+copied: on the GPU-scale launches most of the run's time was those copies and their frees. The two
+steps below are not inlined, so what follows them sees their results only: the array out of the
+record, then the side out of the array. -/
+
+/-- The SMs' sides out of `m`, which keeps an empty array. -/
+@[noinline] private def detachSms (m : MemSys) : Array SmMem × MemSys := (m.sms, { m with sms := #[] })
+
+/-- Element `i` of `a` out of it, `v` in its place. -/
+@[noinline] private def takeAt {α : Type} (a : Array α) (i : Nat) (v : α) : α × Array α := a.swapAt! i v
+
+/-- SM `sm`'s side out of `m` (its place empty), and `m`. -/
+@[inline] private def takeSm (m : MemSys) (sm : Nat) : SmMem × Array SmMem × MemSys :=
+  let (sms, m) := detachSms m
+  let (s, sms) := takeAt sms sm default
+  (s, sms, m)
+
 /-- Take SM `sm`'s side out, so it is updated in place, and put it back. -/
 @[inline] private def withSm {α : Type} (m : MemSys) (sm : Nat) (f : SmMem → SmMem × α) : MemSys × α :=
-  let s := m.sms[sm]!
-  let m := { m with sms := m.sms.set! sm default }
+  let (s, sms, m) := takeSm m sm
   let (s, a) := f s
-  ({ m with sms := m.sms.set! sm s }, a)
+  ({ m with sms := sms.set! sm s }, a)
 
 /-- Whether warp `slot`'s requests are all past its SM's ordering point: its barrier arrival may
 count. -/
@@ -165,10 +185,10 @@ def issue (m : MemSys) (t : Nat) (o : Origin) (r : Req) (issued : Nat := t) : Me
 
 def issueAsync (m : MemSys) (t : Nat) (o : Origin) (r : Req) (op : Nat) (tensor : Bool := false)
     (tensorShares : Nat := 1) (wgmma : Bool := false) : Except String (MemSys × Nat) := do
-  let s := m.sms[o.sm]!
-  let m := { m with sms := m.sms.set! o.sm default }
+  let (s, sms, m) := takeSm m o.sm
   let (s, id) ← s.issueAsync t o r m.dir op tensor tensorShares wgmma
-  return ({ m with sms := m.sms.set! o.sm s }, m.globalId o.sm id)
+  let m := { m with sms := sms.set! o.sm s }
+  return (m, m.globalId o.sm id)
 
 /-- When request `id` (as `issue` and `issueAsync` number it) of SM `sm` sent its last data to
 the L2: known once it is issued, since a request takes the SM's output port as it is routed. -/
@@ -200,14 +220,15 @@ def next (m : MemSys) : Option Nat :=
 /-- Run every SM's events up to `t`: the deliveries. -/
 private def runSms (m : MemSys) (t : Nat) : Except String (MemSys × Array Delivery) := do
   let snapshot := m.global
-  let mut sms := m.sms
+  let dir := m.dir
+  let (sms0, m) := detachSms m
+  let mut sms := sms0
   let mut out := #[]
   for i in [0:sms.size] do
     if sms[i]!.next.all (· > t) then continue
-    let s := sms[i]!
-    sms := sms.set! i default
-    let (s, ds) ← s.advance t snapshot m.dir
-    sms := sms.set! i s
+    let (s, rest) := takeAt sms i default
+    let (s, ds) ← s.advance t snapshot dir
+    sms := rest.set! i s
     out := out ++ ds
   return ({ m with sms }, out)
 
@@ -261,10 +282,10 @@ def l2Waiting (m : MemSys) : Bool := m.waiting
 began. The deliveries, with ids across the GPU. -/
 def advanceSm (m : MemSys) (si t : Nat) : Except String (MemSys × Array Delivery) := do
   let snapshot := m.global
-  let s := m.sms[si]!
-  let m := { m with sms := m.sms.set! si default }
-  let (s, ds) ← s.advance t snapshot m.dir
-  let m := { m with sms := m.sms.set! si s }
+  let dir := m.dir
+  let (s, sms, m) := takeSm m si
+  let (s, ds) ← s.advance t snapshot dir
+  let m := { m with sms := sms.set! si s }
   return (m, m.globalIds ds)
 
 /-- What a worker running SMs `ids` needs of the memory system: their halves, global memory as

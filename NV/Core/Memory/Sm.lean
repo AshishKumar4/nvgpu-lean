@@ -1109,7 +1109,8 @@ def advance (m : SmMem) (t : Nat) (snapshot : Store) (dir : Directory) :
 
 /-- What left the SM, and what it did to the request machine, since last asked. -/
 def takeOut (m : SmMem) : SmMem × Array (Stamped Msg) × Array (Stamped Log) :=
-  ({ m with outbox := #[], log := #[] }, m.outbox, m.log)
+  -- Fresh arrays as large as the last quantum's, so the next does not grow them again push by push.
+  ({ m with outbox := Array.mkEmpty m.outbox.size, log := Array.mkEmpty m.log.size }, m.outbox, m.log)
 
 /-- A message for this SM, taken when its stamp comes. -/
 def deliverIn (m : SmMem) (msg : Stamped Msg) : SmMem := m.push msg.stamp (.arrive msg.body)
