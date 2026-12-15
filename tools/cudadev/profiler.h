@@ -25,7 +25,8 @@ static const NvgpuProfHooks *profEnter(NvgpuProfCall *c, int cbid, const char *f
   if (!h || profCorr) return NULL;
   CUcontext ctx = current ? current : &gpus[gcur].primary;
   *c = (NvgpuProfCall){.cbid = cbid, .function = function, .params = params, .symbol = symbol, .context = ctx,
-                       .device = ctx->device, .correlation = __atomic_add_fetch(&profNext, 1, __ATOMIC_RELAXED)};
+                       .device = ctx->device, .correlation = __atomic_add_fetch(&profNext, 1, __ATOMIC_RELAXED),
+                       .at = nvgpuProfNow()};
   profCorr = c->correlation;
   h->call(0, c);
   return h;

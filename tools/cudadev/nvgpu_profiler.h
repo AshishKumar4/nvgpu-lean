@@ -18,6 +18,7 @@ typedef struct {
   CUcontext context;
   int device;
   uint32_t correlation;  // the call's, which its work's kernel records carry
+  uint64_t at;           // when it was entered (`nvgpuProfNow`)
   CUresult result;
   uint64_t data;
 } NvgpuProfCall;
