@@ -61,12 +61,13 @@ static int spill(const char *path, const void *p, size_t n) {
 }
 
 // Run `cmd` through the shell, its output to `log`; on failure the log's end noted.
-static int accelRun(const char *what, const char *cmd, const char *log) {
+static int accelRun(const char *what, const char *cmd, const char *log) {  // `what` NULL: nothing noted
   char *full = malloc(strlen(cmd) + strlen(log) + 32);
   sprintf(full, "{ %s; } > '%s' 2>&1", cmd, log);
   int st = system(full);
   free(full);
   if (st != -1 && WIFEXITED(st) && WEXITSTATUS(st) == 0) return 1;
+  if (!what) return 0;
   size_t n = 0;
   char *out = slurp(log, &n);
   size_t from = n > 600 ? n - 600 : 0;
@@ -165,64 +166,79 @@ static uint64_t accelKernelDigest(int dev, int k, const char *dir) {
   return h;
 }
 
-// The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
-// `cubin` set to it, lifting and compiling it on first use.
-static int accelCubin(const char *name, const char *dir, int k, unsigned threads, char *cubin, size_t cubinSize) {
-  const char *lift = getenv("NVGPU_LEAN_LIFT");
-  const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
-  const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
-  if (!lift) {
-    note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
-    return 0;
-  }
-  // The lifted kernel's own compile: NVVM's and ptxas's optimizers off unless NVGPU_LEAN_ACCEL_OPTIMIZE=1.
-  // A lifted kernel is large generated code a run compiles once and a test-sized launch runs briefly:
-  // on an A100, NVVM's -O0 compiled one in 2.4 s against 22 s at its default; on the L4,
-  // test_gpu_training's 630 builds took 2696 s, its lifted kernels ran 3.6 s in all, and ptxas's -O0
-  // assembled its largest (8050 lines of CUDA) in 118 s against 210 s at -O3. The results are
-  // bit-identical either way (-fmad=false, -ftz=false and the lifter's own rounding fix every operation).
+// The lifted kernel's own compile: NVVM's and ptxas's optimizers off unless NVGPU_LEAN_ACCEL_OPTIMIZE=1.
+// A lifted kernel is large generated code a run compiles once and a test-sized launch runs briefly:
+// on an A100, NVVM's -O0 compiled one in 2.4 s against 22 s at its default; on the L4,
+// test_gpu_training's 630 builds took 2696 s, its lifted kernels ran 3.6 s in all, and ptxas's -O0
+// assembled its largest (8050 lines of CUDA) in 118 s against 210 s at -O3. The results are
+// bit-identical either way (-fmad=false, -ftz=false and the lifter's own rounding fix every operation).
+static int accelOptimized(void) {
   const char *optimize = getenv("NVGPU_LEAN_ACCEL_OPTIMIZE");
-  const int optimized = optimize && strcmp(optimize, "0") != 0;
-  const char *opt = optimized ? "" : "-Xcicc -O0";
-  char path[700];
+  return optimize && strcmp(optimize, "0") != 0;
+}
+
+// The compiler's identity (its --version), read once a process: a cache shared across toolkits (a
+// node's kept store) never serves one nvcc's cubin for another's.
+static uint64_t nvccId;
+static void accelNvccIdRead(void) {
+  const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
+  nvccId = toolDigest(nvcc, 1469598103934665603ull) | 1;
+}
+static uint64_t accelNvccId(void) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, accelNvccIdRead);
+  return nvccId;
+}
+
+// The cache's directory for the lifted kernel of a listing whose digest is `kh`, at `threads` a block,
+// and its cubin there; the key they are named by returned.
+static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift, char *kdir, size_t kdirSize,
+                                char *cubin, size_t cubinSize) {
+  const char *opt = accelOptimized() ? "" : "-Xcicc -O0";
   uint64_t h = fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull);
   h = fnv(&threads, sizeof threads, h);
   h = fnv(opt, strlen(opt), h);
-  const uint64_t kh = accelKernelDigest(gcur, k, dir), sh = accelSources(lift);
+  const uint64_t sh = accelSources(lift);
   h = fnv(&kh, sizeof kh, h);
   h = fnv(&sh, sizeof sh, h);
-  char kdir[600];
-  snprintf(kdir, sizeof kdir, "%s/accel/%016llx", cacheDir, (unsigned long long)h);
+  snprintf(kdir, kdirSize, "%s/accel/%016llx", cacheDir, (unsigned long long)h);
   snprintf(cubin, cubinSize, "%s/lifted.cubin", kdir);
-  struct stat st;
-  if (stat(cubin, &st) == 0) return 1;
-  // A kernel this key failed to lift or compile before fails again at once (the build is a function
-  // of the key): its build.log says why. Each launch of an unliftable kernel retried the whole build.
-  char failed[700];
-  snprintf(failed, sizeof failed, "%s/failed", kdir);
-  if (stat(failed, &st) == 0) return 0;
-  char cmd[4096], log[700];
+  return h;
+}
+
+// The kernel listed in `dir`'s kernel.jsonl lifted and compiled at `threads` a block into `kdir`, its
+// cubin left at `cubin`; a failure noted unless `quiet` (a background build's: its launch, if one comes,
+// builds again and says why).
+static int accelBuild(const char *name, const char *dir, unsigned threads, const char *kdir, const char *cubin,
+                      int quiet) {
+  const char *lift = getenv("NVGPU_LEAN_LIFT");
+  const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
+  const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
+  const int optimized = accelOptimized();
+  const char *opt = optimized ? "" : "-Xcicc -O0";
+  char cmd[4096], log[700], path[700], what[400];
   snprintf(cmd, sizeof cmd, "mkdir -p '%s'", kdir);
   if (system(cmd) != 0) {
-    note("cannot create %s", kdir);
+    if (!quiet) note("cannot create %s", kdir);
     return 0;
   }
   snprintf(log, sizeof log, "%s/build.log", kdir);
-  // The lift: the kernel as CUDA (lifted.cu). A refusal (its `lift:` line) is kept, as above.
+  // The lift: the kernel as CUDA (lifted.cu). A refusal (its `lift:` line) is kept: a kernel this key
+  // failed to lift fails again at once (`accelCubin`), its build.log saying why.
   snprintf(cmd, sizeof cmd,
            "{ cp '%s/mufu_tables.cuh' '%s/' 2>/dev/null || python3 '%s/lift.py' --tables '%s/mufu_tables.cuh'; } && "
            "python3 '%s/lift.py' --threads %u '%s/kernel.jsonl' > '%s/lifted.cu'",
            lift, kdir, lift, kdir, lift, threads, dir, kdir);
-  char what[400];
   snprintf(what, sizeof what, "lifting kernel %s", name);
-  if (!accelRun(what, cmd, log)) {
+  if (!accelRun(quiet ? NULL : what, cmd, log)) {
     FILE *lg = fopen(log, "r");
     int refused = 0;
     char line[512];
     while (lg && !refused && fgets(line, sizeof line, lg)) refused = strncmp(line, "lift: ", 6) == 0;
     if (lg) fclose(lg);
     if (refused) {
-      FILE *mark = fopen(failed, "w");
+      snprintf(path, sizeof path, "%s/failed", kdir);
+      FILE *mark = fopen(path, "w");
       if (mark) fclose(mark);
     }
     return 0;
@@ -230,11 +246,7 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
   // The compile, kept by what it compiles (the lifted source, the runtime it includes, the target,
   // the flags and the compiler) under accel/cubins: a lifter change that leaves a kernel's CUDA as it was
   // recompiles nothing, where a key of the lifter's sources recompiled every kernel.
-  // The compiler's own identity too (its --version, read once a process): a cache shared across
-  // toolkits (a node's kept store) never serves one nvcc's cubin for another's.
-  static uint64_t nvccId;
-  if (!nvccId) nvccId = toolDigest(nvcc, 1469598103934665603ull) | 1;
-  uint64_t c = fnv(accelArch(), strlen(accelArch()), nvccId);
+  uint64_t c = fnv(accelArch(), strlen(accelArch()), accelNvccId());
   c = fnv(opt, strlen(opt), fnv(flags, strlen(flags), c));
   snprintf(path, sizeof path, "%s/lifted.cu", kdir);
   c = fnvFile(path, c);
@@ -243,6 +255,7 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
   snprintf(path, sizeof path, "%s/rt.cuh", lift);
   c = fnvFile(path, c);
   char kept[700];
+  struct stat st;
   snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
   if (stat(kept, &st) != 0) {
     // The kernel's PTX first (NVVM, seconds), the assembly (ptxas, up to an hour for a large lifted
@@ -254,8 +267,8 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
              "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -ptx -I'%s' -I'%s' -o '%s/lifted.ptx' '%s/lifted.cu'",
              cacheDir, nvcc, accelArch(), opt, flags, kdir, lift, kdir, kdir);
     snprintf(what, sizeof what, "compiling lifted kernel %s", name);
-    if (!accelRun(what, cmd, log)) return 0;
-    uint64_t p = fnv(accelArch(), strlen(accelArch()), nvccId);
+    if (!accelRun(quiet ? NULL : what, cmd, log)) return 0;
+    uint64_t p = fnv(accelArch(), strlen(accelArch()), accelNvccId());
     p = fnv(flags, strlen(flags), p);
     snprintf(path, sizeof path, "%s/lifted.ptx", kdir);
     p = fnvFile(path, p);
@@ -263,18 +276,179 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
     snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
     if (stat(byPtx, &st) != 0) {
       // NVVM at -O0 leaves other PTX than at its default, so the PTX's key tells the two apart.
-      snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s.%d' '%s/lifted.ptx' && mv '%s.%d' '%s'",
-               nvcc, accelArch(), optimized ? "" : "-Xptxas -O0", flags, byPtx, (int)getpid(), kdir, byPtx,
-               (int)getpid(), byPtx);
+      // Named by the process and thread while written: a background build and a launch's may
+      // assemble the same PTX at once.
+      const unsigned long self = (unsigned long)pthread_self();
+      snprintf(cmd, sizeof cmd,
+               "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s.%d.%lx' '%s/lifted.ptx' && mv '%s.%d.%lx' '%s'", nvcc,
+               accelArch(), optimized ? "" : "-Xptxas -O0", flags, byPtx, (int)getpid(), self, kdir, byPtx,
+               (int)getpid(), self, byPtx);
       snprintf(what, sizeof what, "assembling lifted kernel %s", name);
-      if (!accelRun(what, cmd, log)) return 0;
+      if (!accelRun(quiet ? NULL : what, cmd, log)) return 0;
     }
-    snprintf(cmd, sizeof cmd, "cp '%s' '%s.%d' && mv '%s.%d' '%s'", byPtx, kept, (int)getpid(), kept, (int)getpid(), kept);
+    snprintf(cmd, sizeof cmd, "cp '%s' '%s.%d.%lx' && mv '%s.%d.%lx' '%s'", byPtx, kept, (int)getpid(),
+             (unsigned long)pthread_self(), kept, (int)getpid(), (unsigned long)pthread_self(), kept);
     if (system(cmd) != 0) return 0;
   }
   // The launch's key names the kept compile (a copy: the cache's directories are removed whole).
-  snprintf(cmd, sizeof cmd, "cp '%s' '%s.tmp' && mv '%s.tmp' '%s'", kept, cubin, cubin, cubin);
+  snprintf(cmd, sizeof cmd, "cp '%s' '%s.%lx' && mv '%s.%lx' '%s'", kept, cubin, (unsigned long)pthread_self(),
+           cubin, (unsigned long)pthread_self(), cubin);
   return system(cmd) == 0;
+}
+
+// Background builds (NVGPU_LEAN_ACCEL_JOBS of them at once; by default a third of the CPUs, at most 4;
+// 0: none): at a module's first accelerated launch on a device, the module's other kernels the program
+// has asked for (`cuModuleGetFunction`) and that name their block size (`.reqntid`/`.maxntid`: XLA's
+// kernels name theirs) are lifted and compiled here while the launches run, where each was built
+// alone at its first launch, one after another (test_gpu_recurrence, cold: 3355 s of builds).
+// By their cache key; a launch whose kernel one is building waits for it rather than building it too.
+typedef struct Build {
+  uint64_t h, kh;
+  int state;  // 0 queued, 1 building, 2 done
+  unsigned threads;
+  char *name, *dir;
+  struct Build *next;
+} Build;
+static Build *builds, **buildsEnd = &builds;
+static pthread_mutex_t buildLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t buildChange = PTHREAD_COND_INITIALIZER;
+static int buildWorkers;
+
+static Build *buildFind(uint64_t h) {
+  for (Build *b = builds; b; b = b->next)
+    if (b->h == h) return b;
+  return NULL;
+}
+
+// A build taken (`state` 1) done: its directory removed, its waiters woken (the lock held).
+static void buildDone(Build *b) {
+  accelRemove(b->dir);
+  free(b->dir);
+  free(b->name);
+  b->dir = b->name = NULL;
+  b->state = 2;
+  pthread_cond_broadcast(&buildChange);
+}
+
+static void *buildWorker(void *arg) {
+  (void)arg;
+  const char *lift = getenv("NVGPU_LEAN_LIFT");
+  pthread_mutex_lock(&buildLock);
+  for (;;) {
+    Build *b = builds;
+    while (b && b->state != 0) b = b->next;
+    if (!b) {
+      pthread_cond_wait(&buildChange, &buildLock);
+      continue;
+    }
+    b->state = 1;
+    pthread_mutex_unlock(&buildLock);
+    char kdir[600], cubin[700];
+    accelCubinPaths(b->kh, b->threads, lift, kdir, sizeof kdir, cubin, sizeof cubin);
+    accelBuild(b->name, b->dir, b->threads, kdir, cubin, 1);
+    pthread_mutex_lock(&buildLock);
+    buildDone(b);
+  }
+  return NULL;
+}
+
+static int accelJobs(void) {
+  const char *v = getenv("NVGPU_LEAN_ACCEL_JOBS");
+  if (v) return atoi(v);
+  const long cpus = sysconf(_SC_NPROCESSORS_ONLN) / 3;
+  return cpus < 1 ? 1 : cpus > 4 ? 4 : (int)cpus;
+}
+
+static int accelSimulated(const char *name);
+static const char *accelScratch(void);
+
+// `f`'s module's other kernels queued for the background builds (above), at its first accelerated
+// launch on this device (the lock held: each kernel's listing exported here, by the device).
+static void accelPrebuild(CUfunction f) {
+  CUmodule m = f->mod;
+  const char *lift = getenv("NVGPU_LEAN_LIFT");
+  const int jobs = accelJobs();
+  if (m->prebuilt[gcur] || jobs <= 0 || !lift) return;
+  m->prebuilt[gcur] = 1;
+  accelNvccId();
+  // In the order the program asked for them (`funcs` holds the last first), as it likely launches them.
+  size_t n = 0;
+  for (CUfunction g = m->funcs; g; g = g->next) n++;
+  CUfunction *fs = malloc(n * sizeof *fs);
+  if (!fs) return;
+  size_t i = n;
+  for (CUfunction g = m->funcs; g; g = g->next) fs[--i] = g;
+  for (i = 0; i < n; i++) {
+    CUfunction g = fs[i];
+    const int k = g->k[gcur];
+    const unsigned threads = (unsigned)g->maxThreads;
+    if (g == f || k < 0 || threads == 0 || threads > 1024 || accelSimulated(g->name)) continue;
+    char dir[600], kdir[600], cubin[700], path[700];
+    snprintf(dir, sizeof dir, "%s/nvgpu-lean-run-%d-pre%d-%d", accelScratch(), (int)getpid(), gcur, k);
+    if (mkdirs(dir) != 0) continue;
+    // The kernel's listing: a launch of it of one CTA exported (the listing is the kernel's alone).
+    enterLean();
+    lean_object *msg = ioValue(nvgpu_launch_export(lend(), (uint32_t)k, 1, 1, 1, threads, 1, 1, 1, 1, 1, 0,
+                                                   lean_alloc_sarray(1, 0, 0), lean_mk_string(dir),
+                                                   lean_mk_string(""), 1, lean_io_mk_world()));
+    const int exported = msg && lean_string_size(msg) == 1;
+    if (msg) lean_dec(msg);
+    struct stat st;
+    const uint64_t kh = exported ? accelKernelDigest(gcur, k, dir) : 0;
+    const uint64_t h = exported ? accelCubinPaths(kh, threads, lift, kdir, sizeof kdir, cubin, sizeof cubin) : 0;
+    snprintf(path, sizeof path, "%s/failed", kdir);
+    pthread_mutex_lock(&buildLock);
+    if (!exported || stat(cubin, &st) == 0 || stat(path, &st) == 0 || buildFind(h)) {
+      pthread_mutex_unlock(&buildLock);
+      accelRemove(dir);
+      continue;
+    }
+    Build *b = calloc(1, sizeof *b);
+    *b = (Build){.h = h, .kh = kh, .threads = threads, .name = strdup(g->name), .dir = strdup(dir)};
+    *buildsEnd = b;
+    buildsEnd = &b->next;
+    for (pthread_t t; buildWorkers < jobs && pthread_create(&t, NULL, buildWorker, NULL) == 0; buildWorkers++)
+      pthread_detach(t);
+    pthread_cond_broadcast(&buildChange);
+    pthread_mutex_unlock(&buildLock);
+  }
+  free(fs);
+}
+
+// The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
+// `cubin` set to it, lifting and compiling it on first use (or waiting for its background build).
+static int accelCubin(const char *name, const char *dir, int k, unsigned threads, char *cubin, size_t cubinSize) {
+  const char *lift = getenv("NVGPU_LEAN_LIFT");
+  if (!lift) {
+    note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
+    return 0;
+  }
+  char kdir[600], failed[700];
+  const uint64_t h = accelCubinPaths(accelKernelDigest(gcur, k, dir), threads, lift, kdir, sizeof kdir, cubin,
+                                     cubinSize);
+  struct stat st;
+  if (stat(cubin, &st) == 0) return 1;
+  // A kernel this key failed to lift before fails again at once (the build is a function of the key):
+  // its build.log says why. Each launch of an unliftable kernel retried the whole build.
+  snprintf(failed, sizeof failed, "%s/failed", kdir);
+  if (stat(failed, &st) == 0) return 0;
+  // Built in the background: waited for; queued there: built here.
+  pthread_mutex_lock(&buildLock);
+  Build *b = buildFind(h);
+  while (b && b->state == 1) pthread_cond_wait(&buildChange, &buildLock);
+  if (b && b->state == 0)
+    b->state = 1;
+  else
+    b = NULL;
+  pthread_mutex_unlock(&buildLock);
+  if (!b && stat(cubin, &st) == 0) return 1;
+  const int ok = accelBuild(name, dir, threads, kdir, cubin, 0);
+  if (b) {
+    pthread_mutex_lock(&buildLock);
+    buildDone(b);
+    pthread_mutex_unlock(&buildLock);
+  }
+  return ok;
 }
 
 // The harness and the resident memory it keeps.
@@ -680,6 +854,7 @@ static int accelPrepareKernel(Op *o) {
   CUdeviceptr lo, hi, mlo, mhi;
   if (!accelHarness(sdir, sizeof sdir, bin, sizeof bin)) return 0;
   if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, 0)) return 0;
+  accelPrebuild(o->f);
   int ok = accelCubin(o->f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
   if (ok) accelRemove(dir);
   return ok;
@@ -726,6 +901,7 @@ static CUresult accelKernel(Op *o) {
         !resDrop(1))
       goto done;
     tp[2] = accelNow();
+    accelPrebuild(f);
     if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
       accelLiftFailed = 1;
       goto done;
@@ -748,6 +924,7 @@ static CUresult accelKernel(Op *o) {
               f->name, tp[1] - tp[0], tp[2] - tp[1], tp[3] - tp[2], tp[4] - tp[3]);
     goto done;
   }
+  accelPrebuild(f);
   if (!(g = accelRead(lo, hi - lo)) || !(m = accelRead(mlo, mhi - mlo))) goto done;
   snprintf(path, sizeof path, "%s/global.bin", dir);
   if (!spill(path, lean_sarray_cptr(g), hi - lo)) goto done;

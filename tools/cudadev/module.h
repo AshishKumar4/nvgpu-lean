@@ -36,6 +36,7 @@ struct CUmod_st {
   unsigned char *copy;      // the image copied, when the caller does not keep it
   int open[MAX_GPUS];       // read by device g's Lean side, as its module `index[g]`
   int lazy;                 // opened without its SASS listing, each function listed as it is made (`listed`)
+  int prebuilt[MAX_GPUS];   // its kernels queued for the accelerated mode's background builds on device g
   uint32_t index[MAX_GPUS];
   uint64_t base[MAX_GPUS];  // where its data starts on device g
   CUresult failed;          // a failed preparation, reported at every later use
