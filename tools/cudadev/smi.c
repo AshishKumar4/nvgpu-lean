@@ -17,7 +17,6 @@ static void na(char *buf, size_t n, nvmlReturn_t r, const char *fmt, unsigned lo
 
 // One --query-gpu field, or NULL if unknown.
 static const char *field(const char *f, int units, char *buf, size_t n) {
-  nvmlMemory_t m;
   nvmlUtilization_t u;
   unsigned v = 0;
   if (!strcmp(f, "name") || !strcmp(f, "gpu_name")) {
@@ -32,9 +31,12 @@ static const char *field(const char *f, int units, char *buf, size_t n) {
     nvmlPciInfo_t p;
     nvmlDeviceGetPciInfo(dev, &p);
     snprintf(buf, n, "%s", p.busId);
-  } else if (!strcmp(f, "memory.total") || !strcmp(f, "memory.used") || !strcmp(f, "memory.free")) {
-    nvmlDeviceGetMemoryInfo(dev, &m);
-    unsigned long long x = f[7] == 't' ? m.total : f[7] == 'u' ? m.used : m.free;
+  } else if (!strcmp(f, "memory.total") || !strcmp(f, "memory.used") || !strcmp(f, "memory.free") ||
+             !strcmp(f, "memory.reserved")) {
+    // memory.reserved: what the driver keeps of the total (the emulated driver keeps none).
+    nvmlMemory_v2_t m = {.version = nvmlMemory_v2};
+    nvmlDeviceGetMemoryInfo_v2(dev, &m);
+    unsigned long long x = f[7] == 't' ? m.total : f[7] == 'u' ? m.used : f[7] == 'r' ? m.reserved : m.free;
     snprintf(buf, n, units ? "%llu MiB" : "%llu", x >> 20);
   } else if (!strcmp(f, "utilization.gpu") || !strcmp(f, "utilization.memory")) {
     nvmlDeviceGetUtilizationRates(dev, &u);
@@ -155,7 +157,7 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[i], "-q")) {
       char buf[256];
       const char *fs[] = {"name", "uuid", "driver_version", "pci.bus_id", "compute_cap",
-                          "memory.total", "memory.used", "memory.free", "utilization.gpu",
+                          "memory.total", "memory.reserved", "memory.used", "memory.free", "utilization.gpu",
                           "clocks.sm"};
       printf("\n==============NVSMI LOG==============\n\nAttached GPUs : %u\n", ndev);
       for (idx = 0; idx < ndev; idx++) {
