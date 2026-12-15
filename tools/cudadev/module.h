@@ -720,6 +720,11 @@ CUresult CUDAAPI cuModuleUnload(CUmodule m) {
     m->open[g] = 0;
     for (struct CUfunc_st *f = m->funcs; f; f = f->next) f->k[g] = -1;
   }
+  // The image copied when loaded and never prepared (no function of it used): nothing reads it after its
+  // unload. An autotuning compiler loads candidates it never runs.
+  free(m->copy);
+  m->copy = NULL;
+  if (!m->ready) m->image = NULL, m->failed = CUDA_ERROR_INVALID_HANDLE;
   pthread_mutex_unlock(&lock);
   pthread_mutex_unlock(&m->prep);
   return CUDA_SUCCESS;
