@@ -1351,6 +1351,42 @@ def f_hmnmx2(i):
     return wr(o[0], f"({pred(o[3])} ? {back}(__hmin2{sfx}({a}, {b})) : {back}(__hmax2{sfx}({a}, {b})))")
 
 
+@form("HSETP2", "HSET2")
+def f_hsetp2(i):
+    # `HSETP2[.BF16_V2].cmp[.FTZ].bop Pd, Pq, a, b, Pc`: per half (Pd the low, Pq the high) the comparison
+    # combined with Pc; `HSET2[.BF][.BF16_V2].cmp[.FTZ].bop Rd, a, b, Pc`: per half all ones, or with
+    # `.BF` 1.0 of the halves' format, else 0 (Sem's `HSETP2`, `HSET2`; `.FTZ` flushes subnormal halves to
+    # zero first). A half is exact as binary32, so FSETP's comparison of the two decides it.
+    mods = i["mods"]
+    bf, ftz = "BF16_V2" in mods, "FTZ" in mods
+    c = next((m for m in mods if m in FCMP), None)
+    bop = next((m for m in mods if m in BOP), None)
+    rest = [m for m in mods if m not in FCMP and m not in BOP and m not in ("BF16_V2", "FTZ", "BF")]
+    if c is None or bop is None or rest or ("BF" in mods and i["op"] == "HSETP2"):
+        raise Lift(f"{i['op']} modifiers {mods}")
+    exp = "0x7f80u" if bf else "0x7c00u"
+
+    def half(x, hi):
+        u = f"(({x}) >> 16)" if hi else f"(({x}) & 0xffffu)"
+        if ftz:
+            u = f"((({u}) & {exp}) == 0u ? (({u}) & 0x8000u) : ({u}))"
+        return f"__uint_as_float(({u}) << 16)" if bf else f"__half2float(__ushort_as_half((unsigned short)({u})))"
+
+    o = i["ops"]
+    a, b, pc = (o[2], o[3], o[4]) if i["op"] == "HSETP2" else (o[1], o[2], o[3])
+    s = [f"{{ const uint32_t _x = {hpair(a)}, _y = {hpair(b)}; const bool _c = {pred(pc)};"]
+    for hi in (False, True):
+        s.append(f"{{ float _a = {half('_x', hi)}, _b = {half('_y', hi)}; bool _u = isnan(_a) || isnan(_b); "
+                 f"_r{'h' if hi else 'l'} = ({FCMP[c]}) {BOP[bop]} _c; }}")
+    s[0] += " bool _rl, _rh;"
+    if i["op"] == "HSETP2":
+        s.append(wrP(o[0], "_rl") + " " + wrP(o[1], "_rh"))
+    else:
+        one = ("0x3f80u" if bf else "0x3c00u") if "BF" in mods else "0xffffu"
+        s.append(wr(o[0], f"((_rh ? {one} : 0u) << 16 | (_rl ? {one} : 0u))"))
+    return " ".join(s) + " }"
+
+
 @form("ATOMG", "ATOMS", "RED", "REDG")
 def f_atom(i):
     # `ATOMG.E.op[.type][.STRONG.scope] [Pd,] Rd, [addr], Rb[, Rc]`, `REDG.E.op[.type] [addr], Rb`:
