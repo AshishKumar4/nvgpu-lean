@@ -175,12 +175,15 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
     note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
     return 0;
   }
-  // The lifted kernel's own compile: NVVM's optimizer off unless NVGPU_LEAN_ACCEL_OPTIMIZE=1. A lifted
-  // kernel is large generated code a run compiles once and a test-sized launch runs briefly: on an
-  // A100, NVVM's -O0 compiled one in 2.4 s against 22 s at its default, the results bit-identical
-  // either way (-fmad=false, -ftz=false and the lifter's own rounding fix every operation).
+  // The lifted kernel's own compile: NVVM's and ptxas's optimizers off unless NVGPU_LEAN_ACCEL_OPTIMIZE=1.
+  // A lifted kernel is large generated code a run compiles once and a test-sized launch runs briefly:
+  // on an A100, NVVM's -O0 compiled one in 2.4 s against 22 s at its default; on the L4,
+  // test_gpu_training's 630 builds took 2696 s, its lifted kernels ran 3.6 s in all, and ptxas's -O0
+  // assembled its largest (8050 lines of CUDA) in 118 s against 210 s at -O3. The results are
+  // bit-identical either way (-fmad=false, -ftz=false and the lifter's own rounding fix every operation).
   const char *optimize = getenv("NVGPU_LEAN_ACCEL_OPTIMIZE");
-  const char *opt = optimize && strcmp(optimize, "0") != 0 ? "" : "-Xcicc -O0";
+  const int optimized = optimize && strcmp(optimize, "0") != 0;
+  const char *opt = optimized ? "" : "-Xcicc -O0";
   char path[700];
   uint64_t h = fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull);
   h = fnv(&threads, sizeof threads, h);
@@ -259,8 +262,10 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
     char byPtx[700];
     snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
     if (stat(byPtx, &st) != 0) {
-      snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s -cubin -o '%s.%d' '%s/lifted.ptx' && mv '%s.%d' '%s'",
-               nvcc, accelArch(), flags, byPtx, (int)getpid(), kdir, byPtx, (int)getpid(), byPtx);
+      // NVVM at -O0 leaves other PTX than at its default, so the PTX's key tells the two apart.
+      snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s.%d' '%s/lifted.ptx' && mv '%s.%d' '%s'",
+               nvcc, accelArch(), optimized ? "" : "-Xptxas -O0", flags, byPtx, (int)getpid(), kdir, byPtx,
+               (int)getpid(), byPtx);
       snprintf(what, sizeof what, "assembling lifted kernel %s", name);
       if (!accelRun(what, cmd, log)) return 0;
     }
