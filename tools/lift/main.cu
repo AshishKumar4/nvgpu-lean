@@ -657,9 +657,26 @@ int main(int argc, char** argv) {
       struct pollfd p = {0, POLLIN, 0};
       return poll(&p, 1, 0) > 0;
     };
+    // Whether the oldest run in flight has finished on the GPU (its fault word back), without waiting.
+    auto oldestDone = [&]() {
+      const cudaError_t q = cudaEventQuery(slotDone[pending.front().slot]);
+      if (q == cudaErrorNotReady) (void)cudaGetLastError();
+      return q != cudaErrorNotReady;
+    };
     for (;;) {
-      while (!pending.empty() && !inputWaits())
-        if (!answerOldest()) return 1;
+      // The runs the GPU has finished answered; a request read as soon as one waits; between the two, a
+      // short wait for either. Answering the newest run at once, the harness waited on the GPU while the
+      // backend's next request waited on it, which made the runs in flight one at a time.
+      while (!pending.empty()) {
+        if (oldestDone()) {
+          if (!answerOldest()) return 1;
+          continue;
+        }
+        if (inputWaits()) break;
+        struct pollfd p = {0, POLLIN, 0};
+        const struct timespec soon = {0, 20000};
+        ppoll(&p, 1, &soon, nullptr);
+      }
       if (!std::getline(std::cin, line)) break;
       std::istringstream in(line);
       std::string cmd;
