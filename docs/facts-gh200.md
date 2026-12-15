@@ -257,6 +257,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `ACQBULK` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `PREEXIT` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `UPLOP3` | uniform, every 2, latency 4 | inferred | engine | `analogy`  |  |
+| `UP2UR` | uniform, every 2, latency 4 | inferred | engine | `analogy`  |  |
 | `LD` | lsu, every 1, latency 654, reads released at 11 | inferred | engine | `meas-h200`  |  |
 | `ST` | lsu, every 1, reads released at 14 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit global store, WAR 14 |  |
 

@@ -252,6 +252,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `ACQBULK` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `PREEXIT` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `UPLOP3` | uniform, every 2, latency 4 | inferred | engine | `analogy`  |  |
+| `UP2UR` | uniform, every 2, latency 4 | inferred | engine | `analogy`  |  |
 | `LD` | lsu, every 1, latency 654, reads released at 11 | inferred (H200) | engine | `meas-h200`  |  |
 | `ST` | lsu, every 1, reads released at 14 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit global store, WAR 14 |  |
 | `LDCU` | lsu, every 2, latency 26, reads released at 10 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit constant load, immediate address: RAW 26, WAR 10 |  |
@@ -264,7 +265,6 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `QMMA` | tensor, every 6, latency 16 | inferred | engine | `fixtures`  |  |
 | `OMMA` | tensor, every 6, latency 16 | inferred | engine | `fixtures`  |  |
 | `UVIMNMX` | uniform, every 2, latency 4 | inferred | engine | `analogy`  |  |
-| `UP2UR` | uniform, every 2, latency 4 | inferred (H200) | engine | `meas-h200`  |  |
 | `FADD2` | fmalite, every 2, latency 4 | inferred | engine | `cuda-best-practices` §12.1.1 Table 5, compute capabilities 10.0 to 12.1: 32-bit floating-point add, multiply, multiply-add, 128 results per clock per SM, two a paired instruction's lane |  |
 | `FMUL2` | fmalite, every 2, latency 4 | inferred | engine | `cuda-best-practices` §12.1.1 Table 5, compute capabilities 10.0 to 12.1: 32-bit floating-point add, multiply, multiply-add, 128 results per clock per SM, two a paired instruction's lane |  |
 | `FFMA2` | fmalite, every 2, latency 4 | inferred | engine | `cuda-best-practices` §12.1.1 Table 5, compute capabilities 10.0 to 12.1: 32-bit floating-point add, multiply, multiply-add, 128 results per clock per SM, two a paired instruction's lane |  |
