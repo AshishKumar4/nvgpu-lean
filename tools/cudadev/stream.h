@@ -64,6 +64,11 @@ typedef struct Op {
   unsigned nmemops;
   unsigned flags;
   int gpu;  // the device it runs on: its stream's (the submitting thread's on the legacy stream)
+  // Traced (profiler.h): the call's correlation, the stream's id, when the call made it, and whether
+  // it counts in `profPending` until it has run.
+  uint32_t corr, profStream;
+  uint64_t issued;
+  int profCounted;
 } Op;
 
 struct CUstream_st {
@@ -115,6 +120,18 @@ static Completion *legacyLast;
 
 static int isLegacy(CUstream s) {
   return s == NULL || s == CU_STREAM_LEGACY || s == CU_STREAM_PER_THREAD;
+}
+
+uint32_t nvgpu_profiler_stream(CUstream s) { return isLegacy(s) ? 7 : (uint32_t)s->id; }
+
+void nvgpu_profiler_quiesce(unsigned seconds) {
+  struct timespec until;
+  clock_gettime(CLOCK_REALTIME, &until);
+  until.tv_sec += seconds;
+  pthread_mutex_lock(&workLock);
+  while (profPending && !sticky && pthread_cond_timedwait(&workCv, &workLock, &until) == 0)
+    ;
+  pthread_mutex_unlock(&workLock);
 }
 
 static CUresult captureOp(CUstream s, Op *o);  // graph.h
@@ -194,6 +211,7 @@ static void opFree(Op *o) {
 static Op *opCopy(const Op *o) {
   Op *c = malloc(sizeof *c);
   *c = *o;
+  c->corr = 0, c->profCounted = 0;  // a graph's node runs as its launch's work (profiler.h)
   c->next = NULL;
   c->completion = NULL;
   c->before = NULL;
@@ -216,6 +234,8 @@ static Op *newOp(OpKind k) {
   o->kind = k;
   o->depth = 1;
   o->height = 1;
+  o->corr = profCorr;
+  if (o->corr) o->issued = nvgpuProfNow();
   return o;
 }
 
@@ -276,6 +296,9 @@ static CUresult runKernel(Op *o) {
   enterLean();
   memstat();
   if (state) state->busy = 1;
+  // Traced (profiler.h): this launch's call's, or the graph launch's whose node it is.
+  const uint32_t corr = o->corr ? o->corr : profExecCorr;
+  const uint64_t began = corr ? nvgpuProfNow() : 0;
   struct timespec t0, t1;
   clock_gettime(CLOCK_MONOTONIC, &t0);
   uint64_t c0 = G.lean ? nvgpu_device_cycles(lend()) : 0;
@@ -384,7 +407,20 @@ static CUresult runKernel(Op *o) {
             (double)(t1.tv_sec - t0.tv_sec) + 1e-9 * (double)(t1.tv_nsec - t0.tv_nsec),
             (unsigned long long)(c1 - c0));
   }
+  const uint64_t cycles1 = corr && G.lean ? nvgpu_device_cycles(lend()) : c0;
+  const uint64_t mhz = corr && G.lean ? nvgpu_device_info(lend(), 1) : 0;
   pthread_mutex_unlock(&lock);
+  const NvgpuProfHooks *h = __atomic_load_n(&profHooks, __ATOMIC_ACQUIRE);
+  if (corr && h && r == CUDA_SUCCESS) {
+    NvgpuProfKernel k = {.name = f->name, .correlation = corr, .stream = o->corr ? o->profStream : profExecStream,
+                         .device = gcur, .grid = {o->grid[0], o->grid[1], o->grid[2]},
+                         .block = {o->block[0], o->block[1], o->block[2]},
+                         .cluster = {o->cluster[0], o->cluster[1], o->cluster[2]}, .dynamicShared = o->smem,
+                         .staticShared = (uint32_t)f->shared, .localPerThread = (uint32_t)f->local,
+                         .registers = (uint32_t)f->regs, .issued = o->corr ? o->issued : profExecIssued,
+                         .began = began, .ended = nvgpuProfNow(), .cycles = cycles1 - c0, .mhz = mhz};
+    h->kernel(&k);
+  }
   return r;
 }
 
@@ -613,6 +649,7 @@ static CUresult runSubmitted(Op *o) {
   pthread_mutex_lock(&workLock);
   if (r && !sticky) sticky = r;
   o->completion->done = 1;
+  if (o->profCounted) profPending--;
   epoch++;
   pthread_cond_broadcast(&workCv);
   pthread_mutex_unlock(&workLock);
@@ -667,6 +704,11 @@ static CUresult submit(CUstream s, Op *o) {
   }
   o->completion = completionNew();
   o->gpu = isLegacy(s) ? gcur : s->gpu;
+  if (o->corr) {
+    o->profStream = nvgpu_profiler_stream(s);
+    o->profCounted = 1;
+    profPending++;
+  }
   if (isLegacy(s)) {
     dependsOn(o, legacyLast);
     for (CUstream t = streams; t; t = t->nextStream)
@@ -1238,16 +1280,26 @@ CUresult CUDAAPI cuLaunchKernel(CUfunction f, unsigned gx, unsigned gy, unsigned
                                 unsigned by, unsigned bz, unsigned smem, CUstream s, void **args,
                                 void **extra) {
   NEED_INIT();
+  const struct { CUfunction f; unsigned gx, gy, gz, bx, by, bz, smem; CUstream s; void **args, **extra; } p = {
+      f, gx, gy, gz, bx, by, bz, smem, s, args, extra};
+  NvgpuProfCall call;
+  const NvgpuProfHooks *h = profEnter(&call, NVGPU_PROF_cuLaunchKernel, "cuLaunchKernel", &p, f ? f->name : NULL);
   unsigned g[3] = {gx, gy, gz}, b[3] = {bx, by, bz}, c[3] = {0, 0, 0};
   Op *o;
   CUresult r = kernelOp(&o, f, g, b, c, smem, args, extra);
-  return r == CUDA_SUCCESS ? submit(s, o) : r;
+  return profExit(h, &call, r == CUDA_SUCCESS ? submit(s, o) : r);
 }
 
 CUresult CUDAAPI cuLaunchCooperativeKernel(CUfunction f, unsigned gx, unsigned gy, unsigned gz,
                                            unsigned bx, unsigned by, unsigned bz, unsigned smem,
                                            CUstream s, void **args) {
-  return cuLaunchKernel(f, gx, gy, gz, bx, by, bz, smem, s, args, NULL);
+  NEED_INIT();
+  const struct { CUfunction f; unsigned gx, gy, gz, bx, by, bz, smem; CUstream s; void **args; } p = {
+      f, gx, gy, gz, bx, by, bz, smem, s, args};
+  NvgpuProfCall call;
+  const NvgpuProfHooks *h =
+      profEnter(&call, NVGPU_PROF_cuLaunchCooperativeKernel, "cuLaunchCooperativeKernel", &p, f ? f->name : NULL);
+  return profExit(h, &call, cuLaunchKernel(f, gx, gy, gz, bx, by, bz, smem, s, args, NULL));
 }
 
 // A launch with attributes: the cluster shape; events recorded when the kernel is done (the
@@ -1256,8 +1308,15 @@ CUresult CUDAAPI cuLaunchCooperativeKernel(CUfunction f, unsigned gx, unsigned g
 // first CTA overlaps the kernel before it, so a timed device's clock leaves it out. The other
 // scheduling hints (priority, memory synchronization domains, access policy) change no result of a
 // run that executes work in order.
+static CUresult launchKernelEx(const CUlaunchConfig *c, CUfunction f, void **args, void **extra);
 CUresult CUDAAPI cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **args, void **extra) {
   NEED_INIT();
+  const struct { const CUlaunchConfig *c; CUfunction f; void **args, **extra; } p = {c, f, args, extra};
+  NvgpuProfCall call;
+  const NvgpuProfHooks *h = profEnter(&call, NVGPU_PROF_cuLaunchKernelEx, "cuLaunchKernelEx", &p, f ? f->name : NULL);
+  return profExit(h, &call, launchKernelEx(c, f, args, extra));
+}
+static CUresult launchKernelEx(const CUlaunchConfig *c, CUfunction f, void **args, void **extra) {
   unsigned g[3] = {c->gridDimX, c->gridDimY, c->gridDimZ};
   unsigned b[3] = {c->blockDimX, c->blockDimY, c->blockDimZ};
   unsigned cl[3] = {0, 0, 0};

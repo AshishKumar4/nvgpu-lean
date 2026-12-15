@@ -31,6 +31,17 @@ ln -sf libcuda.so.1 "$out/libcuda.so"
 # The NCCL a mesh's collectives run on (nccl.c), over this libcuda.
 cc -shared -fPIC -O2 -Wall -Wno-unused-parameter -o "$out/libnccl.so.2" tools/cudadev/nccl.c \
   -I"$cuda/include" -L"$out" -lcuda -Wl,-rpath,"$out" -lm -lpthread
+# The libcupti a profiler loads (cupti.c), under the names XLA's CUDA 13 and CUDA 12 plugins open, where the
+# toolkit has CUPTI's headers.
+cuptih=$(ls "$cuda"/include/cupti.h "$cuda"/extras/CUPTI/include/cupti.h 2>/dev/null | head -1)
+if [ -n "$cuptih" ]; then
+  for v in 13 12; do
+    cc -shared -fPIC -O2 -Wall -Wno-unused-parameter -fvisibility=hidden -Wl,-soname,libcupti.so.$v \
+      -o "$out/libcupti.so.$v" tools/cudadev/cupti.c -I"$(dirname "$cuptih")" -I"$cuda/include" -ldl -lpthread
+  done
+else
+  echo "no cupti.h: libcupti.so.13 not built" >&2
+fi
 if [ -n "$nvmlh" ]; then
   cc -shared -fPIC -O2 -Wall -Wno-unused-parameter -Wno-unused-function -o "$out/libnvidia-ml.so.1" \
     tools/cudadev/nvml.c -I"$out" -I"$(dirname "$nvmlh")" -I"$cuda/include"

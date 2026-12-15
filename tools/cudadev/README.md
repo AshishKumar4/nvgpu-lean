@@ -189,6 +189,13 @@ On a machine with a GPU of its own, `. nvgpu-lean/accel.sh TOOLS` before `env.sh
 accelerated mode on for that GPU: `NVGPU_LEAN_ACCEL` from its compute capability, the host's libcuda
 for the harness, and the pinned CUDA compiler tools installed once under `TOOLS`.
 
+A profiler finds the bundle's own libcupti (`cupti.c`, loaded under the names XLA's CUDA plugins open,
+`libcupti.so.13` and `.12`): `jax.profiler` traces and JAX's profile-guided latency estimator see each
+launch's kernel, with its call's annotations, timed by the emulated device (its clock's cycles over the
+launch at the part's clock; an accelerated launch's under `NVGPU_LEAN_TIMED=1`, else the time the driver
+took to run it). It serves CUPTI's callback API for kernel and graph launches and kernel activity records;
+copies, sets and the hardware counter (profiler) APIs record nothing.
+
 Each commit on `main` publishes its bundle as the release `bundle-<commit>`
 (`.github/workflows/bundle.yml`), built on Ubuntu 22.04 (glibc 2.35 or newer).
 

@@ -19,6 +19,7 @@ stage=$(mktemp -d)
 b=$stage/nvgpu-lean
 mkdir -p "$b/lib" "$b/bin" "$b/cuda/bin" "$b/python"
 cp -L "$dir/libcuda.so.1" "$dir/libnccl.so.2" "$b/lib/"
+for v in 13 12; do if [ -f "$dir/libcupti.so.$v" ]; then cp -L "$dir/libcupti.so.$v" "$b/lib/"; fi; done
 ln -s libcuda.so.1 "$b/lib/libcuda.so"
 if [ -f "$dir/libnvidia-ml.so.1" ]; then
   cp -L "$dir/libnvidia-ml.so.1" "$b/lib/" && ln -s libnvidia-ml.so.1 "$b/lib/libnvidia-ml.so"
@@ -48,7 +49,7 @@ export LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$here/bin:$here/cuda/bin:$PATH"
 export PYTHONPATH="$here/python${PYTHONPATH:+:$PYTHONPATH}"
 export NVGPU_LEAN_GPU="${NVGPU_LEAN_GPU:-h100x2}"
-export JAX_SKIP_CUDA_CONSTRAINTS_CHECK=1  # the device has no profiler (CUPTI), whose version JAX checks
+export JAX_SKIP_CUDA_CONSTRAINTS_CHECK=1  # JAX checks its CUDA libraries' versions; the bundle's libcupti is no NVIDIA release
 # The device's memory is the host's, taken as written: XLA's default of taking most of it at the start
 # (and its collectives' pool beside) asks for more than a B200's 180 GB and fails.
 export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"

@@ -6,7 +6,7 @@ What it does:
 - the environment's defaults for the emulated device (`defaults`): no autotuning, no collective
   rendezvous timeouts, no CUDA constraint check;
 - when JAX looks for NVIDIA device nodes (`jax._src.hardware_utils`), the driver's state file standing
-  for one, and the emulated NCCL loaded before XLA dlopens its own (`ready`).
+  for one, and the emulated NCCL and libcupti loaded before XLA dlopens its own (`ready`).
 """
 
 import importlib.abc
@@ -18,7 +18,8 @@ import sys
 def defaults() -> None:
     """The environment JAX needs on the emulated device, where the caller set none of it."""
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-    # The device has no profiler (CUPTI), whose version JAX's CUDA plugin checks at start.
+    # JAX's CUDA plugin checks its CUDA libraries' versions (CUPTI's among them) at start; the bundle's
+    # libcupti is no NVIDIA release.
     os.environ.setdefault("JAX_SKIP_CUDA_CONSTRAINTS_CHECK", "1")
     flags = os.environ.get("XLA_FLAGS", "")
     # No autotuning: it times kernels with XLA's delay kernel, which spins on host memory (jax_check.py).
@@ -38,8 +39,9 @@ def ready(hardware_utils) -> None:
     """JAX initializes its CUDA backend only where an NVIDIA device node exists (`/dev/nvidia0`,
     `/dev/nvidiactl`: `hardware_utils`). The emulated device has none; its driver's state file
     (`/dev/shm/nvgpu-lean-$UID`, tools/cudadev/state.h), written when the driver initializes, stands for
-    one. The emulated NCCL (nccl.c) is loaded first, locally, so XLA's dlopen("libnccl.so.2") finds it
-    and not NVIDIA's. Nothing changes on a machine with a GPU."""
+    one. The emulated NCCL (nccl.c) and libcupti (cupti.c) are loaded first, locally, so XLA's
+    dlopen("libnccl.so.2") and dlopen("libcupti.so.13") find them and not NVIDIA's. Nothing changes on a
+    machine with a GPU."""
     import ctypes
 
     state = f"/dev/shm/nvgpu-lean-{os.getuid()}"
@@ -48,6 +50,14 @@ def ready(hardware_utils) -> None:
     if state not in hardware_utils._NVIDIA_GPU_DEVICES:
         hardware_utils._NVIDIA_GPU_DEVICES.append(state)
     ctypes.CDLL("libnccl.so.2")
+    # The emulated device's libcupti (cupti.c), under the names XLA's CUDA plugins dlopen, so a profiler
+    # (jax.profiler, JAX's profile-guided latency estimator) finds it and not NVIDIA's, which cannot run
+    # over the emulated driver.
+    lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib")
+    for version in (13, 12):
+        path = os.path.join(lib, f"libcupti.so.{version}")
+        if os.path.exists(path):
+            ctypes.CDLL(path)
 
 
 class _Readied(importlib.abc.MetaPathFinder):

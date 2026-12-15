@@ -3,6 +3,7 @@
 # - ptxas, nvcc, cicc (nvvm), and the runtime and crt headers from CUDA 13.0.88.
 # - CCCL 13.0.85 (libcu++, CUB, Thrust): the newest 13.0 wheel.
 # - cuobjdump and nvdisasm 13.2.51: the oldest wheels that ship them.
+# - CUPTI 13.0.85's headers (its libraries left out): the emulated device's libcupti is built against them.
 # Usage: tools/cuda/install.sh DEST. The tools land in DEST/bin, headers in DEST/include (CCCL in
 # DEST/include/cccl); nvcc finds both through DEST/bin/nvcc.profile and needs a host g++.
 # The script itself needs curl, sha256sum and python3.
@@ -33,6 +34,10 @@ fetch ad/34/f19b4dd50158e7dc18c55654f844d87bf188d2a2b230374620e6b126a6c9/nvidia_
   5a7acf77c55d6d2911ed6155d4d5bc156ffadf9df7a68a89b0c1155f4b13688c
 fetch 82/2a/5bdda446d0b5daa832a86b96e626d6ad4bb869fcda4483b2aa0cd970e651/nvidia_nvml_dev-13.0.87-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl \
   082871368275cf6620fc900f55d8eaf2563b263a38a00a5168e9650bce963ba1
+fetch 33/6d/737d164b4837a9bbd202f5ae3078975f0525a55730fe871d8ed4e3b952b0/nvidia_cuda_cupti-13.0.85-py3-none-manylinux_2_25_x86_64.whl \
+  4eb01c08e859bf924d222250d2e8f8b8ff6d3db4721288cf35d14252a4d933c8
+rm -f "$tmp"/x/nvidia/cu13/lib/libcupti* "$tmp"/x/nvidia/cu13/lib/libnvperf* "$tmp"/x/nvidia/cu13/lib/libpcsampling* \
+  "$tmp"/x/nvidia/cu13/lib/libcheckpoint*
 mkdir -p "$dest"
 rm -rf "$tmp/x/nvidia/cu13/.metadata"
 cp -R "$tmp/x/nvidia/cu13/." "$dest/"

@@ -1255,6 +1255,7 @@ CUresult CUDAAPI cuMemPoolGetAccess(CUmemAccess_flags *f, CUmemoryPool p, CUmemL
 
 #include "module.h"
 #include "tex.h"
+#include "profiler.h"
 #include "stream.h"
 #include "graph.h"
 #include "accel.h"

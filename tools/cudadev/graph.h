@@ -914,7 +914,13 @@ static CUresult runExec(Op *o) {
     if (G.lean) G.lean = nvgpu_device_wait(G.lean, nvgpu_device_cycles(lend()) + nvgpu_device_graph_start(lend()));
     pthread_mutex_unlock(&lock);
   }
-  return r == CUDA_SUCCESS ? runGraph(o->graph) : r;
+  // Traced: the nodes' kernels are the graph launch's work (`runKernel`).
+  const uint32_t corr = profExecCorr, stream = profExecStream;
+  const uint64_t issued = profExecIssued;
+  if (o->corr) profExecCorr = o->corr, profExecStream = o->profStream, profExecIssued = o->issued;
+  if (r == CUDA_SUCCESS) r = runGraph(o->graph);
+  profExecCorr = corr, profExecStream = stream, profExecIssued = issued;
+  return r;
 }
 
 // Publish launch-specific event recordings at submission, and bind waits to the recording
@@ -940,11 +946,14 @@ static void armLaunch(Op *o) {
 CUresult CUDAAPI cuGraphLaunch(CUgraphExec e, CUstream s) {
   NEED_INIT();
   if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: graph launch of %zu nodes\n", e->graph->n);
+  const struct { CUgraphExec e; CUstream s; } p = {e, s};
+  NvgpuProfCall call;
+  const NvgpuProfHooks *h = profEnter(&call, NVGPU_PROF_cuGraphLaunch, "cuGraphLaunch", &p, NULL);
   Op *o = newOp(OP_GRAPH);
   execRetain(e);
   o->exec = e;
   o->graph = graphClone(e->graph);
-  CUresult r = submit(s, o);
+  CUresult r = profExit(h, &call, submit(s, o));
   traceDirect("cuGraphLaunch", r);
   return r;
 }
@@ -1178,6 +1187,8 @@ static void setDeps(CUstream s, CUgraphNode *deps, size_t n) {
 // (workLock held) `o` as a node of the stream's capture, after the stream's last nodes.
 static CUresult captureOp(CUstream s, Op *o) {
   CUgraph g = s->capture;
+  // A node runs when its graph is launched, as that launch's work (profiler.h), not this call's.
+  o->corr = 0;
   if (o->kind == OP_RECORD && !(o->flags & CU_EVENT_RECORD_EXTERNAL)) {
     // The event carries the nodes before it; nothing is added to the graph.
     CUevent e = o->ev;
