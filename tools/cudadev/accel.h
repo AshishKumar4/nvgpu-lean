@@ -343,6 +343,7 @@ static Build *builds, **buildsEnd = &builds;
 static pthread_mutex_t buildLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t buildChange = PTHREAD_COND_INITIALIZER;
 static int buildWorkers;
+static unsigned tierDone;  // optimized builds finished in this process (under `buildLock`)
 
 static Build *buildFind(uint64_t h) {
   for (Build *b = builds; b; b = b->next)
@@ -378,6 +379,7 @@ static void *buildWorker(void *arg) {
     accelCubinPaths(b->kh, b->threads, lift, b->optimized, kdir, sizeof kdir, cubin, sizeof cubin);
     accelBuild(b->name, b->dir, b->lifted, b->threads, b->optimized, kdir, cubin, 1);
     pthread_mutex_lock(&buildLock);
+    if (b->lifted) tierDone++;
     buildDone(b);
   }
   return NULL;
@@ -459,27 +461,51 @@ static void accelPrebuild(CUfunction f) {
 static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, const char *kdir,
                           const char *cubin);
 
-// A launch of the -O0 build `h` (in `kdir`) counted; at the `accelTier`-th, its optimized build queued
-// from its lifted source (keyed by `h` with its top bit flipped, apart from the -O0 build's own key).
-static void accelTierCount(const char *name, uint64_t kh, unsigned threads, uint64_t h, const char *kdir) {
-  enum { SLOTS = 1 << 14 };
-  static struct { uint64_t h; unsigned n; } counts[SLOTS];
-  pthread_mutex_lock(&buildLock);
-  unsigned i = (unsigned)(h % SLOTS);
-  for (unsigned probe = 0; probe < SLOTS && counts[i].h && counts[i].h != h; probe++) i = (i + 1) % SLOTS;
-  const int jobs = accelJobs();
-  if (counts[i].h == 0 || counts[i].h == h) {
-    counts[i].h = h;
-    if (++counts[i].n == accelTier() && jobs > 0 && !buildFind(h ^ (1ull << 63))) {
-      char lifted[700];
-      snprintf(lifted, sizeof lifted, "%s/lifted.cu", kdir);
-      Build *b = calloc(1, sizeof *b);
-      *b = (Build){.h = h ^ (1ull << 63), .kh = kh, .threads = threads, .optimized = 1, .name = strdup(name),
-                   .lifted = strdup(lifted)};
-      buildQueue(b, jobs);
-    }
+// Each launched kernel's cubin as resolved, by device, kernel and block size: a launch of one takes it
+// from here, without the cache's paths, digests or a stat (171 000 launches of a frontier fit spent 0.1 to
+// 0.3 ms each on them). An -O0 one is looked at again for its optimized build when a background build
+// finishes (`tierDone`) or every TIER_RECHECK of its launches (another process sharing the cache built it).
+typedef struct KernelCubin {
+  int dev, k;
+  unsigned threads, launches, seen;  // `seen`: `tierDone` when the optimized path was last looked at
+  int optimized;
+  uint64_t kh, h;                    // its listing's digest, and its -O0 build's key
+  char kdir[600], cubin[700];
+  struct KernelCubin *next;
+} KernelCubin;
+#define CUBIN_BUCKETS 4096
+#define TIER_RECHECK 256
+static KernelCubin *kernelCubins[CUBIN_BUCKETS];
+
+static KernelCubin **kernelCubinAt(int dev, int k, unsigned threads) {
+  KernelCubin **e = &kernelCubins[((unsigned)k * 2654435761u ^ (unsigned)dev * 40503u ^ threads) % CUBIN_BUCKETS];
+  while (*e && !((*e)->dev == dev && (*e)->k == k && (*e)->threads == threads)) e = &(*e)->next;
+  return e;
+}
+
+// An -O0 kernel's launch counted (the lock held): at the `accelTier`-th, its optimized build queued from its
+// lifted source (keyed by its -O0 key with the top bit flipped, apart from that build's own); its
+// optimized cubin taken where one has appeared.
+static void accelTierStep(KernelCubin *e, const char *name) {
+  const char *lift = getenv("NVGPU_LEAN_LIFT");
+  int jobs;
+  if (++e->launches == accelTier() && (jobs = accelJobs()) > 0 && !buildFind(e->h ^ (1ull << 63))) {
+    char lifted[700];
+    snprintf(lifted, sizeof lifted, "%s/lifted.cu", e->kdir);
+    Build *b = calloc(1, sizeof *b);
+    *b = (Build){.h = e->h ^ (1ull << 63), .kh = e->kh, .threads = e->threads, .optimized = 1,
+                 .name = strdup(name), .lifted = strdup(lifted)};
+    buildQueue(b, jobs);
   }
-  pthread_mutex_unlock(&buildLock);
+  if (e->seen == tierDone && e->launches % TIER_RECHECK != 0) return;
+  e->seen = tierDone;
+  char kdir[600], cubin[700];
+  struct stat st;
+  accelCubinPaths(e->kh, e->threads, lift, 1, kdir, sizeof kdir, cubin, sizeof cubin);
+  if (stat(cubin, &st) == 0) {
+    snprintf(e->cubin, sizeof e->cubin, "%s", cubin);
+    e->optimized = 1;
+  }
 }
 
 // The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
@@ -491,25 +517,47 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
     note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
     return 0;
   }
+  const unsigned tier = accelTier();
+  pthread_mutex_lock(&buildLock);
+  KernelCubin *e = *kernelCubinAt(gcur, k, threads);
+  if (e) {
+    if (tier && !e->optimized) accelTierStep(e, name);
+    snprintf(cubin, cubinSize, "%s", e->cubin);
+    pthread_mutex_unlock(&buildLock);
+    return 1;
+  }
+  pthread_mutex_unlock(&buildLock);
   char kdir[600];
   const uint64_t kh = accelKernelDigest(gcur, k, dir);
   struct stat st;
-  const unsigned tier = accelTier();
+  int optimized = accelOptimized(), ok = 0;
+  uint64_t h = 0;
   if (tier) {
     // Its optimized build, where one is there.
     accelCubinPaths(kh, threads, lift, 1, kdir, sizeof kdir, cubin, cubinSize);
-    if (stat(cubin, &st) == 0) return 1;
+    optimized = ok = stat(cubin, &st) == 0;
   }
-  const int optimized = accelOptimized();
-  const uint64_t h = accelCubinPaths(kh, threads, lift, optimized, kdir, sizeof kdir, cubin, cubinSize);
-  if (stat(cubin, &st) == 0) {
-    if (tier) accelTierCount(name, kh, threads, h, kdir);
-    return 1;
+  if (!ok) {
+    h = accelCubinPaths(kh, threads, lift, optimized, kdir, sizeof kdir, cubin, cubinSize);
+    ok = stat(cubin, &st) == 0;
   }
-  const uint64_t t0 = nvgpuProfNow();
-  const int ok = accelCubinMake(name, dir, threads, h, kdir, cubin);
-  profBuilt += nvgpuProfNow() - t0;
-  return ok;
+  if (!ok) {
+    const uint64_t t0 = nvgpuProfNow();
+    ok = accelCubinMake(name, dir, threads, h, kdir, cubin);
+    profBuilt += nvgpuProfNow() - t0;
+  }
+  if (!ok) return 0;
+  pthread_mutex_lock(&buildLock);
+  KernelCubin **at = kernelCubinAt(gcur, k, threads);
+  if (!*at && (*at = calloc(1, sizeof **at))) {
+    **at = (KernelCubin){.dev = gcur, .k = k, .threads = threads, .optimized = optimized || !tier, .kh = kh,
+                         .h = h, .seen = tierDone};
+    snprintf((*at)->kdir, sizeof (*at)->kdir, "%s", kdir);
+    snprintf((*at)->cubin, sizeof (*at)->cubin, "%s", cubin);
+    if (!(*at)->optimized) accelTierStep(*at, name);
+  }
+  pthread_mutex_unlock(&buildLock);
+  return 1;
 }
 
 // `accelCubin`'s kernel not built yet: built here, or waited for where a background build has it.
