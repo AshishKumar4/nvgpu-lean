@@ -539,6 +539,25 @@ static int resDeviceOp(CUdeviceptr dst, CUdeviceptr src, int value, size_t n) {
   return 1;
 }
 
+// A host read of at most a page, `n` bytes from `src` into `dst`, taken from the host's GPU where the
+// device's memory lives there and no byte of it is newer here (`host`): the host's GPU holds every other
+// page's bytes as they are. Brought here instead (`resPull`), a read of a few bytes (an XLA while loop's
+// predicate, each iteration) asked which of its pages runs had changed, fetched a whole page, and the next
+// launch dropped it again. 1 when read so, 0 where this side reads it (the lock held).
+static int resPeek(void *dst, CUdeviceptr src, size_t n) {
+  int i;
+  ResSeg *q;
+  if (!resOn() || !res.server || res.server != server.pid || n == 0 || n > RES_PAGE || !(q = resSegOf(src, &i)))
+    return 0;
+  const uint64_t off = src - resBase(i), p0 = off / RES_PAGE, p1 = (off + n + RES_PAGE - 1) / RES_PAGE;
+  if (off + n > q->size || p1 > q->pages) return 0;
+  for (uint64_t p = p0; p < p1; p++)
+    if (q->host[p]) return 0;
+  if (!resAsk("get %d %llu %llu\n", 2 * gcur + i, (unsigned long long)off, (unsigned long long)n)) return 0;
+  memcpy(dst, res.stage, n);
+  return 1;
+}
+
 // The bytes [a, a + n) current here, before the host reads them (the lock held).
 static int resPull(CUdeviceptr a, size_t n) {
   int i;

@@ -247,6 +247,7 @@ static void publish(int64_t delta) {
 static int resPull(CUdeviceptr a, size_t n);
 static int resWrote(CUdeviceptr a, size_t n, int before);
 static int resDeviceOp(CUdeviceptr dst, CUdeviceptr src, int value, size_t n);
+static int resPeek(void *dst, CUdeviceptr src, size_t n);
 // Managed memory (managed.h): the host's mapping of [a, a + n) when a managed allocation holds it
 // whole, which holds its bytes between device work (the lock held).
 static uint8_t *managedHost(CUdeviceptr a, size_t n);
@@ -289,6 +290,11 @@ static CUresult devRead(void *dst, CUdeviceptr src, size_t n) {
     return CUDA_SUCCESS;
   }
   int was = gpuEnter(gpuAt(src));
+  if (resPeek(dst, src, n)) {
+    gpuLeave(was);
+    pthread_mutex_unlock(&lock);
+    return CUDA_SUCCESS;
+  }
   lean_object *b = resPull(src, n) ? ioValue(nvgpu_read(lend(), src, n, lean_io_mk_world())) : NULL;
   gpuLeave(was);
   CUresult r = CUDA_ERROR_ILLEGAL_ADDRESS;
