@@ -402,9 +402,11 @@ static double accelNow(void) {
 }
 
 // Launch `o` on the host's GPU (the lock held). With NVGPU_LEAN_VERBOSE, its phases' times.
-// A launch shape's export, kept for every run directory: once a launch of kernel `k` with this shape over
-// these memory ranges has been exported by the Lean side and its lifted kernel built, a launch of it in
-// any directory writes const0.bin (its parameters into the kept block) and meta.txt itself. Kept per
+// A launch shape's export, kept for every run directory: once a launch of kernel `k` with this shape has
+// been exported by the Lean side and its lifted kernel built, a launch of it in any directory writes
+// const0.bin (its parameters into the kept block) and meta.txt (the memory ranges of the moment between
+// its kept lines) itself. Keyed by the ranges too, every allocation the program made exported each
+// shape in full again (test_gpu_recurrence: 187 394 full exports, 465 s). Kept per
 // directory alone, a step of several kernels met each in a directory (RUN_RING, taken in turn) that last
 // held another, and exported it in full (test_gpu_recurrence: 582 144 of 1 949 432 launches, 501 s).
 // Read and written under the device lock (`runKernel`); at most SHAPE_MAX kept.
@@ -412,11 +414,9 @@ typedef struct ShapeExport {
   int dev, k;
   uint32_t shape[10];              // grid, block, cluster, dynamic shared bytes
   uint32_t paramBytes, paramBase;  // the parameters' size, and their place in the block
-  char extra[256];                 // the memory ranges (meta.txt's last lines)
   uint8_t *const0;                 // const0.bin as exported, the last launch's parameters in it
   size_t const0Bytes;
-  char *meta;                      // meta.txt as exported
-  size_t metaBytes;
+  char *metaHead, *metaTail;       // meta.txt as exported, before and after its memory ranges' lines
   int built;                       // a launch of it got its lifted kernel
   struct ShapeExport *next;
 } ShapeExport;
@@ -431,12 +431,19 @@ static unsigned shapeBucket(int dev, int k, const uint32_t *shape) {
   return (unsigned)(fnv(shape, 10 * sizeof *shape, h) % SHAPE_BUCKETS);
 }
 
-static ShapeExport *shapeFind(int dev, int k, const uint32_t *shape, uint32_t paramBytes, const char *extra) {
+static ShapeExport *shapeFind(int dev, int k, const uint32_t *shape, uint32_t paramBytes) {
   for (ShapeExport *e = shapeExports[shapeBucket(dev, k, shape)]; e; e = e->next)
-    if (e->dev == dev && e->k == k && e->paramBytes == paramBytes && !memcmp(e->shape, shape, sizeof e->shape) &&
-        !strcmp(e->extra, extra))
+    if (e->dev == dev && e->k == k && e->paramBytes == paramBytes && !memcmp(e->shape, shape, sizeof e->shape))
       return e;
   return NULL;
+}
+
+// The shape's meta.txt with memory ranges `extra`, written at `path`.
+static int shapeMeta(const ShapeExport *se, const char *path, const char *extra) {
+  FILE *f = fopen(path, "w");
+  if (!f) return 0;
+  int ok = fputs(se->metaHead, f) >= 0 && fputs(extra, f) >= 0 && fputs(se->metaTail, f) >= 0;
+  return fclose(f) == 0 && ok;
 }
 
 // A resident launch's directory: one of RUN_RING per thread and device, taken in turn and kept between
@@ -449,6 +456,7 @@ typedef struct {
   char dir[600];
   int k;                           // the kernel whose kernel.jsonl the directory holds (-1: none)
   ShapeExport *se;                 // the shape whose meta.txt it holds (NULL: none kept)
+  char extra[256];                 // and the memory ranges in it
   unsigned long long req;          // the harness request that last read the directory (0: none)
 } RunDir;
 #define RUN_RING 4
@@ -604,15 +612,16 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
                               o->cluster[0], o->cluster[1], o->cluster[2], o->smem};
   // A kept shape: its constant block with this launch's parameters is all that differs from its last
   // launch (`NV.Core.constBank0` writes them at the kernel's parameter base), and meta.txt is the shape's.
-  ShapeExport *se = shapeFind(gcur, k, shape, o->paramBytes, extra);
+  ShapeExport *se = shapeFind(gcur, k, shape, o->paramBytes);
   if (se && se->built) {
     memcpy(se->const0 + se->paramBase, o->params, o->paramBytes);
     snprintf(path, sizeof path, "%s/const0.bin", dir);
     if (!spill(path, se->const0, se->const0Bytes)) return 0;
-    if (rd->se == se) return 1;
+    if (rd->se == se && !strcmp(rd->extra, extra)) return 1;
     snprintf(path, sizeof path, "%s/meta.txt", dir);
-    if (!spill(path, se->meta, se->metaBytes)) return 0;
+    if (!shapeMeta(se, path, extra)) return 0;
     rd->se = se;
+    snprintf(rd->extra, sizeof rd->extra, "%s", extra);
     // Another kernel's listing removed, so nothing lifts it as this one's (the built kernel needs none).
     if (rd->k != k) {
       snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
@@ -625,6 +634,7 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   runDirForget(rd);
   if (!accelLeanExport(o, dir, extra, withKernel)) return 0;
   rd->k = k;
+  snprintf(rd->extra, sizeof rd->extra, "%s", extra);
   if (se) {  // kept, its kernel not built yet: this launch's build marks it (`accelKernel`)
     rd->se = se;
     return 1;
@@ -636,16 +646,18 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   uint8_t *c0 = (uint8_t *)slurp(path, &n);
   snprintf(path, sizeof path, "%s/meta.txt", dir);
   char *meta = (char *)slurp(path, &mn);
-  if (!c0 || !meta || !accelParamBase(dir, &base) || base + o->paramBytes > n || strlen(extra) >= sizeof se->extra) {
+  // The ranges' lines as `accelLeanExport` handed them over, once in meta.txt; the lines around them kept.
+  char *at = meta ? strstr(meta, extra) : NULL;
+  if (!c0 || !at || strstr(at + 1, extra) || !accelParamBase(dir, &base) || base + o->paramBytes > n) {
     free(c0);
     free(meta);
     return 1;
   }
   se = calloc(1, sizeof *se);
   *se = (ShapeExport){.dev = gcur, .k = k, .paramBytes = o->paramBytes, .paramBase = base, .const0 = c0,
-                      .const0Bytes = n, .meta = meta, .metaBytes = mn};
+                      .const0Bytes = n, .metaHead = meta, .metaTail = strdup(at + strlen(extra))};
+  *at = 0;
   memcpy(se->shape, shape, sizeof shape);
-  snprintf(se->extra, sizeof se->extra, "%s", extra);
   const unsigned b = shapeBucket(gcur, k, shape);
   se->next = shapeExports[b];
   shapeExports[b] = se;
