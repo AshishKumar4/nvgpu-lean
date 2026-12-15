@@ -638,6 +638,7 @@ static CUresult describe(CUfunction f) {
   pthread_mutex_lock(&lock);
   const uint32_t mi = f->mod->index[gcur];
 #define FN_INFO(w) nvgpu_module_fn_info(lend(), mi, lean_mk_string(f->name), (w))
+#define FN_ATTR 0x80000000u  // the attributes' numbers, past any parameter's (`5 + 2i`, `6 + 2i`)
   const uint64_t pb = FN_INFO(0);
   if (!f->known && pb != UINT64_MAX) {
     f->paramBytes = (uint32_t)pb;
@@ -651,12 +652,13 @@ static CUresult describe(CUfunction f) {
     f->shared = (int)FN_INFO(2);
     f->regs = (int)FN_INFO(3);
     f->local = (int)FN_INFO(4);
-    f->maxThreads = (int)FN_INFO(1000);
-    for (int i = 0; i < 3; i++) f->cluster[i] = (int)FN_INFO(1001 + i);
-    f->sm = (int)FN_INFO(1004);
+    f->maxThreads = (int)FN_INFO(FN_ATTR + 0);
+    for (int i = 0; i < 3; i++) f->cluster[i] = (int)FN_INFO(FN_ATTR + 1 + i);
+    f->sm = (int)FN_INFO(FN_ATTR + 4);
     f->known = 1;
   }
 #undef FN_INFO
+#undef FN_ATTR
   pthread_mutex_unlock(&lock);
   return f->known ? CUDA_SUCCESS : resolve(f);
 }

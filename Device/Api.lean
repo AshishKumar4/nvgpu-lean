@@ -185,10 +185,11 @@ def moduleUnlisted (d : Device) (m : UInt32) (name : String) : String :=
 def moduleListing (d : Device) (m : UInt32) (sass : String) : Device :=
   { d with modules := d.modules.modify m.toNat (·.withListing sass) }
 
-/-- Function `name` of module `m`: the numbers `kernelInfo` (`what` below 1000) and `kernelAttr`
-(`1000 + what`) give for its kernel, from its ELF attributes alone, so a program's questions about a
+/-- Function `name` of module `m`: the numbers `kernelInfo` (`what` below `2 ^ 31`) and `kernelAttr`
+(`2 ^ 31 + what`) give for its kernel, from its ELF attributes alone, so a program's questions about a
 function it never launches list nothing; `2 ^ 64 - 1` where they need its code (it calls the
-module's device functions, whose registers count with its own) or the module has no such function. -/
+module's device functions, whose registers count with its own) or the module has no such function.
+(A parameter's numbers run past 1000: a Pallas kernel over many leaves takes 1661 parameters.) -/
 @[export nvgpu_module_fn_info]
 def moduleFnInfo (d : Device) (m : UInt32) (name : String) (what : UInt32) : UInt64 :=
   let unknown : UInt64 := 0 - 1
@@ -203,16 +204,18 @@ def moduleFnInfo (d : Device) (m : UInt32) (name : String) (what : UInt32) : UIn
       let prod : Option (Nat × Nat × Nat) → Nat := fun | some (x, y, z) => x * y * z | none => 0
       let (cx, cy, cz) := a.cluster.getD (0, 0, 0)
       let w := what.toNat
+      let attr := 2 ^ 31
       let v : Nat := match w with
         | 0 => paramBytes | 1 => params.size | 2 => shared | 3 => a.regs | 4 => loc
-        | 1000 => prod (a.reqThreads <|> a.maxThreads) | 1001 => cx | 1002 => cy | 1003 => cz
-        | 1004 => md.sm
         | _ =>
-          if w < 1000 then
+          if w ≥ attr then
+            match w - attr with
+            | 0 => prod (a.reqThreads <|> a.maxThreads) | 1 => cx | 2 => cy | 3 => cz | 4 => md.sm
+            | _ => 0
+          else
             match params[(w - 5) / 2]? with
             | some (off, size) => if (w - 5) % 2 == 0 then off else size
             | none => 0
-          else 0
       v.toUInt64
 
 /-- Module `m`'s data symbol `name`: `what` 0 its address, 1 its bytes; 0 if it has none. -/
