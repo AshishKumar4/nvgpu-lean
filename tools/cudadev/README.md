@@ -187,7 +187,9 @@ arguments. With `NVGPU_LEAN_LAUNCH_CACHE` in the environment a launch run before
 
 On a machine with a GPU of its own, `. nvgpu-lean/accel.sh TOOLS` before `env.sh` turns the
 accelerated mode on for that GPU: `NVGPU_LEAN_ACCEL` from its compute capability, the host's libcuda
-for the harness, and the pinned CUDA compiler tools installed once under `TOOLS`.
+for the harness, and the pinned CUDA compiler tools installed once under `TOOLS`: CUDA 13's, or where
+the host's driver is older than CUDA 13 (a 570.x driver is CUDA 12.8, and refuses CUDA 13's cubins as
+invalid images) CUDA 12.9's under `TOOLS/cuda12` (`NVGPU_LEAN_ACCEL_CUDA=12` or `13` picks one).
 
 A profiler finds the bundle's own libcupti (`cupti.c`, loaded under the names XLA's CUDA plugins open,
 `libcupti.so.13` and `.12`): `jax.profiler` traces and JAX's profile-guided latency estimator see each

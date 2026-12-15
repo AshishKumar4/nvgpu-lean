@@ -195,7 +195,8 @@ static uint64_t accelNvccId(void) {
 static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift, char *kdir, size_t kdirSize,
                                 char *cubin, size_t cubinSize) {
   const char *opt = accelOptimized() ? "" : "-Xcicc -O0";
-  uint64_t h = fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull);
+  // The compiler too: a cache shared by machines on CUDA 12 and 13 drivers (`accel.sh`) keeps each's cubins.
+  uint64_t h = fnv(accelArch(), strlen(accelArch()), accelNvccId());
   h = fnv(&threads, sizeof threads, h);
   h = fnv(opt, strlen(opt), h);
   const uint64_t sh = accelSources(lift);

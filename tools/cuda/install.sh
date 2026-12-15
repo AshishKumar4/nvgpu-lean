@@ -6,9 +6,38 @@
 # - CUPTI 13.0.85's headers (its libraries left out): the emulated device's libcupti is built against them.
 # Usage: tools/cuda/install.sh DEST. The tools land in DEST/bin, headers in DEST/include (CCCL in
 # DEST/include/cccl); nvcc finds both through DEST/bin/nvcc.profile and needs a host g++.
+# `tools/cuda/install.sh DEST 12`: CUDA 12.9.1's nvcc (12.9.86), runtime (12.9.79) and CCCL (12.9.27)
+# instead, NVIDIA's redistributable archives (no wheel carries CUDA 12's nvcc): the compiler a machine
+# whose driver is older than CUDA 13 (570.x: CUDA 12.8) loads cubins from (`accel.sh`); CUDA 13's
+# cubins are images such a driver refuses (CUDA_ERROR_INVALID_IMAGE).
 # The script itself needs curl, sha256sum and python3.
 set -eu
 dest=$1
+if [ "${2:-13}" = 12 ]; then
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  redist=https://developer.download.nvidia.com/compute/cuda/redist
+  mkdir -p "$dest"
+  for a in "cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-12.9.86-archive.tar.xz 7a1a5b652e5ef85c82b721d10672fc9a2dbaab44e9bd3c65a69517bf53998c35" \
+           "cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.9.79-archive.tar.xz 1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99" \
+           "cuda_cccl/linux-x86_64/cuda_cccl-linux-x86_64-12.9.27-archive.tar.xz 8b1a5095669e94f2f9afd7715533314d418179e9452be61e2fde4c82a3e542aa"; do
+    set -- $a
+    f="$tmp/$(basename "$1")"
+    curl -fsSL --retry 6 --retry-delay 10 --retry-all-errors -o "$f" "$redist/$1"
+    echo "$2  $f" | sha256sum -c --quiet
+    python3 -c 'import sys, tarfile
+t = tarfile.open(sys.argv[1])
+t.extractall(sys.argv[2], **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))' "$f" "$tmp/x"
+    cp -R "$tmp/x/$(basename "$1" .tar.xz)/." "$dest/"
+  done
+  [ -e "$dest/lib64" ] || ln -s lib "$dest/lib64"
+  # nvcc.profile reads headers and libraries under targets/x86_64-linux, the toolkit's layout.
+  mkdir -p "$dest/targets" && { [ -e "$dest/targets/x86_64-linux" ] || ln -s .. "$dest/targets/x86_64-linux"; }
+  chmod -R a+rX "$dest"
+  find "$dest/bin" "$dest/nvvm/bin" -type f -exec chmod a+x {} +
+  "$dest/bin/nvcc" --version | tail -1
+  exit 0
+fi
 pypi=https://files.pythonhosted.org/packages
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

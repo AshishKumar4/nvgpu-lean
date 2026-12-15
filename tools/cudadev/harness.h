@@ -49,7 +49,8 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
   }
   char cmd[4096], log[700];
   const uint64_t sh = accelSources(lift);
-  uint64_t h = fnv(&sh, sizeof sh, fnv(accelArch(), strlen(accelArch()), 1469598103934665603ull));
+  // The compiler's identity too: its runtime, linked in, needs a driver of its CUDA version (`accel.sh`).
+  uint64_t h = fnv(&sh, sizeof sh, fnv(accelArch(), strlen(accelArch()), accelNvccId()));
   snprintf(sdir, sdirSize, "%s/accel/harness-%016llx", cacheDir, (unsigned long long)h);
   snprintf(bin, binSize, "%s/lift-run", sdir);
   struct stat st;
