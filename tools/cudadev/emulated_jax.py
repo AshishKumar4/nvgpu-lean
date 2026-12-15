@@ -4,7 +4,7 @@ under its env.sh, tools/cudadev/bundle.sh), or `defaults` and `ready` called by 
 
 What it does:
 - the environment's defaults for the emulated device (`defaults`): no autotuning, no collective
-  rendezvous timeouts, no CUDA constraint check, no ragged all-to-all barrier kernel;
+  rendezvous timeouts, no CUDA constraint check, no one-shot ragged all-to-all kernel;
 - when JAX looks for NVIDIA device nodes (`jax._src.hardware_utils`), the driver's state file standing
   for one, and the emulated NCCL loaded before XLA dlopens its own (`ready`);
 - the emulated device's libcupti loaded as the process starts (`profiler`).
@@ -33,13 +33,17 @@ def defaults() -> None:
                     "xla_gpu_executable_terminate_timeout", "xla_gpu_executable_warn_stuck_timeout"):
         if timeout not in flags:
             flags += f" --{timeout}=86400"
-    # XLA's ragged all-to-all (jaxlib 0.12's, by default) ends its one-shot kernel with a barrier kernel on
-    # every device that spins until its peers' have signalled through an NCCL window: the devices run one
-    # kernel at a time between them, so the first would spin forever. Without it XLA's one-shot kernel
-    # synchronizes the devices through the host instead.
-    barrier = "xla_gpu_experimental_ragged_all_to_all_use_barrier_with_nccl"
-    if barrier not in flags and _jaxlib_at_least(0, 12):
-        flags += f" --{barrier}=false"
+    # XLA's ragged all-to-all runs as NCCL's collectives, not as its one-shot kernel: that kernel's devices
+    # meet in a barrier kernel each runs, spinning until its peers' have signalled (MultiGpuBarrierKernel,
+    # or through an NCCL window), and the devices run one kernel at a time between them, so the first
+    # would spin forever (an expert-parallel step did, 30 minutes). XLA refuses NCCL's sends and receives
+    # for it unless they are allowed.
+    if _jaxlib_at_least(0, 12):
+        for flag, value in (("xla_gpu_unsupported_use_ragged_all_to_all_one_shot_kernel", "false"),
+                            ("xla_gpu_experimental_ragged_all_to_all_use_barrier_with_nccl", "false"),
+                            ("xla_gpu_allow_ragged_all_to_all_nccl_send_recv_fallback", "true")):
+            if flag not in flags:
+                flags += f" --{flag}={value}"
     os.environ["XLA_FLAGS"] = flags.strip()
 
 

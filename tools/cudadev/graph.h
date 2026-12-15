@@ -436,17 +436,16 @@ CUresult CUDAAPI cuGraphBatchMemOpNodeSetParams(CUgraphNode n, const CUDA_BATCH_
 CUresult CUDAAPI cuGraphConditionalHandleCreate(CUgraphConditionalHandle *h, CUgraph g, CUcontext c,
                                                 unsigned int dflt, unsigned int flags) {
   NEED_INIT();
-  (void)c;
+  // The word in the memory of the context's device, whose kernels set it, not of the calling thread's
+  // current one: a lifted kernel reaches its own device's memory alone (the accelerated mode's harness).
+  const int was = gpuEnter(c ? c->device : -1);
   CUdeviceptr word;
   CUresult r = allocRange(&word, 4, ALLOC_ALIGN, 0);
-  if (r != CUDA_SUCCESS) return r;
   // Without ASSIGN_DEFAULT the value is undefined until a kernel sets it: zero here.
   unsigned v = flags & CU_GRAPH_COND_ASSIGN_DEFAULT ? dflt : 0;
-  r = devWrite(word, &v, 4);
-  if (r != CUDA_SUCCESS) {
-    freeRange(word, 0);
-    return r;
-  }
+  if (r == CUDA_SUCCESS && (r = devWrite(word, &v, 4)) != CUDA_SUCCESS) freeRange(word, 0);
+  gpuLeave(was);
+  if (r != CUDA_SUCCESS) return r;
   g->conds = realloc(g->conds, sizeof *g->conds * (g->nconds + 1));
   g->conds[g->nconds++] = (Cond){word, graphMemory(word), dflt, (flags & CU_GRAPH_COND_ASSIGN_DEFAULT) != 0};
   *h = (CUgraphConditionalHandle)word;
