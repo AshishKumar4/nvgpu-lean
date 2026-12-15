@@ -744,6 +744,7 @@ struct CUgraphExec_st {
   CUgraph graph;
   Completion *last;  // every launch follows the preceding one, including on other streams
   int refs;  // the handle and every launch of it not yet run (atomic)
+  unsigned char prebuilt[MAX_GPUS];  // its kernels queued for the background builds on a device (`accelPrebuildGraph`)
 };
 
 static void execRetain(CUgraphExec e) { __atomic_add_fetch(&e->refs, 1, __ATOMIC_RELAXED); }
@@ -903,7 +904,12 @@ static CUresult runGraph(CUgraph g) {
   free(o);
   return r;
 }
+static void accelPrebuildGraph(CUgraph g);  // accel.h
 static CUresult runExec(Op *o) {
+  if (o->exec && !o->exec->prebuilt[gcur]) {
+    o->exec->prebuilt[gcur] = 1;
+    accelPrebuildGraph(o->graph);
+  }
   CUresult r = resetConds(o->graph);
   // Timed: the graph's launch costs the device an empty graph's launch before its first node
   // (`Device.graphStartOf`), once, its kernels' own gaps then as eager launches'.

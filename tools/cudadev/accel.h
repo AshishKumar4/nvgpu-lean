@@ -406,61 +406,6 @@ static int accelJobs(void) {
 static int accelSimulated(const char *name);
 static const char *accelScratch(void);
 
-// `f`'s module's other kernels queued for the background builds (above), at its first accelerated
-// launch on this device (the lock held: each kernel's listing exported here, by the device).
-static void accelPrebuild(CUfunction f) {
-  CUmodule m = f->mod;
-  if (m->prebuilt[gcur]) return;
-  m->prebuilt[gcur] = 1;
-  const char *lift = getenv("NVGPU_LEAN_LIFT");
-  const int jobs = accelJobs();
-  if (jobs <= 0 || !lift) return;
-  accelNvccId();
-  // In the order the program asked for them (`funcs` holds the last first), as it likely launches them.
-  size_t n = 0;
-  for (CUfunction g = m->funcs; g; g = g->next) n++;
-  CUfunction *fs = malloc(n * sizeof *fs);
-  if (!fs) return;
-  size_t i = n;
-  for (CUfunction g = m->funcs; g; g = g->next) fs[--i] = g;
-  for (i = 0; i < n; i++) {
-    CUfunction g = fs[i];
-    const int k = g->k[gcur];
-    const unsigned threads = (unsigned)g->maxThreads;
-    if (g == f || k < 0 || threads == 0 || threads > 1024 || accelSimulated(g->name)) continue;
-    char dir[600], kdir[600], cubin[700], path[700];
-    snprintf(dir, sizeof dir, "%s/nvgpu-lean-run-%d-pre%d-%d", accelScratch(), (int)getpid(), gcur, k);
-    if (mkdirs(dir) != 0) continue;
-    // The kernel's listing: a launch of it of one CTA exported (the listing is the kernel's alone).
-    enterLean();
-    lean_object *msg = ioValue(nvgpu_launch_export(lend(), (uint32_t)k, 1, 1, 1, threads, 1, 1, 1, 1, 1, 0,
-                                                   lean_alloc_sarray(1, 0, 0), lean_mk_string(dir),
-                                                   lean_mk_string(""), 1, lean_io_mk_world()));
-    const int exported = msg && lean_string_size(msg) == 1;
-    if (msg) lean_dec(msg);
-    struct stat st;
-    const uint64_t kh = exported ? accelKernelDigest(gcur, k, dir) : 0;
-    const uint64_t h =
-        exported ? accelCubinPaths(kh, threads, lift, accelOptimized(), kdir, sizeof kdir, cubin, sizeof cubin) : 0;
-    snprintf(path, sizeof path, "%s/failed", kdir);
-    pthread_mutex_lock(&buildLock);
-    if (!exported || stat(cubin, &st) == 0 || stat(path, &st) == 0 || buildFind(h)) {
-      pthread_mutex_unlock(&buildLock);
-      accelRemove(dir);
-      continue;
-    }
-    Build *b = calloc(1, sizeof *b);
-    *b = (Build){.h = h, .kh = kh, .threads = threads, .optimized = accelOptimized(), .name = strdup(g->name),
-                 .dir = strdup(dir)};
-    buildQueue(b, jobs);
-    pthread_mutex_unlock(&buildLock);
-  }
-  free(fs);
-}
-
-static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, const char *kdir,
-                          const char *cubin);
-
 // Each launched kernel's cubin as resolved, by device, kernel and block size: a launch of one takes it
 // from here, without the cache's paths, digests or a stat (171 000 launches of a frontier fit spent 0.1 to
 // 0.3 ms each on them). An -O0 one is looked at again for its optimized build when a background build
@@ -482,6 +427,88 @@ static KernelCubin **kernelCubinAt(int dev, int k, unsigned threads) {
   while (*e && !((*e)->dev == dev && (*e)->k == k && (*e)->threads == threads)) e = &(*e)->next;
   return e;
 }
+
+// Kernel `g` at `threads` a block queued for the background builds (the lock held), unless its cubin
+// is built, failed or queued: its listing exported here by the device (a launch of it of one CTA; the
+// listing is the kernel's alone). `jobs` the workers there may be.
+static void accelPrebuildOne(CUfunction g, unsigned threads, int jobs) {
+  const char *lift = getenv("NVGPU_LEAN_LIFT");
+  const int k = g->k[gcur];
+  if (k < 0 || threads == 0 || threads > 1024 || accelSimulated(g->name)) return;
+  pthread_mutex_lock(&buildLock);
+  const int known = *kernelCubinAt(gcur, k, threads) != NULL;
+  pthread_mutex_unlock(&buildLock);
+  if (known) return;
+  char dir[600], kdir[600], cubin[700], path[700];
+  snprintf(dir, sizeof dir, "%s/nvgpu-lean-run-%d-pre%d-%d-%u", accelScratch(), (int)getpid(), gcur, k, threads);
+  if (mkdirs(dir) != 0) return;
+  enterLean();
+  lean_object *msg = ioValue(nvgpu_launch_export(lend(), (uint32_t)k, 1, 1, 1, threads, 1, 1, 1, 1, 1, 0,
+                                                 lean_alloc_sarray(1, 0, 0), lean_mk_string(dir),
+                                                 lean_mk_string(""), 1, lean_io_mk_world()));
+  const int exported = msg && lean_string_size(msg) == 1;
+  if (msg) lean_dec(msg);
+  struct stat st;
+  const uint64_t kh = exported ? accelKernelDigest(gcur, k, dir) : 0;
+  const uint64_t h =
+      exported ? accelCubinPaths(kh, threads, lift, accelOptimized(), kdir, sizeof kdir, cubin, sizeof cubin) : 0;
+  snprintf(path, sizeof path, "%s/failed", kdir);
+  pthread_mutex_lock(&buildLock);
+  if (!exported || stat(cubin, &st) == 0 || stat(path, &st) == 0 || buildFind(h)) {
+    pthread_mutex_unlock(&buildLock);
+    accelRemove(dir);
+    return;
+  }
+  Build *b = calloc(1, sizeof *b);
+  *b = (Build){.h = h, .kh = kh, .threads = threads, .optimized = accelOptimized(), .name = strdup(g->name),
+               .dir = strdup(dir)};
+  buildQueue(b, jobs);
+  pthread_mutex_unlock(&buildLock);
+}
+
+// `f`'s module's other kernels queued for the background builds (above), at its first accelerated
+// launch on this device (the lock held).
+static void accelPrebuild(CUfunction f) {
+  CUmodule m = f->mod;
+  if (m->prebuilt[gcur]) return;
+  m->prebuilt[gcur] = 1;
+  const int jobs = accelJobs();
+  if (jobs <= 0 || !getenv("NVGPU_LEAN_LIFT")) return;
+  accelNvccId();
+  // In the order the program asked for them (`funcs` holds the last first), as it likely launches them.
+  size_t n = 0;
+  for (CUfunction g = m->funcs; g; g = g->next) n++;
+  CUfunction *fs = malloc(n * sizeof *fs);
+  if (!fs) return;
+  size_t i = n;
+  for (CUfunction g = m->funcs; g; g = g->next) fs[--i] = g;
+  for (i = 0; i < n; i++)
+    if (fs[i] != f) accelPrebuildOne(fs[i], (unsigned)fs[i]->maxThreads, jobs);
+  free(fs);
+}
+
+// A graph's kernels queued for the background builds as its launch starts (the lock not held; taken
+// here), each at its node's block size: a program's first launch of a captured step (XLA's command
+// buffers) otherwise built its kernels one at a time as each node came, the background workers idle.
+static void accelPrebuildGraph(CUgraph g) {
+  const int jobs = accelJobs();
+  if (!accelArch() || jobs <= 0 || !getenv("NVGPU_LEAN_LIFT")) return;
+  for (size_t i = 0; i < g->n; i++) {
+    CUgraphNode n = g->nodes[i];
+    if (n->child) accelPrebuildGraph(n->child);
+    for (unsigned b = 0; b < n->nbodies; b++) accelPrebuildGraph(n->bodies[b]);
+    Op *o = n->op;
+    if (!n->enabled || !o || o->kind != OP_KERNEL || !o->f) continue;
+    if (o->f->k[gcur] < 0 && resolve(o->f) != CUDA_SUCCESS) continue;
+    pthread_mutex_lock(&lock);
+    accelNvccId();
+    accelPrebuildOne(o->f, o->block[0] * o->block[1] * o->block[2], jobs);
+    pthread_mutex_unlock(&lock);
+  }
+}
+
+static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, const char *kdir,
+                          const char *cubin);
 
 // An -O0 kernel's launch counted (the lock held): at the `accelTier`-th, its optimized build queued from its
 // lifted source (keyed by its -O0 key with the top bit flipped, apart from that build's own); its
