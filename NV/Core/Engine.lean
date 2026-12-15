@@ -488,6 +488,15 @@ private structure Sm where
   next : Nat := 0
   deriving Inhabited
 
+/-- The warps' slots out of `sm`, which keeps an empty array (not inlined: see `NV.takeAt`). -/
+@[noinline] private def Sm.detachSlots (sm : Sm) : Array Slot × Sm := (sm.slots, { sm with slots := #[] })
+
+/-- Slot `k` of `sm` out of it (its place empty), and `sm`, so the slot changes in place. -/
+@[inline] private def Sm.takeSlot (sm : Sm) (k : Nat) : Slot × Sm :=
+  let (slots, sm) := sm.detachSlots
+  let (s, slots) := takeAt slots k default
+  (s, { sm with slots })
+
 /-- A memory request in flight: its response goes to warp `slot` of SM `sm`. -/
 private structure MemWb where
   sm : Nat
@@ -1010,10 +1019,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
     wbs := {}
     let some (_, d, h) := h0.pop? | break
     wbs := h
-    let mut sm := sms[d.sm]!
-    sms := sms.set! d.sm default
-    let s := sm.slots[d.slot]!
-    sm := { sm with slots := sm.slots.set! d.slot default }
+    let (sm0, sms0) := takeAt sms d.sm default
+    sms := sms0
+    let mut sm := sm0
+    let (s0, sm0) := sm.takeSlot d.slot
+    sm := sm0
+    let s := s0
     match d.ev with
     | .late env m pc at_ land =>
       match (ops[pc]!).run env s.w m with
@@ -1074,8 +1085,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       let o := d.origin
       -- A code line from the L2: into the SM's caches, and the warps waiting to fetch look again.
       if let some line := sms[o.sm]!.codeReqs.get? d.id then
-        let sm := sms[o.sm]!
-        sms := sms.set! o.sm default
+        let (sm0, sms0) := takeAt sms o.sm default
+        sms := sms0
+        let sm := sm0
         let (code, r) := refill sm.code line sm.code.size d.at_ epoch sm.codeShared
         let slots := sm.slots.map fun w =>
           if w.why == .fetch && w.readyAt ≥ pendingAt then { w with readyAt := r } else w
@@ -1083,10 +1095,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
                                        codeRefills := sm.codeRefills + (if sm.code.size ≥ 2 then 1 else 0),
                                        codeReqs := sm.codeReqs.erase d.id, next := min sm.next r }
         continue
-      let mut sm := sms[o.sm]!
-      sms := sms.set! o.sm default
-      let mut s := sm.slots[o.slot]!
-      sm := { sm with slots := sm.slots.set! o.slot default }
+      let (sm0, sms0) := takeAt sms o.sm default
+      sms := sms0
+      let mut sm := sm0
+      let (s0, sm0) := sm.takeSlot o.slot
+      sm := sm0
+      let mut s := s0
       if d.fence then s := { s with atFence := false, readyAt := max s.readyAt d.at_ }
       else if let some mw := memWbs.get? d.id then
         memWbs := memWbs.erase d.id
@@ -1157,10 +1171,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       traces := traces.modify key fun wt => { wt with evs := wt.evs.set! ix ev }
       landedIds := landedIds.insert (key, land)
     | .release si slot b at_ =>
-      let mut sm := sms[si]!
-      sms := sms.set! si default
-      let mut s := sm.slots[slot]!
-      sm := { sm with slots := sm.slots.set! slot default }
+      let (sm0, sms0) := takeAt sms si default
+      sms := sms0
+      let mut sm := sm0
+      let (s0, sm0) := sm.takeSlot slot
+      sm := sm0
+      let mut s := s0
       if let some i := s.sb[b.val]!.findIdx? (· ≥ pendingAt) then
         s := { s with sb := s.sb.modify b.val (·.set! i at_) }
       if s.readyAt ≥ pendingAt then s := { s with readyAt := at_ }
@@ -1174,8 +1190,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
   -- Issue on every SM that can.
   for si in #[focus] do
     if sms[si]!.resident == 0 || sms[si]!.next > t then continue
-    let mut sm := sms[si]!
-    sms := sms.set! si default
+    let (sm0, sms0) := takeAt sms si default
+    sms := sms0
+    let mut sm := sm0
     let mut issued := false
     let mut wake : Nat := t + never
     for q in [0:smsps] do
@@ -1278,8 +1295,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       for i in cands do
         if i != pick then
           sm := { sm with slots := sm.slots.modify i fun (w : Slot) => { w with why := .notSelected } }
-      let mut s := sm.slots[pick]!
-      sm := { sm with slots := sm.slots.set! pick default }
+      let (s0, sm0) := sm.takeSlot pick
+      sm := sm0
+      let mut s := s0
       -- The cycles since the warp's last issue go to the reason that held it last.
       let held := s.why
       if let some li := s.lastIssue then
@@ -1809,8 +1827,8 @@ private def runGroup (kit : Kit) (ids : Array Nat) (stop : Nat) (sms : Array Sm)
   let mut states := states
   for j in [0:ids.size] do
     -- Taken from the array, so its fields are the step's alone.
-    let st0 := states[j]!
-    states := states.set! j default
+    let (st0, rest) := takeAt states j default
+    states := rest
     let mut st := { st0 with sms, mem }
     sms := #[]; mem := default
     -- Each step moves the SM's time forward; the bound only guards a defect.
@@ -1937,8 +1955,9 @@ private def Worker.step (kit : Kit) (w : Worker) (cmd : Cmd) : Except String (Wo
       let members := ((sms[si]!.bySmsp.foldl (· ++ ·) #[]).qsort (· < ·)).filter fun i =>
         clusterOfDims sms[si]!.slots[i]!.env.ctx kit.cluster == cid
       if members.isEmpty then continue
-      let mut sm := sms[si]!
-      sms := sms.set! si default
+      let (sm0, sms0) := takeAt sms si default
+      sms := sms0
+      let mut sm := sm0
       let mut woke := false
       for i in members do
         let x := sm.slots[i]!
@@ -1952,8 +1971,9 @@ private def Worker.step (kit : Kit) (w : Worker) (cmd : Cmd) : Except String (Wo
   -- The master's placements (it registered them with the L2 side and the directory already).
   for (si, id, start) in cmd.placements do
     let j := ids.idxOf si
-    let sm := sms[si]!
-    sms := sms.set! si default
+    let (sm0, sms0) := takeAt sms si default
+    sms := sms0
+    let sm := sm0
     let tr := runs[j]!.traces
     runs := runs.modify j fun r => { r with traces := {} }
     let (sm, m', tr) := placeCta kit sm mem si id start tr
@@ -2014,8 +2034,8 @@ private def inlinePool : Pool Id (Kit × Array Worker) where
     let mut ws := ws
     let mut reps := #[]
     for i in [0:ws.size] do
-      let w := ws[i]!
-      ws := ws.set! i default
+      let (w, rest) := takeAt ws i default
+      ws := rest
       match Worker.step kit w cmds[i]! with
       | .error e => reps := reps.push (.error e)
       | .ok (w', rep) => ws := ws.set! i w'; reps := reps.push (.ok rep)

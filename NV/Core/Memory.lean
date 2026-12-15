@@ -1,5 +1,6 @@
 import NV.Core.Memory.Sm
 import NV.Core.Memory.L2
+import NV.Core.Take
 
 /-!
 # The memory system
@@ -149,13 +150,10 @@ then `m.sms.set! i default`, the compiler may move the `set!` past the change (n
 depends on it), so the change ran on a side the array still held, and every array it touched was
 copied: on the GPU-scale launches most of the run's time was those copies and their frees. The two
 steps below are not inlined, so what follows them sees their results only: the array out of the
-record, then the side out of the array. -/
+record, then the side out of the array (`NV.takeAt`). -/
 
 /-- The SMs' sides out of `m`, which keeps an empty array. -/
 @[noinline] private def detachSms (m : MemSys) : Array SmMem × MemSys := (m.sms, { m with sms := #[] })
-
-/-- Element `i` of `a` out of it, `v` in its place. -/
-@[noinline] private def takeAt {α : Type} (a : Array α) (i : Nat) (v : α) : α × Array α := a.swapAt! i v
 
 /-- SM `sm`'s side out of `m` (its place empty), and `m`. -/
 @[inline] private def takeSm (m : MemSys) (sm : Nat) : SmMem × Array SmMem × MemSys :=
