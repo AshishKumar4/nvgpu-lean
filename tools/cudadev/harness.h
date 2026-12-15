@@ -94,7 +94,9 @@ static int accelServer(void) {
   }
   // Never this library: the harness runs on the host's own driver.
   const char *libs = getenv("NVGPU_LEAN_ACCEL_LIBRARY_PATH");
-  snprintf(cmd, sizeof cmd, "exec env -u LD_PRELOAD LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
+  // A profiling timer the process runs (an LD_PRELOADed sampler's ITIMER_PROF) outlives exec, and SIGPROF's
+  // default ends the harness: ignored, which exec keeps.
+  snprintf(cmd, sizeof cmd, "trap '' PROF; exec env -u LD_PRELOAD LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
            libs ? libs : "", bin, sdir);
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
