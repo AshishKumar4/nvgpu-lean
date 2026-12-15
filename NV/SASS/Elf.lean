@@ -101,7 +101,9 @@ structure Attr where
 def setAttr (a : Attrs) (att : Attr) : Attrs :=
   let v := att.value
   match att.name with
-  | "EIATTR_KPARAM_INFO" =>
+  -- `_V2`: the same fields, as ptxas 12.9 writes them for a Pallas kernel of 1661 parameters; read as
+  -- none, its parameters were zeros.
+  | "EIATTR_KPARAM_INFO" | "EIATTR_KPARAM_INFO_V2" =>
     let fs := fields v
     let get (k : String) : Option Nat := (fs.lookup k).bind num?
     match get "Ordinal", get "Offset", get "Size" with
