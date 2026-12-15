@@ -360,7 +360,7 @@ private def dropCopies (m : L2Mem) (x : LineReq) : L2Mem := Id.run do
 /-- Perform the request's lanes on the request machine, keeping their answers. -/
 private def performLanes (m : L2Mem) (id : Nat) : Except String L2Mem := do
   let y := m.txns[id]!
-  if y.x.lanes.isEmpty then return { m with txns := m.txns.modify id ({ · with resp := #[] }) }
+  if y.x.lanes.isEmpty then return { m with txns := m.txns.modify id fun x => { x with resp := #[] } }
   let some (slot, rid) := m.keys.get? y.x.key | throw s!"request {repr y.x.key} is not in flight"
   -- Its lanes to the request machine together (`Flat.deliverLanes`: one after another).
   let (m, f) := m.takeFlat
@@ -400,7 +400,7 @@ private def copyStage (m : L2Mem) (t id cs : Nat) : Except String L2Mem := do
     m ← m.performLanes id
     return m.push sLast (.ret id)
   let (_, last, m') := m.take .farOut sLast y.x.bytes
-  m := { m' with txns := m'.txns.modify id ({ · with forwarded := true }),
+  m := { m' with txns := m'.txns.modify id fun x => { x with forwarded := true },
                  copyFill := m'.copyFill.insert key (coming ||| y.x.sectors, leaders + 1, waiting),
                  counters := { m'.counters with l2FarSectors := m'.counters.l2FarSectors + n } }
   return m.push (last + c.out[1]! - c.out[0]!) (.slice id)
@@ -546,7 +546,7 @@ def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (s
     match m.events.minKey? with
     | some at_ => if at_ ≥ stop then break
     | none => break
-    let (h, m0) := takeField m (·.events) ({ · with events := {} })
+    let (h, m0) := takeField m (·.events) fun x => { x with events := {} }
     let some (at_, e, h) := h.pop? | break
     m ← { m0 with events := h }.step at_ e
   return ({ m with outbox := #[] }, m.outbox)

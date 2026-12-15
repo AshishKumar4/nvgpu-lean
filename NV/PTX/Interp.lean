@@ -188,7 +188,7 @@ def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) 
   -- linearly, it is updated in place rather than copied a page at a time.
   match r.space with
   | .global =>
-    let (s, m) := takeField m (·.global) ({ · with global := default })
+    let (s, m) := takeField m (·.global) fun x => { x with global := default }
     let (s, out) ← s.perform r 0
     return ({ m with global := s }, out)
   | .const _ =>
