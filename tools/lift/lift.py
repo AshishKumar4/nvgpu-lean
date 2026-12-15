@@ -2343,6 +2343,76 @@ def emit(i):
     return body.replace("__EXEC__", "act")
 
 
+# Where lanes a forward branch split meet again. The simulator runs a warp's lanes at its lowest
+# pc first, all of those at it together (`NV.SASS.Warp`), so lanes a forward branch sent ahead wait
+# at its target for the others, which run on to it, and go on with them as one; ptxas marks no such
+# join when it takes the branch as uniform (`@!P0 BRA.U` over an elected lane's block, Mosaic GPU's
+# kernels), and the host GPU ran the two sets apart past it: a whole-warp `ldmatrix` there found
+# half the warp (`FAULT` 32, dew_tgmm in test_gpu_training). Where every path on from the branch
+# reaches its target forward, waiting for nothing and leaving no lane behind, the lifted kernel
+# keeps the warp's lanes at the branch (`_jn<pc>`) and rejoins them at the target.
+JOIN_STOPS = {"EXIT", "RET", "CALL", "BRX", "JMX", "KILL", "BPT", "BAR", "BREAK", "BMOV", "WARPSYNC",
+              "ENDCOLLECTIVE", "NANOSLEEP", "UCGABAR_ARV", "UCGABAR_WAIT", "WARPGROUP"}
+
+
+def lane_split(i):
+    """Whether branch `i` may send a warp's lanes apart: a per-lane predicate (not `PT`) chooses it."""
+    if i["op"] != "BRA" or {"DIV", "ANY"} & set(i["mods"]):
+        return False
+    g = i["guard"]
+    per_lane = lambda r: r["f"] == "p" and r["i"] != 7
+    return bool(g and per_lane(g["r"])) or any(is_pred(o) and per_lane(o["r"]) for o in i["ops"])
+
+
+def rejoins(prog, at, bodies, k):
+    """Whether every path from branch `prog[k]`'s next instruction reaches its target forward, within
+    the instructions between them, waiting at no barrier (the lanes sent ahead wait at the target)
+    and leaving none behind (no exit, no call, no loop, a convergence barrier only its own)."""
+    s, t = prog[k]["pc"], prog[k]["ops"][-1]["pc"]
+    seen, todo, opened, closed = set(), [k + 1], set(), set()
+    while todo:
+        j = todo.pop()
+        if j >= len(prog):
+            return False
+        i = prog[j]
+        pc = i["pc"]
+        if pc == t or j in seen:
+            continue
+        if not s < pc < t:
+            return False
+        seen.add(j)
+        op, body = i["op"], bodies[pc]
+        if op == "BRA":
+            o = i["ops"][-1]
+            if o["k"] != "target" or o["pc"] <= pc or o["pc"] not in at or "DIV" in i["mods"]:
+                return False
+            todo.append(at[o["pc"]])
+            if i["guard"] or any(is_pred(x) for x in i["ops"]):
+                todo.append(j + 1)
+            continue
+        if op == "BSSY":
+            opened.add(i["ops"][0]["r"]["i"])
+        elif op == "BSYNC":
+            closed.add(i["ops"][0]["r"]["i"])
+        elif op in JOIN_STOPS or (op == "SYNCS" and "PHASECHK" in i["mods"]) or \
+                any(w in body for w in ("__syncwarp", "barrier", "helpCta", "LIFT_EXIT", "goto ", "Wait")):
+            return False
+        todo.append(j + 1)
+    return closed <= opened
+
+
+def joins(prog, bodies):
+    """The forward branches whose lanes rejoin at their targets (`rejoins`): target pc to branch pcs."""
+    at = {i["pc"]: k for k, i in enumerate(prog)}
+    out = {}
+    for k, i in enumerate(prog):
+        o = i["ops"][-1] if i["ops"] else None
+        if lane_split(i) and o and o["k"] == "target" and o["pc"] > i["pc"] and o["pc"] in at and \
+                rejoins(prog, at, bodies, k):
+            out.setdefault(o["pc"], []).append(i["pc"])
+    return out
+
+
 def uniform_registers(node):
     """Every uniform register index `node` (an instruction's JSON, or a list of them) names, `URZ` aside."""
     if isinstance(node, dict):
@@ -2379,16 +2449,26 @@ def main():
                                   if (t := (i["pc"] + 16 + (w - (1 << 32) if w >> 31 else w) + off) % (1 << 64)) in pcs}
     targets = ({o["pc"] for i in prog for o in i["ops"] if o["k"] == "target"} | RET_SITES
                | {t for s in BRX_SITES.values() for t in s})
-    out = []
+    bodies = {}
     errors = []
     for i in prog:
         try:
-            body = emit(i)
+            bodies[i["pc"]] = emit(i)
         except Lift as e:
             errors.append(str(e))
+    meets = joins(prog, bodies) if not errors else {}
+    kept = sorted({s for ss in meets.values() for s in ss})
+    out = []
+    for i in prog:
+        pc = i["pc"]
+        if pc not in bodies:
             continue
-        lab = f"L_{i['pc']:x}: TRACE({i['pc']:#x}u); " if i["pc"] in targets else ""
-        out.append(f"  {lab}{body} // {i['pc']:#06x} {i['op']}{''.join('.' + m for m in i['mods'])}")
+        body = f"_jn{pc:x} = act; {bodies[pc]}" if pc in kept else bodies[pc]
+        # The innermost branch's lanes first: a lane sent ahead by an outer one is not among them.
+        join = "".join(f"if (_jn{s:x}) {{ const uint32_t _m = _jn{s:x} & LIVE; _jn{s:x} = 0u; __syncwarp(_m); act = _m; }} "
+                       for s in sorted(meets.get(pc, ()), reverse=True))
+        lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
+        out.append(f"  {lab}{join}{body} // {pc:#06x} {i['op']}{''.join('.' + m for m in i['mods'])}")
     if errors:
         seen = sorted(set(e.split(' at ')[0] for e in errors))
         raise Lift(f"{len(errors)} instructions not lifted; forms: " + "; ".join(seen[:40]) + "\n" + "\n".join(errors[:20]))
@@ -2413,6 +2493,8 @@ def main():
     print(f"constexpr uint32_t PARAM_BASE = {meta['paramBase']}u, PARAM_BYTES = {meta['paramBytes']}u;")
     print("extern \"C\" __global__ void __launch_bounds__(LIFT_THREADS, 1) lifted(Ctx ctx0) {")
     print("  PROLOGUE")
+    if kept:
+        print("  uint32_t " + ", ".join(f"_jn{s:x} = 0u" for s in kept) + ";")
     print("\n".join(out))
     print("  EPILOGUE")
     print("}")
