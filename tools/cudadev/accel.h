@@ -217,19 +217,23 @@ static int accelBuild(const char *name, const char *dir, unsigned threads, const
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
   const int optimized = accelOptimized();
   const char *opt = optimized ? "" : "-Xcicc -O0";
-  char cmd[4096], log[700], path[700], what[400];
-  snprintf(cmd, sizeof cmd, "mkdir -p '%s'", kdir);
+  char cmd[4096], log[760], path[760], what[400], work[700];
+  // Built in a directory of its own (`uniq`), published by rename: a cache shared by processes and
+  // machines (a fleet's filesystem) never shows another builder's half-written source, PTX or cubin.
+  snprintf(work, sizeof work, "%s/w.%s", kdir, uniq());
+  snprintf(cmd, sizeof cmd, "mkdir -p '%s'", work);
   if (system(cmd) != 0) {
-    if (!quiet) note("cannot create %s", kdir);
+    if (!quiet) note("cannot create %s", work);
     return 0;
   }
-  snprintf(log, sizeof log, "%s/build.log", kdir);
+  snprintf(log, sizeof log, "%s/build.log", work);
+  int ok = 0;
   // The lift: the kernel as CUDA (lifted.cu). A refusal (its `lift:` line) is kept: a kernel this key
   // failed to lift fails again at once (`accelCubin`), its build.log saying why.
   snprintf(cmd, sizeof cmd,
            "{ cp '%s/mufu_tables.cuh' '%s/' 2>/dev/null || python3 '%s/lift.py' --tables '%s/mufu_tables.cuh'; } && "
            "python3 '%s/lift.py' --threads %u '%s/kernel.jsonl' > '%s/lifted.cu'",
-           lift, kdir, lift, kdir, lift, threads, dir, kdir);
+           lift, work, lift, work, lift, threads, dir, work);
   snprintf(what, sizeof what, "lifting kernel %s", name);
   if (!accelRun(quiet ? NULL : what, cmd, log)) {
     FILE *lg = fopen(log, "r");
@@ -242,59 +246,60 @@ static int accelBuild(const char *name, const char *dir, unsigned threads, const
       FILE *mark = fopen(path, "w");
       if (mark) fclose(mark);
     }
-    return 0;
+    goto done;
   }
-  // The compile, kept by what it compiles (the lifted source, the runtime it includes, the target,
-  // the flags and the compiler) under accel/cubins: a lifter change that leaves a kernel's CUDA as it was
-  // recompiles nothing, where a key of the lifter's sources recompiled every kernel.
-  uint64_t c = fnv(accelArch(), strlen(accelArch()), accelNvccId());
-  c = fnv(opt, strlen(opt), fnv(flags, strlen(flags), c));
-  snprintf(path, sizeof path, "%s/lifted.cu", kdir);
-  c = fnvFile(path, c);
-  snprintf(path, sizeof path, "%s/mufu_tables.cuh", kdir);
-  c = fnvFile(path, c);
-  snprintf(path, sizeof path, "%s/rt.cuh", lift);
-  c = fnvFile(path, c);
-  char kept[700];
-  struct stat st;
-  snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
-  if (stat(kept, &st) != 0) {
-    // The kernel's PTX first (NVVM, seconds), the assembly (ptxas, up to an hour for a large lifted
-    // kernel) kept by the PTX's digest too: a runtime change the kernel does not reach (rt.cuh's
-    // functions it never calls emit nothing) assembles nothing again, where the source's key alone
-    // recompiled every kernel whenever rt.cuh changed (test_gpu_training: 8210 s).
-    snprintf(cmd, sizeof cmd,
-             "mkdir -p '%s/accel/cubins' && "
-             "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -ptx -I'%s' -I'%s' -o '%s/lifted.ptx' '%s/lifted.cu'",
-             cacheDir, nvcc, accelArch(), opt, flags, kdir, lift, kdir, kdir);
-    snprintf(what, sizeof what, "compiling lifted kernel %s", name);
-    if (!accelRun(quiet ? NULL : what, cmd, log)) return 0;
-    uint64_t p = fnv(accelArch(), strlen(accelArch()), accelNvccId());
-    p = fnv(flags, strlen(flags), p);
-    snprintf(path, sizeof path, "%s/lifted.ptx", kdir);
-    p = fnvFile(path, p);
-    char byPtx[700];
-    snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
-    if (stat(byPtx, &st) != 0) {
-      // NVVM at -O0 leaves other PTX than at its default, so the PTX's key tells the two apart.
-      // Named by the process and thread while written: a background build and a launch's may
-      // assemble the same PTX at once.
-      const unsigned long self = (unsigned long)pthread_self();
+  {
+    // The compile, kept by what it compiles (the lifted source, the runtime it includes, the target,
+    // the flags and the compiler) under accel/cubins: a lifter change that leaves a kernel's CUDA as it
+    // was recompiles nothing, where a key of the lifter's sources recompiled every kernel.
+    uint64_t c = fnv(accelArch(), strlen(accelArch()), accelNvccId());
+    c = fnv(opt, strlen(opt), fnv(flags, strlen(flags), c));
+    snprintf(path, sizeof path, "%s/lifted.cu", work);
+    c = fnvFile(path, c);
+    snprintf(path, sizeof path, "%s/mufu_tables.cuh", work);
+    c = fnvFile(path, c);
+    snprintf(path, sizeof path, "%s/rt.cuh", lift);
+    c = fnvFile(path, c);
+    char kept[700];
+    struct stat st;
+    snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
+    if (stat(kept, &st) != 0) {
+      // The kernel's PTX first (NVVM, seconds), the assembly (ptxas, up to an hour for a large lifted
+      // kernel) kept by the PTX's digest too: a runtime change the kernel does not reach (rt.cuh's
+      // functions it never calls emit nothing) assembles nothing again, where the source's key alone
+      // recompiled every kernel whenever rt.cuh changed (test_gpu_training: 8210 s).
       snprintf(cmd, sizeof cmd,
-               "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s.%d.%lx' '%s/lifted.ptx' && mv '%s.%d.%lx' '%s'", nvcc,
-               accelArch(), optimized ? "" : "-Xptxas -O0", flags, byPtx, (int)getpid(), self, kdir, byPtx,
-               (int)getpid(), self, byPtx);
-      snprintf(what, sizeof what, "assembling lifted kernel %s", name);
-      if (!accelRun(quiet ? NULL : what, cmd, log)) return 0;
+               "mkdir -p '%s/accel/cubins' && "
+               "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -ptx -I'%s' -I'%s' -o '%s/lifted.ptx' '%s/lifted.cu'",
+               cacheDir, nvcc, accelArch(), opt, flags, work, lift, work, work);
+      snprintf(what, sizeof what, "compiling lifted kernel %s", name);
+      if (!accelRun(quiet ? NULL : what, cmd, log)) goto done;
+      uint64_t p = fnv(accelArch(), strlen(accelArch()), accelNvccId());
+      p = fnv(flags, strlen(flags), p);
+      snprintf(path, sizeof path, "%s/lifted.ptx", work);
+      p = fnvFile(path, p);
+      char byPtx[700];
+      snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
+      if (stat(byPtx, &st) != 0) {
+        // NVVM at -O0 leaves other PTX than at its default, so the PTX's key tells the two apart.
+        snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
+                 nvcc, accelArch(), optimized ? "" : "-Xptxas -O0", flags, work, work, work, byPtx);
+        snprintf(what, sizeof what, "assembling lifted kernel %s", name);
+        if (!accelRun(quiet ? NULL : what, cmd, log)) goto done;
+      }
+      snprintf(cmd, sizeof cmd, "cp '%s' '%s/kept.cubin' && mv '%s/kept.cubin' '%s'", byPtx, work, work, kept);
+      if (system(cmd) != 0) goto done;
     }
-    snprintf(cmd, sizeof cmd, "cp '%s' '%s.%d.%lx' && mv '%s.%d.%lx' '%s'", byPtx, kept, (int)getpid(),
-             (unsigned long)pthread_self(), kept, (int)getpid(), (unsigned long)pthread_self(), kept);
-    if (system(cmd) != 0) return 0;
+    // The launch's key names the kept compile (a copy: the cache's directories are removed whole).
+    snprintf(cmd, sizeof cmd, "cp '%s' '%s/lifted.cubin' && mv '%s/lifted.cubin' '%s'", kept, work, work, cubin);
+    ok = system(cmd) == 0;
   }
-  // The launch's key names the kept compile (a copy: the cache's directories are removed whole).
-  snprintf(cmd, sizeof cmd, "cp '%s' '%s.%lx' && mv '%s.%lx' '%s'", kept, cubin, (unsigned long)pthread_self(),
-           cubin, (unsigned long)pthread_self(), cubin);
-  return system(cmd) == 0;
+done:
+  // The source and the log, kept beside the cubin for a reader (each a rename), the rest removed.
+  snprintf(cmd, sizeof cmd, "cd '%s' && { [ ! -f lifted.cu ] || mv lifted.cu ../lifted.cu; } && mv build.log ../build.log; cd / && rm -rf '%s'",
+           work, work);
+  if (system(cmd) != 0) {}
+  return ok;
 }
 
 // Background builds (NVGPU_LEAN_ACCEL_JOBS of them at once; by default a third of the CPUs, at most 4;
@@ -561,12 +566,15 @@ static void accelTimeKeep(const Op *o, uint64_t cycles) {
   snprintf(path, sizeof path, "%s/accel", cacheDir);
   mkdirs(path);
   snprintf(path, sizeof path, "%s/accel/times.txt", cacheDir);
-  FILE *f = fopen(path, "a");
-  if (!f) return;
-  fprintf(f, "%s %d %u %u %u %u %u %u %u %u %u %u %llu\n", t->key, t->g, t->grid[0], t->grid[1], t->grid[2],
-          t->block[0], t->block[1], t->block[2], t->cluster[0], t->cluster[1], t->cluster[2], t->smem,
-          (unsigned long long)t->cycles);
-  fclose(f);
+  // One line, one append (O_APPEND): concurrent writers' lines do not interleave on a local filesystem.
+  char line[600];
+  const int n = snprintf(line, sizeof line, "%s %d %u %u %u %u %u %u %u %u %u %u %llu\n", t->key, t->g, t->grid[0],
+                         t->grid[1], t->grid[2], t->block[0], t->block[1], t->block[2], t->cluster[0], t->cluster[1],
+                         t->cluster[2], t->smem, (unsigned long long)t->cycles);
+  const int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+  if (fd < 0) return;
+  if (n > 0 && n < (int)sizeof line && write(fd, line, (size_t)n) != n) {}
+  close(fd);
 }
 
 // Before a launch the simulator runs while the accelerated mode keeps memory on the host's GPU
@@ -656,7 +664,8 @@ static __thread unsigned runNext[MAX_GPUS];
 static __thread RunDir *runCur[MAX_GPUS];  // the directory the thread's last launch on a device took
 
 // Where launch directories live: in memory (/dev/shm) where there is one, so a launch's few small files
-// touch no disk, else under the cache's accel/. A process's are named by its pid and removed as it exits.
+// touch no disk, else under the cache's accel/scratch-HOST (a cache a fleet shares: another machine's
+// pids are not this one's). A process's are named by its pid and removed as it exits.
 static const char *accelScratch(void) {
   static char base[600];
   if (!base[0]) {
@@ -664,7 +673,7 @@ static const char *accelScratch(void) {
     if (stat("/dev/shm", &st) == 0 && S_ISDIR(st.st_mode) && access("/dev/shm", W_OK) == 0)
       snprintf(base, sizeof base, "/dev/shm");
     else
-      snprintf(base, sizeof base, "%s/accel", cacheDir);
+      snprintf(base, sizeof base, "%s/accel/scratch-%s", cacheDir, hostName());
   }
   return base;
 }

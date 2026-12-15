@@ -71,10 +71,15 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
       if (n > 0 && at + n + 6 < sizeof libFlag) snprintf(libFlag + at, sizeof libFlag - at, " -L'%.*s'", (int)n, p);
       p += n + (p[n] == ':');
     }
+    // Built aside (`uniq`) and renamed into place: a builder on another machine sharing the cache never
+    // runs a half-written harness.
     snprintf(cmd, sizeof cmd,
-             "{ cp '%s/mufu_tables.cuh' '%s/' 2>/dev/null || python3 '%s/lift.py' --tables '%s/mufu_tables.cuh'; } && "
-             "'%s' -std=c++17 -arch=%s %s %s -I'%s' -I'%s' -o '%s.tmp' '%s/main.cu' -lcuda -lrt && mv '%s.tmp' '%s'",
-             lift, sdir, lift, sdir, nvcc, accelArch(), flags, libFlag, sdir, lift, bin, lift, bin, bin);
+             "mkdir -p '%s/w.%s' && { cp '%s/mufu_tables.cuh' '%s/w.%s/' 2>/dev/null || "
+             "python3 '%s/lift.py' --tables '%s/w.%s/mufu_tables.cuh'; } && "
+             "'%s' -std=c++17 -arch=%s %s %s -I'%s/w.%s' -I'%s' -o '%s/w.%s/lift-run' '%s/main.cu' -lcuda -lrt && "
+             "mv '%s/w.%s/lift-run' '%s'; s=$?; rm -rf '%s/w.%s'; exit $s",
+             sdir, uniq(), lift, sdir, uniq(), lift, sdir, uniq(), nvcc, accelArch(), flags, libFlag, sdir, uniq(), lift,
+             sdir, uniq(), lift, sdir, uniq(), bin, sdir, uniq());
     if (!accelRun("building the accelerated mode's harness", cmd, log)) return 0;
   }
   return 1;

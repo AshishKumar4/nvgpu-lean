@@ -62,6 +62,20 @@ struct CUlib_st {
   CUmodule mod;
 };
 
+// A name part no other writer of the cache has, on this machine or another sharing it (a fleet's
+// filesystem): host, process and thread. Files and directories are written under it and renamed into place.
+static const char *hostName(void) {
+  static char host[64];
+  if (!host[0] && (gethostname(host, sizeof host - 1) != 0 || !host[0])) snprintf(host, sizeof host, "host");
+  return host;
+}
+
+static const char *uniq(void) {
+  static __thread char tag[160];
+  snprintf(tag, sizeof tag, "%s.%d.%lx", hostName(), (int)getpid(), (unsigned long)pthread_self());
+  return tag;
+}
+
 static uint64_t fnv(const void *p, size_t n, uint64_t h) {
   const unsigned char *b = p;
   for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ull;
@@ -371,7 +385,7 @@ static CUresult prepareModule(CUmodule m) {
     return CUDA_SUCCESS;
   }
   char w[700], path[760], cmd[1600];
-  snprintf(w, sizeof w, "%s.%d.%lx", m->dir, (int)getpid(), (unsigned long)pthread_self());
+  snprintf(w, sizeof w, "%s.%s", m->dir, uniq());
   snprintf(path, sizeof path, "%s/image", w);
   FILE *f = mkdirs(w) == 0 ? fopen(path, "wb") : NULL;
   CUresult r = CUDA_SUCCESS;
@@ -502,8 +516,8 @@ static char *functionListing(CUmodule m, const char *name) {
     free(out);
   }
   if (!text) return NULL;
-  char tmp[820];
-  snprintf(tmp, sizeof tmp, "%s.%d", path, (int)getpid());
+  char tmp[1000];
+  snprintf(tmp, sizeof tmp, "%s.%s", path, uniq());
   FILE *f = fopen(tmp, "w");
   int ok = f && fputs(text, f) >= 0;
   if (f && fclose(f) != 0) ok = 0;
@@ -533,11 +547,11 @@ static int listFunctions(CUmodule m, const char *name) {
       snprintf(cubin, sizeof cubin, "%s/m.cubin", m->dir);
       const char *old = getenv("NVGPU_LEAN_CUOBJDUMP_OLD");
       if (oldElf(cubin) && old && *old)
-        snprintf(cmd, sizeof cmd, "cd '%s' && '%s' -sass m.cubin > m.sass.%d && mv m.sass.%d m.sass", m->dir, old,
-                 (int)getpid(), (int)getpid());
+        snprintf(cmd, sizeof cmd, "cd '%s' && '%s' -sass m.cubin > 'm.sass.%s' && mv 'm.sass.%s' m.sass", m->dir, old,
+                 uniq(), uniq());
       else
-        snprintf(cmd, sizeof cmd, "cd '%s' && '%s/bin/cuobjdump' -sass m.cubin > m.sass.%d && mv m.sass.%d m.sass",
-                 m->dir, toolkit, (int)getpid(), (int)getpid());
+        snprintf(cmd, sizeof cmd, "cd '%s' && '%s/bin/cuobjdump' -sass m.cubin > 'm.sass.%s' && mv 'm.sass.%s' m.sass",
+                 m->dir, toolkit, uniq(), uniq());
       all = run(cmd) == 0 ? slurp(path, NULL) : NULL;
     }
     const char *from = all ? firstFunction(all) : NULL;
