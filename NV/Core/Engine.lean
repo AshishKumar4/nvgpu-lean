@@ -190,6 +190,12 @@ structure Counters where
   pipeBusyMax : Array Nat := Array.replicate Pipe.count 0
   /-- The busiest sub-partition's warp instructions issued (one a cycle at most). -/
   issueMax : Nat := 0
+  /-- `sm__cycles_active.min`, `.avg` (rounded down) and `.max` over the part's SMs: the cycles each
+  held at least one CTA. The busiest against `cycles` is the launch's spread over its SMs; `cycles`
+  above every SM's is time no SM was working. -/
+  smActiveMin : Nat := 0
+  smActiveAvg : Nat := 0
+  smActiveMax : Nat := 0
   memory : Memory.Counters := {}
   /-- What the launch's timing is not qualified for (`unqualified`): reasons a schedule ranked by
   its cycles would be ranked on time the model does not stand behind. -/
@@ -453,6 +459,10 @@ private structure Sm where
   stealCarry : Array Nat := #[]
   last : Array (Option Nat)
   resident : Nat := 0
+  /-- Cycles this SM has held a CTA (`Counters.smActiveMax`), and since when it has held one
+  without a break. -/
+  activeCycles : Nat := 0
+  activeSince : Nat := 0
   /-- CTAs this SM has placed this launch (`FrontEndParams.rotateCtaWarps`). -/
   placed : Nat := 0
   /-- The instruction caches, nearest first, and the cycle each line being filled arrives. -/
@@ -963,7 +973,8 @@ private def placeCta (kit : Kit) (sm : Sm) (mem : MemSys) (si id start : Nat)
   mem := mem.addCta si ci cluster rank (k.sharedReserved + k.sharedBytes + l.dynShared)
     (reservedInit kit.p k (cx * cy * cz) rank) k.sharedReserved
   sm := { sm with ctas := sm.ctas.push { warps := ws, live := nWarps, id, placedAt := start },
-                  resident := sm.resident + 1, placed := sm.placed + 1, next := min sm.next start }
+                  resident := sm.resident + 1, placed := sm.placed + 1, next := min sm.next start,
+                  activeSince := if sm.resident == 0 then start else sm.activeSince }
   return (sm, mem, traces)
 
 /-- One step of the launch: to the next cycle at which anything can happen, and everything that
@@ -1770,7 +1781,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         sm := { sm with ctas := sm.ctas.set! ci { ct with live := ct.live - 1 } }
         if ct.live == 1 then
           sm := if l.spans then dbgTrace s!"cta {ct.id} sm {si} start {ct.placedAt} end {t + 1}" fun _ => sm else sm
-          sm := { sm with resident := sm.resident - 1 }
+          sm := { sm with resident := sm.resident - 1,
+                          activeCycles := if sm.resident == 1 then sm.activeCycles + (t + 1 - min (t + 1) sm.activeSince)
+                            else sm.activeCycles }
           doneCtas := doneCtas + 1
           mem := mem.removeCta si ci
           finished := finished.push (si, ci)
@@ -2542,6 +2555,11 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                     acc.modify (i % Pipe.count) (max · sm.pipeWork[i]!)) acc) (Array.replicate Pipe.count 0)
                 issueMax := sms.foldl (fun m sm => sm.issued.foldl max m) 0
                 unqualified := unqualified k }
+  -- Each SM's active cycles, one still holding a CTA (a launch stopped early) counted to the end.
+  let active := sms.map fun sm =>
+    sm.activeCycles + (if sm.resident > 0 then c.cycles - min c.cycles sm.activeSince else 0)
+  c := { c with smActiveMin := active.foldl min (active[0]?.getD 0), smActiveMax := active.foldl max 0,
+                smActiveAvg := active.foldl (· + ·) 0 / max active.size 1 }
   let machine := { machine with code := sms.map (·.code.map ({ · with fill := {} })), l2 := mem.l2Tags,
                                 clock := machine.clock + c.startCycles + c.cycles + c.endCycles,
                                 modules := if firstLoad then k.module :: machine.modules else machine.modules }

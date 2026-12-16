@@ -22,6 +22,8 @@ def report (i : Nat) (name : String) (c : Counters) : String := Id.run do
   return s!"launch {i}: {name}\n" ++
     s!"  cycles        {c.startCycles} start + {c.cycles} active + {c.endCycles} end = " ++
       s!"{c.startCycles + c.cycles + c.endCycles}\n" ++
+    s!"  SMs active    {c.smActiveMin} min, {c.smActiveAvg} avg, {c.smActiveMax} max cycles " ++
+      s!"(sm__cycles_active; the busiest {pct c.smActiveMax (max c.cycles 1)} of active)\n" ++
     s!"  instructions  {c.instExecuted} warp instructions; global {c.globalLoads} ld, " ++
       s!"{c.globalStores} st; shared {c.sharedLoads} ld, {c.sharedStores} st\n" ++
     s!"  global        {m.globalLdRequests} load requests, {m.globalLdSectors} sectors " ++
