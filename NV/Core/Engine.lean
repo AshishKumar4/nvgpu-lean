@@ -2325,9 +2325,10 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         if now ≥ last + l.progressMs then
           pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done"
           noted := some now
-    -- Dispatch breadth first: each CTA to the SM with the fewest resident CTAs, lowest index among
-    -- equals, so a small grid gets an SM per CTA (inferred: the hardware spreads CTAs over SMs
-    -- rather than filling one). A cluster's CTAs are
+    -- Dispatch breadth first: each CTA to the SM with the fewest resident CTAs, among equals the one
+    -- whose TPC sibling (SM `i ^^^ 1`) has the fewest, then the lowest index, so a small grid gets an
+    -- SM per CTA and a TPC per CTA while it can (l2tma on the B200: 19 CTAs stream 201 GB/s each, as
+    -- one alone does, where two SMs of a TPC share its link). A cluster's CTAs are
     -- dispatched together, all on SMs of one GPC (CUDA Programming Guide §"Thread Block
     -- Clusters"), on the GPC with the most free CTA slots; the GPCs' SMs are taken in index order.
     let mut placements : Array (Nat × Nat) := #[]
@@ -2346,7 +2347,15 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
             | none => some i) none
       let free := freeIn placedOn
       if csize == 1 then
-        let some si := most placedOn (List.range nSms) | break
+        let sib (po : Array Nat) (i : Nat) : Nat := if i ^^^ 1 < nSms then freeIn po (i ^^^ 1) else ctasPerSM
+        let some si := (List.range nSms).foldl (fun best i =>
+            if freeIn placedOn i == 0 then best
+            else match best with
+              | some b =>
+                if freeIn placedOn i > freeIn placedOn b ||
+                   (freeIn placedOn i == freeIn placedOn b && sib placedOn i > sib placedOn b) then some i else best
+              | none => some i) none
+          | break
         placedOn := placedOn.modify si (· + 1)
         if let some id := returned[0]? then
           placements := placements.push (si, id)
