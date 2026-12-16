@@ -629,6 +629,8 @@ def Cp.op (x : Cp) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64 := 
   let c0 := colOf x.dst
   let n := x.shape.rowBytes / 16
   unless c0 + 4 * n ≤ columns do throw s!"tcgen05.cp: columns {c0}…{c0 + 4 * n} pass column {columns}"
+  if x.src.swizzle == .b128Atom32 then
+    throw "tcgen05.cp: a K-major source with 128-byte swizzling of 32-byte atomicity is not modelled"
   let src ← ((Array.range x.shape.rows).flatMap fun r =>
     (Array.range n).map fun j => x.src.addr .u8 true r (16 * j)).mapM id
   let cs := chunks src
