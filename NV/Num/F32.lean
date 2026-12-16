@@ -41,8 +41,11 @@ def round (r : Rounding) (ftz : Bool) (neg : Bool) (m : Nat) (e : Int) (sticky :
   let (hi, q) : Nat × Int :=
     if q ≤ e then (m <<< (e - q).toNat, q) else
       let k := (q - e).toNat
-      let t := m >>> k
-      let t := if r.up neg (t % 2 == 1) (m % 2 ^ k) k sticky then t + 1 else t
+      -- `m` below `2^62` (`addExact`'s, a product's): a shift of 62 or more leaves nothing, and the
+      -- remainder `m` is below half of `2^k`, as `1` is of `2^62`, so `up` decides alike with those
+      -- (and `2^k` stays a small number).
+      let (t, rem, k) := if k < 62 then (m >>> k, m % 2 ^ k, k) else (0, if m == 0 then 0 else 1, 62)
+      let t := if r.up neg (t % 2 == 1) rem k sticky then t + 1 else t
       if t == 2 ^ 24 then (2 ^ 23, q + 1) else (t, q)
   if hi == 0 then zero neg else
   let ef : Nat := if hi < 2 ^ 23 then 0 else (q + 150).toNat
@@ -52,27 +55,31 @@ def round (r : Rounding) (ftz : Bool) (neg : Bool) (m : Nat) (e : Int) (sticky :
   else if ftz && ef == 0 then s
   else s ||| (ef.toUInt32 <<< 23) ||| frac.toUInt32
 
-/-- Stand in for a value far below another: a value of the same sign below `2^(top - 62)`, where
-`top` is the larger one's leading bit. The exact sum then rounds as with the true value (the
-stand-in and it both lie strictly inside an interval no rounding boundary of a 24-bit result
-crosses), and the aligned sum stays within 64 bits. -/
-@[inline] def far (top : Int) (m : Nat) (e : Int) : Nat × Int :=
-  if m == 0 then (0, e) else
-  if top - (e + (Nat.log2 m : Int)) > 62 then (1, top - 64) else (m, e)
-
-/-- The exact sum of two finite values (`NV.Num.addExact`), with a far smaller operand replaced by
-its stand-in (`far`): the sticky information it carries is all the rounding reads. -/
+/-- The sum of two finite values (`NV.Num.addExact`) in a frame of 62 bits: the operand whose leading
+bit is higher has it at bit 61 (a binary32 significand or a product of two, at most 48 bits, so its
+low 14 bits are clear), and the other is aligned to it, the bits it loses below bit 0 kept as one
+sticky bit at bit 0. Only an operand at least 2^14 times smaller loses bits, so the sum's leading
+bit stays at bit 60 or above and its rounding point at bit 37 or above, far above the sticky bit,
+which then rounds exactly as the bits it stands for (and makes no exact zero, bit 0 of the other
+being clear). Every value stays a small natural number, below 2^63. -/
 def addExact (r : Rounding) (n1 : Bool) (m1 : Nat) (e1 : Int) (n2 : Bool) (m2 : Nat) (e2 : Int) :
     Bool × Nat × Int :=
+  if m2 == 0 then (if m1 == 0 then (if n1 == n2 then n1 else r == .rm, 0, e1) else (n1, m1, e1)) else
+  if m1 == 0 then (n2, m2, e2) else
   let t1 : Int := e1 + (Nat.log2 m1 : Int)
   let t2 : Int := e2 + (Nat.log2 m2 : Int)
-  let (m1, e1) := if m2 != 0 then far t2 m1 e1 else (m1, e1)
-  let (m2, e2) := if m1 != 0 then far t1 m2 e2 else (m2, e2)
-  let e := Min.min e1 e2
-  let a : Int := (m1 <<< (e1 - e).toNat : Nat)
-  let b : Int := (m2 <<< (e2 - e).toNat : Nat)
-  let s := (if n1 then -a else a) + (if n2 then -b else b)
-  if s = 0 then (if n1 == n2 then n1 else r == .rm, 0, e) else (s < 0, s.natAbs, e)
+  let (n1, m1, e1, n2, m2, e2, t1) := if t1 ≥ t2 then (n1, m1, e1, n2, m2, e2, t1)
+    else (n2, m2, e2, n1, m1, e1, t2)
+  let base := t1 - 61
+  let a := m1 <<< (e1 - base).toNat
+  let o := e2 - base
+  let b := if o ≥ 0 then m2 <<< o.toNat else
+    let k := (-o).toNat
+    if k ≥ 62 then 1 else (m2 >>> k) ||| (if m2 % 2 ^ k != 0 then 1 else 0)
+  if n1 == n2 then (n1, a + b, base)
+  else if a > b then (n1, a - b, base)
+  else if b > a then (n2, b - a, base)
+  else (r == .rm, 0, base)
 
 def add (r : Rounding) (ftz : Bool) (a b : UInt32) : UInt32 :=
   match decode ftz a, decode ftz b with
