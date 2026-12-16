@@ -121,7 +121,7 @@ private def getTags : Dec Memory.Tags := do
   let clock ← getNat
   let set ← getArray (getArray (do
     return { line := ← getNat, valid := ← getNat, dirty := ← getNat, used := ← getNat }))
-  return { sets, ways, set, clock }
+  return Memory.Tags.ofSets sets ways clock set
 
 def getMachine : Dec Machine := do
   let code ← getArray (getArray getLevel)

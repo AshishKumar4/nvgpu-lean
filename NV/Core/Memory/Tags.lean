@@ -24,18 +24,26 @@ structure Tags where
   ways : Nat
   /-- Per set, its filled ways, at most `ways`. -/
   set : Array (Array Way)
+  /-- Per set, its ways' lines in way order (`set`'s, kept beside it): a lookup scans unboxed
+  naturals, not the ways. -/
+  lines : Array (Array Nat)
   clock : Nat := 0
   deriving Inhabited
 
 namespace Tags
 
 def empty (sets ways : Nat) : Tags :=
-  { sets := max sets 1, ways := max ways 1, set := Array.replicate (max sets 1) #[] }
+  { sets := max sets 1, ways := max ways 1, set := Array.replicate (max sets 1) #[],
+    lines := Array.replicate (max sets 1) #[] }
+
+/-- Tags of these sets of ways, their lines read from them. -/
+def ofSets (sets ways clock : Nat) (set : Array (Array Way)) : Tags :=
+  { sets, ways, set, lines := set.map (·.map (·.line)), clock }
 
 /-- The set of `line`, and the position of `line` in it. -/
 def find? (t : Tags) (line : Nat) : Nat × Option Nat :=
   let s := line % t.sets
-  (s, t.set[s]!.findIdx? (·.line == line))
+  (s, t.lines[s]!.idxOf? line)
 
 /-- The sectors of `mask` that are valid. -/
 def present (t : Tags) (line mask : Nat) : Nat :=
@@ -64,11 +72,13 @@ def fill (t : Tags) (line mask : Nat) (write : Bool) : Tags × Option (Nat × Na
   | (s, none) =>
     let ws := t.set[s]!
     let way : Way := { line, valid := mask, dirty := d, used := clock }
-    if ws.size < t.ways then ({ t with set := t.set.modify s (·.push way), clock }, none)
+    if ws.size < t.ways then
+      ({ t with set := t.set.modify s (·.push way), lines := t.lines.modify s (·.push line), clock }, none)
     else
       let v := (List.range ws.size).foldl (fun v i => if ws[i]!.used < ws[v]!.used then i else v) 0
       let old := ws[v]!
-      ({ t with set := t.set.modify s (·.set! v way), clock }, some (old.line, old.dirty))
+      ({ t with set := t.set.modify s (·.set! v way), lines := t.lines.modify s (·.set! v line), clock },
+        some (old.line, old.dirty))
 
 /-- Drop the sectors `mask` of `line`. -/
 def invalidate (t : Tags) (line mask : Nat) : Tags :=
