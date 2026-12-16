@@ -51,13 +51,6 @@ def round (r : Rounding) (ftz : Bool) (neg : Bool) (m : Nat) (e : Int) (sticky :
   let t := if r.up neg (t % 2 == 1) rem (if small then k else 62) sticky then t + 1 else t
   if t == 0x1000000 then pack r ftz neg 0x800000 (q + 1) else pack r ftz neg t q
 
-/-- The sum of two finite values (`NV.Num.addExact`) in a frame of 62 bits: the operand whose leading
-bit is higher has it at bit 61 (a binary32 significand or a product of two, at most 48 bits, so its
-low 14 bits are clear), and the other is aligned to it, the bits it loses below bit 0 kept as one
-sticky bit at bit 0. Only an operand at least 2^14 times smaller loses bits, so the sum's leading
-bit stays at bit 60 or above and its rounding point at bit 37 or above, far above the sticky bit,
-which then rounds exactly as the bits it stands for (and makes no exact zero, bit 0 of the other
-being clear). Every value stays a small natural number, below 2^63. -/
 /-- `addExact` with the operand whose leading bit (`t1`) is higher first. -/
 @[inline] def addOrdered (r : Rounding) (k : Bool → Nat → Int → UInt32) (n1 : Bool) (m1 : Nat) (e1 t1 : Int)
     (n2 : Bool) (m2 : Nat) (e2 : Int) : UInt32 :=
@@ -72,6 +65,13 @@ being clear). Every value stays a small natural number, below 2^63. -/
   else if b > a then k n2 (b - a) base
   else k (r == .rm) 0 base
 
+/-- The sum of two finite values (`NV.Num.addExact`) in a frame of 62 bits: the operand whose leading
+bit is higher has it at bit 61 (a binary32 significand or a product of two, at most 48 bits, so its
+low 14 bits are clear), and the other is aligned to it, the bits it loses below bit 0 kept as one
+sticky bit at bit 0. Only an operand at least 2^14 times smaller loses bits, so the sum's leading
+bit stays at bit 60 or above and its rounding point at bit 37 or above, far above the sticky bit,
+which then rounds exactly as the bits it stands for (and makes no exact zero, bit 0 of the other
+being clear). Every value stays a small natural number, below 2^63. -/
 @[inline] def addExact (r : Rounding) (n1 : Bool) (m1 : Nat) (e1 : Int) (n2 : Bool) (m2 : Nat) (e2 : Int)
     (k : Bool → Nat → Int → UInt32) : UInt32 :=
   -- The sum is handed to `k`, not returned: inlined into its callers with `k` their rounding, it
