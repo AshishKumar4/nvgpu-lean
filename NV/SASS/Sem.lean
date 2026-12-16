@@ -247,7 +247,7 @@ def decodeInt (d : Dec) : Option Run :=
         let c ← if sx then some (if a.toInt32 < 0 then 0xffffffff else 0) else x.s l (3 + n)
         let c := if inv && !sx then ~~~c else c
         let sh ← x.s l (if sx then 3 + n else 4 + n)
-        let hi := shf true false true true a c sh
+        let hi := shf true false true false true a c sh
         let cin : Nat :=
           if carryIn && (x.p l (if sx then 4 + n else 5 + n)).getD false then 1 else 0
         let t := b.toNat + hi.toNat + cin
@@ -272,9 +272,9 @@ def decodeInt (d : Dec) : Option Run :=
   | "SHF" =>
     let signed := i.hasMod "S32" || i.hasMod "S64"
     let wide := i.hasMod "U64" || i.hasMod "S64"
-    let left := i.hasMod "L"; let hi := i.hasMod "HI"
+    let left := i.hasMod "L"; let hi := i.hasMod "HI"; let wrap := i.hasMod "W"
     some (res fun x l => do
-      wr (x.o 0) l (shf left signed wide hi (← x.s l 1) (← x.s l 3) (← x.s l 2)))
+      wr (x.o 0) l (shf left signed wide wrap hi (← x.s l 1) (← x.s l 3) (← x.s l 2)))
   | "LOP3" =>
     -- `LOP3.LUT [Pd,] Rd, a, b, c, lut, Pq`: `.PAND`/`.POR` combines
     -- result ≠ 0 with Pq.

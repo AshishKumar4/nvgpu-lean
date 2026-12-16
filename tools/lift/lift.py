@@ -834,7 +834,7 @@ def f_lea(i):
         cin = ""
         if "X" in mods:
             cin = f" + ({pred(ops[4 + n] if sx else ops[5 + n])} ? 1ull : 0ull)"
-        s = [f"{{ uint64_t _t = (uint64_t){val(b)} + (uint64_t)shf(true, false, true, true, {val(a)}, {c}, {sh}){cin};",
+        s = [f"{{ uint64_t _t = (uint64_t){val(b)} + (uint64_t)shf(true, false, true, false, true, {val(a)}, {c}, {sh}){cin};",
              wr(ops[0], "(uint32_t)_t")]
         if n >= 1:
             s.append(wrP(ops[1], "(_t >> 32) != 0"))
@@ -866,7 +866,8 @@ def f_shf(i):
     left = "L" in mods
     hiw = "HI" in mods
     b = lambda x: "true" if x else "false"
-    return wr(ops[0], f"shf({b(left)}, {b(signed)}, {b(wide)}, {b(hiw)}, {val(ops[1])}, {val(ops[3])}, {val(ops[2])})")
+    return wr(ops[0], f"shf({b(left)}, {b(signed)}, {b(wide)}, {b('W' in mods)}, {b(hiw)}, {val(ops[1])}, {val(ops[3])}, "
+                      f"{val(ops[2])})")
 
 
 @form("LOP3", "ULOP3")

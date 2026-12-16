@@ -216,10 +216,11 @@ __device__ __forceinline__ uint32_t lop3(uint32_t a, uint32_t b, uint32_t c, uin
   return r;
 }
 
-__device__ __forceinline__ uint32_t shf(bool left, bool sgn, bool wide, bool hiWord, uint32_t lo, uint32_t hi, uint32_t s) {
+__device__ __forceinline__ uint32_t shf(bool left, bool sgn, bool wide, bool wrap, bool hiWord, uint32_t lo, uint32_t hi,
+                                        uint32_t s) {
   uint64_t x = U64(lo, hi);
   uint64_t bits = wide ? 64 : 32;
-  uint64_t n = (uint64_t)s < bits ? (uint64_t)s : bits;
+  uint64_t n = wrap ? ((uint64_t)s & (bits - 1)) : (uint64_t)s < bits ? (uint64_t)s : bits;
   uint64_t r;
   if (left) r = n >= 64 ? 0 : x << n;
   else if (sgn) r = (uint64_t)((int64_t)x >> (n < 63 ? n : 63));

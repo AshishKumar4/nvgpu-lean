@@ -484,6 +484,11 @@ def cases : List Case := [
   -- half's, LEA.X).
   { file := "tests/diff/leax.ptx", kernel := "leax", threads := 64, per := 8,
     bufs := [Array.replicate (8 * 64) 0, inputs edges32 (4 * 64)] },
+  -- Funnel shifts that wrap their amount (SHF.*.W) and that clamp it, amounts past 31 among the
+  -- edge words.
+  { file := "tests/diff/shfwrap.ptx", kernel := "shfwrap", threads := 64, per := 4,
+    bufs := [Array.replicate (4 * 64) 0, inputs (edges32 ++ #[31, 32, 33, 63, 64, 65, 100, 543]) (3 * 64)],
+    forms := ["SHF.L.W.U32.HI", "SHF.R.W.U32", "SHF.L.W.U32"] },
   -- bfloat16 widened (F2F.F32.BF16, F2F.F64.BF16 on sm_100a) and binary32 minimum and maximum
   -- chains (FMNMX3 where ptxas folds them): edge words, NaNs and signed zeros among them.
   { file := "tests/diff/cvtmm.ptx", kernel := "cvtmm", threads := 64, per := 8,

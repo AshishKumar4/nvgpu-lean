@@ -171,11 +171,14 @@ def boolOp (op : String) (x y : Bool) : Option Bool :=
   | "AND" => some (x && y) | "OR" => some (x || y) | "XOR" => some (x != y)
   | _ => none
 
-/-- Funnel shift (`SHF`): shift the 64-bit `hi:lo` and return its low or high word. -/
-def shf (left : Bool) (signed : Bool) (wide : Bool) (hiWord : Bool) (lo hi s : UInt32) : UInt32 :=
+/-- Funnel shift (`SHF`): shift the 64-bit `hi:lo` and return its low or high word. The amount
+clamps at the width (32, or 64 with `.U64`/`.S64`); with `.W` it wraps, taken modulo the width
+(PTX `shf.wrap`'s `c & 0x1f`; ptxas folds an `& 31` before a shift into `SHF.L.W.U32`). -/
+def shf (left : Bool) (signed : Bool) (wide : Bool) (wrap : Bool) (hiWord : Bool) (lo hi s : UInt32) :
+    UInt32 :=
   let x := toU64 lo hi
   let bits : UInt64 := if wide then 64 else 32
-  let n := min s.toUInt64 bits
+  let n := if wrap then s.toUInt64 &&& (bits - 1) else min s.toUInt64 bits
   let r : UInt64 :=
     if left then (if n ≥ 64 then 0 else x <<< n)
     else if signed then (x.toInt64 >>> (min n 63).toInt64).toUInt64

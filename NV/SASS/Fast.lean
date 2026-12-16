@@ -170,7 +170,7 @@ def int? (f : Form) : Option Run := do
       let a ← v 1; let b ← v 2
       let c ← if sx then some fun env w l => if (a env w l).toInt32 < 0 then 0xffffffff else 0 else v 3
       let sh ← v (if sx then 3 else 4)
-      f.out32 u fun env w l => b env w l + shf true false true true (a env w l) (c env w l) (sh env w l)
+      f.out32 u fun env w l => b env w l + shf true false true false true (a env w l) (c env w l) (sh env w l)
     else
       -- A carry out or (`.X`) a carry in: the semantics' (`NV.SASS.Sem`).
       if nPreds i 1 > 0 || i.hasMod "X" then none
@@ -181,9 +181,9 @@ def int? (f : Form) : Option Run := do
   | "SHF" =>
     let signed := i.hasMod "S32" || i.hasMod "S64"
     let wide := i.hasMod "U64" || i.hasMod "S64"
-    let left := i.hasMod "L"; let hi := i.hasMod "HI"
+    let left := i.hasMod "L"; let hi := i.hasMod "HI"; let wrap := i.hasMod "W"
     let a ← v 1; let b ← v 2; let c ← v 3
-    f.out32 u fun env w l => shf left signed wide hi (a env w l) (c env w l) (b env w l)
+    f.out32 u fun env w l => shf left signed wide wrap hi (a env w l) (c env w l) (b env w l)
   | "LOP3" =>
     if isPred (f.o 0) then none
     let a ← v 1; let b ← v 2; let c ← v 3; let lut ← v 4
