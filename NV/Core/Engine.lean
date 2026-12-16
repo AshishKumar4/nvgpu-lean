@@ -2432,13 +2432,17 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         if let some g := rep.global then mem := mem.atQuantum g mem.dir mem.start
         -- Over several workers, each one's global writes, in worker order.
         for (cta, r) in rep.globalLog do
-          match mem.performNow 0 cta 0 r with
+          let mem0 := mem
+          mem := default
+          match mem0.performNow 0 cta 0 r with
           | .ok (m', _) => mem := m'
           | .error e => return ← abort ps e
     -- Then the quantum's global atomics, in SM order; their warps go on in the next quantum.
     for x in reports do
       for (slot, cta, r) in x.atoms do
-        match mem.performNow x.sm cta slot r with
+        let mem0 := mem
+        mem := default
+        match mem0.performNow x.sm cta slot r with
         | .ok (m', resp) =>
           mem := m'
           atomsFor := atomsFor.modify (wOf x.sm) (·.push (x.sm, slot, resp))
@@ -2490,7 +2494,13 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         let release := max (cb.last + p.sync.clusterBarrierCycles.value) stop
         clusterBars := clusterBars.set! cid { cb with arrived := 0, phase := cb.phase + 1 }
         releases := releases.push (cid, cb.phase + 1, release)
-    match mem.endQuantumWith msgs logs stop with
+    -- The memory system handed over whole: an early return packs the loop's mutable variables, so
+    -- `mem` named on the error path would stay alive through phase B, and every page, chunk and
+    -- page table the L2 side wrote would be copied first (a timed B300 spray of scattered stores
+    -- spent a fifteenth of its time copying pages). The same at each `performNow` above.
+    let mem0 := mem
+    mem := default
+    match mem0.endQuantumWith msgs logs stop with
     | .error e => return ← abort ps e
     | .ok (m', answers) =>
       mem := m'
