@@ -285,8 +285,21 @@ static void memstat(void) {
   fprintf(stderr, "\n");
 }
 
+// XLA's GPU timer's delay kernel (stream_executor's DelayKernel): it spins on a semaphore in pinned host
+// memory until the host releases it or its own clock64 timeout, so that the timed work queues behind
+// it. Run, it reads host memory a lifted kernel cannot reach (the harness dies) and the simulator spins
+// for its timeout; here the emulated clock is the timer, so it completes at once, as if released before
+// it began (it writes the semaphore only on a timeout).
+static int xlaDelayKernel(const char *name) {
+  return strstr(name, "stream_executor") && strstr(name, "DelayKernel") && strstr(name, "GpuSemaphoreState");
+}
+
 static CUresult runKernel(Op *o) {
   CUfunction f = o->f;
+  if (xlaDelayKernel(f->name)) {
+    if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s: XLA's timer delay, completed at once\n", f->name);
+    return CUDA_SUCCESS;
+  }
   // Made on this device when it first runs here (a library's kernel runs on any device).
   if (f->k[gcur] < 0) {
     CUresult r = resolve(f);
