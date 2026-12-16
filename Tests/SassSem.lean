@@ -659,9 +659,10 @@ def checkCompiled : IO (List String) := do
   let mut count := 0
   let a ← arch
   let dir := if a == "sm_90a" then "tests/sass" else s!"tests/sass/{a}"
-  for f in ["basic", "misc", "wgmma", "tma", "elect", "ops", "jumps"] do
-    -- A fixture a target cannot compile is absent from its directory (`gen.sh`'s SKIPPED).
-    unless ← System.FilePath.pathExists s!"{dir}/{f}.sass" do continue
+  -- Every listing the target has, so every compiled form meets each fixture that uses it.
+  let names := ((← System.FilePath.readDir dir).filterMap fun e =>
+    if e.path.extension == some "sass" then e.path.fileStem else none).qsort (· < ·)
+  for f in names do
     let ks ← IO.ofExcept (Read.kernels (← IO.FS.readFile s!"{dir}/{f}.sass")
       (← IO.FS.readFile s!"{dir}/{f}.elf"))
     for k in ks do
