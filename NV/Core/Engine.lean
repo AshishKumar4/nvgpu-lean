@@ -532,7 +532,10 @@ private def toMemory (fps : Array NV.SASS.Footprint) (t si slot : Nat) (s : Slot
   match ev with
   | .mem req wb bar issued pc readsPending tix land load _ =>
     let r := req s.w
-    let s := if readsPending then { s with pr := s.pr.remove (vectorRegs fps[pc]!.reads) } else s
+    let s := if readsPending then
+        let (pr, s) := takeField s (·.pr) (fun x => { x with pr := Pending.hole })
+        { s with pr := pr.remove (vectorRegs fps[pc]!.reads) }
+      else s
     let (mem, id) := mem.issue t { sm := si, smsp := s.smsp, cta := s.cta, slot } r issued
     let memWbs := memWbs.insert id { sm := si, slot, wb, bar, pc, req := r, tix, land, load }
     let c := match r.space, r.op.returns with
@@ -554,9 +557,10 @@ private def toAsync (p : Params) (fps : Array NV.SASS.Footprint) (t si slot : Na
     (u : AsyncUnit.State) (mem : MemSys) :
     Except String (Slot × AsyncUnit.State × MemSys × Array AsyncUnit.Out) := do
   let x := op s.w
-  let s := { s with pr := s.pr.remove (vectorRegs fps[pc]!.reads),
-                    pw := if x.writesRegisters then (s.pw.add fps[pc]!.writes).setMma fps[pc]!.writes
-                          else s.pw }
+  let (pr, s) := takeField s (·.pr) (fun x => { x with pr := Pending.hole })
+  let (pw, s) := takeField s (·.pw) (fun x => { x with pw := Pending.hole })
+  let s := { s with pr := pr.remove (vectorRegs fps[pc]!.reads),
+                    pw := if x.writesRegisters then (pw.add fps[pc]!.writes).setMma fps[pc]!.writes else pw }
   match AsyncUnit.start p u mem t { sm := si, smsp := s.smsp, cta := s.cta, slot } x wb pc (trace := trace) with
   | .error e => throw s!"cycle {t}: {e}"
   | .ok (u, mem, o) => return (s, u, mem, o)
@@ -1034,7 +1038,8 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       | _ => return .error s!"cycle {t}: a late-reading instruction at {pc} changed its effect"
     | .wb f pc land =>
       let (w, s) := takeField s (·.w) (fun x => { x with w := default })
-      let pw := match pc with | some pc => s.pw.remove fps[pc]!.writes | none => s.pw
+      let (pw, s) := takeField s (·.pw) (fun x => { x with pw := Pending.hole })
+      let pw := match pc with | some pc => pw.remove fps[pc]!.writes | none => pw
       let w := f w
       if l.recordTrace then
         if let (some pc, some id) := (pc, land) then
@@ -1106,7 +1111,8 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         if s.atTryWait && (k.code[mw.pc]?.any fun i => i.opcode == "SYNCS" && i.hasMod "TRYWAIT") then
           s := { s with atTryWait := false, readyAt := max s.readyAt d.at_ }
         let (w, s0) := takeField s (·.w) (fun x => { x with w := default })
-        s := { s0 with w := mw.wb d.resp w, pw := s0.pw.remove fps[mw.pc]!.writes,
+        let (pw, s0) := takeField s0 (·.pw) (fun x => { x with pw := Pending.hole })
+        s := { s0 with w := mw.wb d.resp w, pw := pw.remove fps[mw.pc]!.writes,
                        inflight := s0.inflight.erase mw.load, sharedLoads := s0.sharedLoads.erase mw.load }
         -- Shuffles held behind shared loads land, in order, once those have: no earlier than
         -- this delivery, nor than their own latency; their counters release then.
@@ -2063,6 +2069,10 @@ private def workerLoop (kit : Kit) (w0 : Worker) (box : Box) (wake0 : IO.Promise
     -- shared during the step, and copied as the step changed it.
     let cur := w
     w := default
+    -- The command handed over whole too: read after the reply, it would still hold the quantum's
+    -- global store as the master, woken, wrote it in phase B, which would copy the page table's
+    -- chunk index and every chunk it wrote (a timed B300 launch spent a tenth of its time there).
+    let finish := cmd.finish
     match Worker.step kit cur cmd with
     -- The master stops the launch and sends every worker its finish, this one included (an empty
     -- worker's, after an error: the master reads nothing of it).
@@ -2070,7 +2080,7 @@ private def workerLoop (kit : Kit) (w0 : Worker) (box : Box) (wake0 : IO.Promise
     | .ok (w', rep) =>
       w := w'
       reply.resolve rep
-      if cmd.finish then return
+      if finish then return
 
 private def threadPool : Pool IO (Array Handle) where
   clock := do return some (← IO.monoMsNow)

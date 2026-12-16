@@ -39,6 +39,10 @@ structure Pending where
 
 namespace Pending
 
+/-- A record holding nothing, to stand in a slot's `pr` or `pw` while it is taken out (`takeField`) and
+changed in place: a shared one is copied, its five arrays of `locCount` entries, at every change. -/
+def hole : Pending := { count := #[], lanes := #[], landsAt := #[], by_ := #[], mma := #[] }
+
 /-- Count `ls` in, for the lanes `lanes`. -/
 def add (h : Pending) (ls : Array Loc) (lanes : UInt32 := 0xFFFFFFFF) : Pending :=
   ls.foldl (fun h l =>
