@@ -34,11 +34,11 @@ def nan : UInt32 := 0x7fffffff
 
 @[inline] def zero (neg : Bool) : UInt32 := if neg then 0x80000000 else 0
 
-/-- `Format.round .f32 r .ieee neg m e sticky`, then the `.ftz` flush of a subnormal result. -/
 /-- `Nat.log2` of a natural below `2^64`, on the machine word (`Nat.log2` is the runtime's general
 routine, a sixtieth of a convolution's run). -/
 @[inline] def log2 (m : Nat) : Nat := m.toUInt64.log2.toNat
 
+/-- `Format.round .f32 r .ieee neg m e sticky`, then the `.ftz` flush of a subnormal result. -/
 def round (r : Rounding) (ftz : Bool) (neg : Bool) (m : Nat) (e : Int) (sticky : Bool) : UInt32 :=
   if m == 0 then zero neg else
   let q : Int := Max.max (e + (log2 m : Int) - 23) (-149)
