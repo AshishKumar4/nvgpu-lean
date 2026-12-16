@@ -1,0 +1,5 @@
+{ "code": "sgxt_inval.cu", "function": "sgxt_inval", "grid": [1], "block": [128],
+  "buffers": [
+    { "name": "out", "bytes": 1032 },
+    { "name": "in", "bytes": 512, "init": { "gen": "uniform", "dtype": "u32", "lo": 0, "hi": 4294967295, "seed": 31 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

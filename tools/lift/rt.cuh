@@ -216,6 +216,15 @@ __device__ __forceinline__ uint32_t lop3(uint32_t a, uint32_t b, uint32_t c, uin
   return r;
 }
 
+// `SGXT[.U32]` (`NV.SASS.Sem`): the low n bits of a (n the low 8 bits of `nb`), sign- or zero-extended;
+// n of 32 or more keeps a.
+__device__ __forceinline__ uint32_t sgxt(bool sgn, uint32_t a, uint32_t nb) {
+  const uint32_t n = nb & 0xffu;
+  if (n >= 32) return a;
+  const uint32_t low = n == 0 ? 0u : a & ((1u << n) - 1u);
+  return sgn && n > 0 && ((low >> (n - 1)) & 1u) ? low | ~((1u << n) - 1u) : low;
+}
+
 __device__ __forceinline__ uint32_t shf(bool left, bool sgn, bool wide, bool wrap, bool hiWord, uint32_t lo, uint32_t hi,
                                         uint32_t s) {
   uint64_t x = U64(lo, hi);

@@ -22,11 +22,11 @@ export_on() { # gpu spec...
 # attention kernel's eight calls on the B200 (receipt nvgpu-a10-dewb200-attention-r9).
 # dmma884, f64ops, min3, v8, v8mask, cvtmm and reduxmm (tests/diff): binary64 MMA (DMMA), the binary64 slow paths'
 # MUFU.RSQ64H, sm_100a's VIMNMX3, LDG.E.ENL2.256 and STG.E.ENL2.256 (an XLA select fusion's store), F2F.F64.BF16, FMNMX3 and CREDUX, forms XLA's reference
-# kernels in Dew's B200 tests take; barred and barwg, the CTA barrier reductions (BAR.RED, B2R.RESULT), barwg's
+# kernels in Dew's B200 tests take; sgxt_inval, SGXT[.U32] and SYNCS.CCTL.IV (Triton GEMM candidates XLA autotunes); barred and barwg, the CTA barrier reductions (BAR.RED, B2R.RESULT), barwg's
 # barrier and count in one register (Mosaic GPU's warpgroup barrier).
 export_on h100 axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg
 export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred
-export_on b200 axpy reduce tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
+export_on b200 axpy reduce sgxt_inval tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
 sh tools/lift/check.sh --objects --arch sm_80,sm_90a "$out"
 # The harness itself, on the emulated H100 (tools/cudadev), over a real export (sim --export: axpy, its
 # parameter block past its buffers at the end of the image, padded as the engine stages it): its launch

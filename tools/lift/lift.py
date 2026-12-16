@@ -1727,6 +1727,17 @@ def f_iabs(i):
     return f"{{ const uint32_t _v = {val(o[1])}; {wr(o[0], '((int32_t)_v < 0 ? 0u - _v : _v)')} }}"
 
 
+@form("SGXT", "USGXT")
+def f_sgxt(i):
+    # `SGXT[.U32] Rd, a, n` (`NV.SASS.Sem`): the low n bits of a, sign- (or zero-) extended; n of 32
+    # or more (of its low 8 bits) keeps a.
+    mods = i["mods"]
+    if [m for m in mods if m != "U32"]:
+        raise Lift(f"{i['op']} {mods}")
+    o = i["ops"]
+    return wr(o[0], f"sgxt({'false' if 'U32' in mods else 'true'}, {val(o[1])}, {val(o[2])})")
+
+
 @form("POPC", "UPOPC")
 def f_popc(i):
     # `POPC Rd, Rb`: the number of set bits.
@@ -1960,6 +1971,10 @@ def f_syncs(i):
         if dst["k"] == "reg" and dst["r"]["i"] != 255:
             s += " " + wr64(dst, "_old")
         return s + " }"
+    if "CCTL" in mods and "IV" in mods:
+        # `SYNCS.CCTL.IV` (`mbarrier.inval`): each executing lane's barrier word cleared, as the
+        # simulator's (`MBarrierWord`: every field 0).
+        return f"*(volatile unsigned long long*)MB(ctx, (uint32_t){addr(ops[0])}) = 0ull;"
     raise Lift(f"SYNCS {mods}")
 
 
