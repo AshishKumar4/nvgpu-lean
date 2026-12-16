@@ -1117,7 +1117,7 @@ static CUresult accelKernel(Op *o) {
     snprintf(req, sizeof req, "run %s %s %d %d", bin, dir, 2 * gcur, 2 * gcur + 1);
     // Pipelined: sent, its answer read when the harness is next asked anything (`accelServe`), its
     // directory not written again until then (`runDirs`).
-    if (!accelServe(req, dir, 0)) goto done;
+    if (!accelServe(req, dir, f->name, 0)) goto done;
     runCur[gcur]->req = accelSent;
     // Any page the launch's memory covers may have changed there: which ones, the harness says when
     // this side next needs them (`resSync`), rather than every page being fetched back.
@@ -1143,7 +1143,7 @@ static CUresult accelKernel(Op *o) {
   tp[3] = accelNow();
   char req[1600];
   snprintf(req, sizeof req, "%s %s", bin, dir);
-  if (!accelServe(req, dir, 1)) goto done;
+  if (!accelServe(req, dir, f->name, 1)) goto done;
   tp[4] = accelNow();
   size_t n;
   uint8_t *after;

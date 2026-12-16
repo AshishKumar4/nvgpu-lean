@@ -19,7 +19,7 @@ static struct {
 static unsigned long long accelSent, accelDone;
 static int accelAsyncFailed;
 static struct {
-  char dir[600], req[1600];
+  char dir[600], req[1600], kernel[200];
   int pipelined;  // sent without waiting: its directory is taken again by later launches
 } accelPend[ACCEL_PENDING];
 
@@ -205,18 +205,22 @@ static int accelDrain(unsigned long long upTo) {
   if (upTo > accelSent) upTo = accelSent;
   while (accelDone < upTo) {
     const unsigned long long i = accelDone % ACCEL_PENDING;
-    char dir[600], req[1600];
+    char dir[600], req[1600], kernel[200];
     snprintf(dir, sizeof dir, "%s", accelPend[i].dir);
     snprintf(req, sizeof req, "%s", accelPend[i].req);
+    snprintf(kernel, sizeof kernel, "%s", accelPend[i].kernel);
     const int pipelined = accelPend[i].pipelined;
     const int alive = server.pid > 0;
     accelDone++;
     if (!alive || !accelAnswer(req, dir)) {
       accelAsyncFailed = 1;
       // A pipelined launch's directory is taken again by later launches: its files kept in the cache.
-      char kept[600];
+      // Its failure surfaces at a later launch or synchronize, so the note names the launch that
+      // failed and keeps why (`accelAnswer`'s note), not only where its files are.
+      char kept[600], why[sizeof lastError];
+      snprintf(why, sizeof why, "%s", lastError);
       if (pipelined && accelKeepFiles(dir, kept, sizeof kept))
-        note("the failed launch's files: %s (%s)", kept, req);
+        note("%s's accelerated launch failed: %s; its files: %s (%s)", kernel, why, kept, req);
     }
   }
   return !accelAsyncFailed;
@@ -234,7 +238,7 @@ static int accelFlushed(void) {
 
 // `request` for the launch exported to `dir` sent, and its answer read before the harness is asked
 // anything else (`accelDrain`); with `wait`, read now, and the result the run's.
-static int accelServe(const char *request, const char *dir, int wait) {
+static int accelServe(const char *request, const char *dir, const char *kernel, int wait) {
   if (!accelServer() || accelAsyncFailed) return 0;
   // At most ACCEL_PENDING outstanding: the oldest answered first.
   if (accelSent - accelDone >= ACCEL_PENDING && !accelDrain(accelDone + 1)) return 0;
@@ -246,6 +250,7 @@ static int accelServe(const char *request, const char *dir, int wait) {
   const unsigned long long i = accelSent % ACCEL_PENDING;
   snprintf(accelPend[i].dir, sizeof accelPend[i].dir, "%s", dir);
   snprintf(accelPend[i].req, sizeof accelPend[i].req, "%s", request);
+  snprintf(accelPend[i].kernel, sizeof accelPend[i].kernel, "%s", kernel);
   accelPend[i].pipelined = !wait;
   accelSent++;
   return !wait || accelDrain(accelSent);
