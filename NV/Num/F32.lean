@@ -35,21 +35,25 @@ def nan : UInt32 := 0x7fffffff
 @[inline] def zero (neg : Bool) : UInt32 := if neg then 0x80000000 else 0
 
 /-- `Format.round .f32 r .ieee neg m e sticky`, then the `.ftz` flush of a subnormal result. -/
+/-- `Nat.log2` of a natural below `2^64`, on the machine word (`Nat.log2` is the runtime's general
+routine, a sixtieth of a convolution's run). -/
+@[inline] def log2 (m : Nat) : Nat := m.toUInt64.log2.toNat
+
 def round (r : Rounding) (ftz : Bool) (neg : Bool) (m : Nat) (e : Int) (sticky : Bool) : UInt32 :=
   if m == 0 then zero neg else
-  let q : Int := Max.max (e + (Nat.log2 m : Int) - 23) (-149)
+  let q : Int := Max.max (e + (log2 m : Int) - 23) (-149)
   let (hi, q) : Nat × Int :=
     if q ≤ e then (m <<< (e - q).toNat, q) else
       let k := (q - e).toNat
       -- `m` below `2^62` (`addExact`'s, a product's): a shift of 62 or more leaves nothing, and the
       -- remainder `m` is below half of `2^k`, as `1` is of `2^62`, so `up` decides alike with those
       -- (and `2^k` stays a small number).
-      let (t, rem, k) := if k < 62 then (m >>> k, m % 2 ^ k, k) else (0, if m == 0 then 0 else 1, 62)
+      let (t, rem, k) := if k < 62 then (m >>> k, m % pow2 k, k) else (0, if m == 0 then 0 else 1, 62)
       let t := if r.up neg (t % 2 == 1) rem k sticky then t + 1 else t
-      if t == 2 ^ 24 then (2 ^ 23, q + 1) else (t, q)
+      if t == 0x1000000 then (0x800000, q + 1) else (t, q)
   if hi == 0 then zero neg else
-  let ef : Nat := if hi < 2 ^ 23 then 0 else (q + 150).toNat
-  let frac := hi % 2 ^ 23
+  let ef : Nat := if hi < 0x800000 then 0 else (q + 150).toNat
+  let frac := hi % 0x800000
   let s : UInt32 := if neg then 0x80000000 else 0
   if ef ≥ 255 then (if r.away neg then inf neg else s ||| 0x7f7fffff)
   else if ftz && ef == 0 then s
@@ -66,8 +70,8 @@ def addExact (r : Rounding) (n1 : Bool) (m1 : Nat) (e1 : Int) (n2 : Bool) (m2 : 
     Bool × Nat × Int :=
   if m2 == 0 then (if m1 == 0 then (if n1 == n2 then n1 else r == .rm, 0, e1) else (n1, m1, e1)) else
   if m1 == 0 then (n2, m2, e2) else
-  let t1 : Int := e1 + (Nat.log2 m1 : Int)
-  let t2 : Int := e2 + (Nat.log2 m2 : Int)
+  let t1 : Int := e1 + (log2 m1 : Int)
+  let t2 : Int := e2 + (log2 m2 : Int)
   let (n1, m1, e1, n2, m2, e2, t1) := if t1 ≥ t2 then (n1, m1, e1, n2, m2, e2, t1)
     else (n2, m2, e2, n1, m1, e1, t2)
   let base := t1 - 61
@@ -75,7 +79,7 @@ def addExact (r : Rounding) (n1 : Bool) (m1 : Nat) (e1 : Int) (n2 : Bool) (m2 : 
   let o := e2 - base
   let b := if o ≥ 0 then m2 <<< o.toNat else
     let k := (-o).toNat
-    if k ≥ 62 then 1 else (m2 >>> k) ||| (if m2 % 2 ^ k != 0 then 1 else 0)
+    if k ≥ 62 then 1 else (m2 >>> k) ||| (if m2 % pow2 k != 0 then 1 else 0)
   if n1 == n2 then (n1, a + b, base)
   else if a > b then (n1, a - b, base)
   else if b > a then (n2, b - a, base)
