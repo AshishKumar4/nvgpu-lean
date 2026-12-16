@@ -39,6 +39,7 @@ struct CUmod_st {
   int prebuilt[MAX_GPUS];   // its kernels queued for the accelerated mode's background builds on device g
   uint32_t index[MAX_GPUS];
   uint64_t base[MAX_GPUS];  // where its data starts on device g
+  struct Home *home[MAX_GPUS];  // its content's home on device g, where it was opened there (`Home`)
   CUresult failed;          // a failed preparation, reported at every later use
   struct CUfunc_st *funcs;  // the functions asked for, by name
   // Held while the module is prepared and opened: two threads' first uses of it prepare it once
@@ -50,6 +51,7 @@ struct CUfunc_st {
   CUmodule mod;
   char *name;
   int k[MAX_GPUS];  // device g's Lean kernel, once made there (-1 before)
+  int kid[MAX_GPUS];  // and its identity there (`kernelId`), which a load of the same module again keeps
   int known;        // the kernel's numbers (the same on every device), read once it is made
   uint32_t paramBytes, nparams, *poff, *psize;
   int regs, shared, local, maxThreads, sm, cluster[3];
@@ -432,6 +434,70 @@ static CUresult newModule(CUmodule *out, const void *image, int preserved) {
 }
 
 
+// A module's homes on a device: where the module region placed its content (its cache directory), each
+// taken again by a later load of the same content while no open load holds it, a new one placed only when
+// every one is held. A program that loads its executables again and again (XLA's, each rebuilt from the
+// persistent cache, the new one loaded before the old one goes: a frontier fit loaded 1 834 modules
+// 41 123 times) opens each at the addresses before, so its kernels' relocated listings and launch exports
+// are the ones before (`kernelId`), and the region grows by the most loads of a module open at once.
+// The Lean side keeps a home's module and kernels past the program's unload of it (`parked`): a later
+// load there writes the module's data again (`nvgpu_module_reset`) and takes its kernels, reading no
+// listing. Read and written under `lock`.
+typedef struct Kept {
+  char *name;
+  int k;  // the function's Lean kernel
+  struct Kept *next;
+} Kept;
+typedef struct Home {
+  int dev;
+  uint64_t key, base, end;  // the content's digest, and the data it placed
+  int busy;                 // an open load of it is there
+  int parked, lazy;         // the Lean side's module `index` kept, and whether it was opened `lazy`
+  uint32_t index;
+  Kept *kept;               // the kernels made of it
+  char *dir;
+  struct Home *next;
+} Home;
+#define HOME_BUCKETS 4096
+static Home *homes[HOME_BUCKETS];
+
+// A home of the content free on the device, or NULL.
+static Home *homeFree(int dev, const char *dir, uint64_t key) {
+  for (Home *h = homes[key % HOME_BUCKETS]; h; h = h->next)
+    if (!h->busy && h->dev == dev && h->key == key && !strcmp(h->dir, dir)) return h;
+  return NULL;
+}
+
+// A kernel's identity on a device: one number for its module's content, the address that content was
+// opened at and its name, so the accelerated mode's records of it (its kept launch shapes, its cubin,
+// its listing's digest: accel.h) outlive its module's unload and serve the next load of the module at
+// its home, whose Lean kernel is a new one. Read and written under `lock`.
+typedef struct KernelIdentity {
+  int dev, id;
+  uint64_t key, base;
+  char *dir, *name;
+  struct KernelIdentity *next;
+} KernelIdentity;
+#define IDENTITY_BUCKETS 8192
+static KernelIdentity *identities[IDENTITY_BUCKETS];
+static int identityCount;
+
+static int kernelId(CUfunction f) {
+  CUmodule m = f->mod;
+  uint64_t key = fnv(f->name, strlen(f->name), fnv(m->dir, strlen(m->dir), 0xcbf29ce484222325ull));
+  key = fnv(&m->base[gcur], sizeof m->base[gcur], key);
+  KernelIdentity **b = &identities[(key ^ (uint64_t)gcur * 0x9e3779b97f4a7c15ull) % IDENTITY_BUCKETS];
+  for (KernelIdentity *e = *b; e; e = e->next)
+    if (e->dev == gcur && e->key == key && e->base == m->base[gcur] && !strcmp(e->dir, m->dir) &&
+        !strcmp(e->name, f->name))
+      return e->id;
+  KernelIdentity *e = malloc(sizeof *e);
+  *e = (KernelIdentity){.dev = gcur, .id = identityCount++, .key = key, .base = m->base[gcur], .dir = strdup(m->dir),
+                        .name = strdup(f->name), .next = *b};
+  *b = e;
+  return e->id;
+}
+
 // The module read by the Lean side (once): its listings, its data placed in the module region.
 static CUresult openModuleOnce(CUmodule m);
 static CUresult openModule(CUmodule m) {
@@ -440,9 +506,33 @@ static CUresult openModule(CUmodule m) {
   pthread_mutex_unlock(&m->prep);
   return r;
 }
+// A load of a module at a home the Lean side kept (`Home`), its data written again (the lock held).
+static int reviveModule(CUmodule m, Home *h) {
+  enterLean();
+  // Resident (accel.h): pages the data cover in part made current here first, the rest sent anew.
+  if (!resWrote(h->base, h->end - h->base, 1) || !take(nvgpu_module_reset(G.lean, h->index))) return 0;
+  resWrote(h->base, h->end - h->base, 0);
+  m->index[gcur] = h->index;
+  m->base[gcur] = h->base;
+  m->lazy = h->lazy;
+  m->home[gcur] = h;
+  m->open[gcur] = 1;
+  h->busy = 1;
+  if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: module %s loaded again at its home\n", m->dir);
+  return 1;
+}
+
 static CUresult openModuleOnce(CUmodule m) {
   CUresult r = prepareModule(m);
   if (r != CUDA_SUCCESS) return r;
+  pthread_mutex_lock(&lock);
+  if (!m->open[gcur]) {
+    Home *h = homeFree(gcur, m->dir, fnv(m->dir, strlen(m->dir), 0xcbf29ce484222325ull));
+    if (h && h->parked && !reviveModule(m, h)) m->failed = CUDA_ERROR_INVALID_IMAGE;
+  }
+  const int done = m->open[gcur] || m->failed;
+  pthread_mutex_unlock(&lock);
+  if (done) return m->open[gcur] ? CUDA_SUCCESS : m->failed;
   char path[700];
   // A large cubin opens with its ELF listing alone (`largeCubin`), whatever an earlier process listed.
   snprintf(path, sizeof path, "%s/m.cubin", m->dir);
@@ -462,15 +552,30 @@ static CUresult openModuleOnce(CUmodule m) {
     enterLean();
     lean_object *ls = lean_mk_string(sass), *le = lean_mk_string(elf);
     double t0 = seconds();
-    // Resident (accel.h): the page the module's data starts in made current here first (an earlier
+    // At a home of its content that is free (`Home`), else at a new one past the region's modules.
+    const uint64_t key = fnv(m->dir, strlen(m->dir), 0xcbf29ce484222325ull);
+    Home *h = homeFree(gcur, m->dir, key);
+    const uint64_t base = h ? h->base : G.moduleNext;
+    // Resident (accel.h): the page the module's data starts in made current here first (another
     // module's data may share it), and its data sent to the host's GPU at the next launch.
-    if (resPull(G.moduleNext, 1) && take(nvgpu_module_open(G.lean, ls, le, G.moduleNext))) {
+    if (resPull(base, 1) && take(nvgpu_module_open(G.lean, ls, le, base))) {
       m->index[gcur] = G.modulesOpened++;
       m->open[gcur] = 1;
-      m->base[gcur] = G.moduleNext;
-      uint64_t end = nvgpu_module_data_end(lend(), m->index[gcur], G.moduleNext);
-      resWrote(G.moduleNext, end - G.moduleNext, 0);
-      G.moduleNext = (end + 255) & ~(uint64_t)255;
+      m->base[gcur] = base;
+      uint64_t end = nvgpu_module_data_end(lend(), m->index[gcur], base);
+      resWrote(base, end - base, 0);
+      if (!h) {
+        G.moduleNext = (end + 255) & ~(uint64_t)255;
+        if ((h = calloc(1, sizeof *h))) {
+          *h = (Home){.dev = gcur, .key = key, .base = base, .end = end, .dir = strdup(m->dir),
+                      .next = homes[key % HOME_BUCKETS]};
+          homes[key % HOME_BUCKETS] = h;
+        }
+      }
+      if (h) {
+        h->busy = 1;
+        m->home[gcur] = h;
+      }
       if (getenv("NVGPU_LEAN_VERBOSE"))
         fprintf(stderr, "nvgpu-lean: module %s read in %.3f s (%zu bytes of SASS)\n", m->dir, seconds() - t0,
                 strlen(sass));
@@ -595,13 +700,20 @@ static CUresult resolve(CUfunction f) {
   if (r != CUDA_SUCCESS) return r;
   if (f->mod->lazy && !listFunctions(f->mod, f->name)) return CUDA_ERROR_INVALID_IMAGE;
   pthread_mutex_lock(&lock);
+  // A kernel its module's home kept (`Home`): the Lean side's, made in an earlier load there.
+  const Kept *kept = f->mod->home[gcur] ? f->mod->home[gcur]->kept : NULL;
+  while (kept && strcmp(kept->name, f->name)) kept = kept->next;
   if (f->k[gcur] < 0) {
     enterLean();
-    lean_inc(G.lean);
-    uint32_t k = nvgpu_kernel_count(G.lean);
-    if (!take(nvgpu_module_kernel(G.lean, f->mod->index[gcur], lean_mk_string(f->name))))
-      r = CUDA_ERROR_NOT_FOUND;
+    uint32_t k;
+    if (kept)
+      k = (uint32_t)kept->k;
     else {
+      lean_inc(G.lean);
+      k = nvgpu_kernel_count(G.lean);
+      if (!take(nvgpu_module_kernel(G.lean, f->mod->index[gcur], lean_mk_string(f->name)))) r = CUDA_ERROR_NOT_FOUND;
+    }
+    if (r == CUDA_SUCCESS) {
       if (!f->known) {
         f->paramBytes = (uint32_t)kinfo(k, 0);
         f->nparams = (uint32_t)kinfo(k, 1);
@@ -620,6 +732,7 @@ static CUresult resolve(CUfunction f) {
         f->known = 1;
       }
       f->k[gcur] = (int)k;
+      f->kid[gcur] = kernelId(f);
     }
   }
   pthread_mutex_unlock(&lock);
@@ -673,7 +786,7 @@ static CUresult getFunction(CUfunction *out, CUmodule m, const char *name, int n
     f = calloc(1, sizeof *f);
     f->mod = m;
     f->name = strdup(name);
-    for (int g = 0; g < MAX_GPUS; g++) f->k[g] = -1;
+    for (int g = 0; g < MAX_GPUS; g++) f->k[g] = f->kid[g] = -1;
     f->maxDynShared = -1;
     f->carveout = -1;
     f->next = m->funcs;
@@ -725,17 +838,33 @@ CUresult CUDAAPI cuModuleUnload(CUmodule m) {
   pthread_mutex_lock(&lock);
   for (int g = 0; g < ngpus; g++) {
     if (!m->open[g]) continue;
-    int was = gpuEnter(g);
-    if (G.lean) {
-      enterLean();
-      uint64_t end = nvgpu_module_data_end(lend(), m->index[g], m->base[g]);
-      resWrote(m->base[g], end - m->base[g], 1);
-      G.lean = nvgpu_module_unload(G.lean, m->index[g]);
-      resWrote(m->base[g], end - m->base[g], 0);
+    Home *h = m->home[g];
+    if (h) {
+      // Kept at its home for the next load of its content (`Home`), with the kernels made of it.
+      for (struct CUfunc_st *f = m->funcs; f; f = f->next) {
+        if (f->k[g] < 0) continue;
+        Kept *e = h->kept;
+        while (e && strcmp(e->name, f->name)) e = e->next;
+        if (!e && (e = malloc(sizeof *e))) {
+          *e = (Kept){.name = strdup(f->name), .k = f->k[g], .next = h->kept};
+          h->kept = e;
+        }
+      }
+      h->parked = 1, h->index = m->index[g], h->lazy = m->lazy, h->busy = 0;
+    } else {
+      int was = gpuEnter(g);
+      if (G.lean) {
+        enterLean();
+        uint64_t end = nvgpu_module_data_end(lend(), m->index[g], m->base[g]);
+        resWrote(m->base[g], end - m->base[g], 1);
+        G.lean = nvgpu_module_unload(G.lean, m->index[g]);
+        resWrote(m->base[g], end - m->base[g], 0);
+      }
+      gpuLeave(was);
     }
-    gpuLeave(was);
     m->open[g] = 0;
-    for (struct CUfunc_st *f = m->funcs; f; f = f->next) f->k[g] = -1;
+    m->home[g] = NULL;
+    for (struct CUfunc_st *f = m->funcs; f; f = f->next) f->k[g] = f->kid[g] = -1;
   }
   // The image copied when loaded and never prepared (no function of it used): nothing reads it after its
   // unload. An autotuning compiler loads candidates it never runs.

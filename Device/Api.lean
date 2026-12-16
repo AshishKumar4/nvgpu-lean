@@ -129,19 +129,35 @@ def copy (d : Device) (dst src n : UInt64) : Device × String :=
   let bytes := g.readBytes (src - g.base).toNat n.toNat
   ({ d with global := g.writeBytes (dst - g.base).toNat bytes }, "")
 
-/-- Open a module from its cubin's `cuobjdump -sass` and `cuobjdump -elf` listings, its data placed
-from `base` and written to device memory. Its index is the old module count. -/
-@[export nvgpu_module_open]
-def moduleOpen (d : Device) (sass elf : String) (base : UInt64) : Device × String := Id.run do
-  let m := SASS.Read.Module.of sass elf base.toNat
+/-- A module's data written to device memory where they were placed: an error for any outside it. -/
+def writeModuleData (d : Device) (m : SASS.Read.Module) : Device × String := Id.run do
   for (a, bytes) in m.data.data do
     if let some e := outside? d "module data" a.toUInt64 bytes.size then return (d, e)
   let mut g := d.global
   let d := { d with global := default }
   for (a, bytes) in m.data.data do
     g := g.writeBytes (a - g.base.toNat) ⟨bytes⟩
-  let md := (({} : Cache.Digest).str sass |>.str elf).nat base.toNat
-  return ({ d with global := g, modules := d.modules.push m, moduleDigests := d.moduleDigests.push md }, "")
+  return ({ d with global := g }, "")
+
+/-- Open a module from its cubin's `cuobjdump -sass` and `cuobjdump -elf` listings, its data placed
+from `base` and written to device memory. Its index is the old module count. -/
+@[export nvgpu_module_open]
+def moduleOpen (d : Device) (sass elf : String) (base : UInt64) : Device × String :=
+  let m := SASS.Read.Module.of sass elf base.toNat
+  match writeModuleData d m with
+  | (d, "") =>
+    let md := (({} : Cache.Digest).str sass |>.str elf).nat base.toNat
+    ({ d with modules := d.modules.push m, moduleDigests := d.moduleDigests.push md }, "")
+  | failed => failed
+
+/-- Module `m`'s data written again as its cubin holds them, where `moduleOpen` placed them: a module the
+driver kept open past the program's unload of it, loaded again (`cuModuleLoadData` of the same image),
+starts as a fresh load does, without its listings read again. -/
+@[export nvgpu_module_reset]
+def moduleReset (d : Device) (m : UInt32) : Device × String :=
+  match d.modules[m.toNat]? with
+  | none => (d, s!"no module {m}")
+  | some md => writeModuleData d md
 
 /-- The end of module `m`'s placed data (its base if it has none): where the next module's may
 start. -/

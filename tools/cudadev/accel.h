@@ -116,39 +116,44 @@ static void accelRemove(const char *dir) {
   if (rmdir(dir) != 0) note("could not remove %s", dir);
 }
 
-// A digest of the lifter's sources (`lift.py`, `rt.cuh`, `main.cu`): what is built from them is rebuilt
-// when they change. Read once a process: they do not change under a running program, and reading them
-// for every launch cost each a quarter of a megabyte hashed.
-static uint64_t accelSources(const char *lift) {
-  static uint64_t h;
+// A digest of the lifter's sources a build is made from: a lifted kernel's (`lift.py`, `rt.cuh`: `kernel`
+// 0) or the harness's (`main.cu` too: 1), so a change rebuilds what it is in, and a harness's change
+// alone leaves every lifted kernel built. Read once a process: they do not change under a running
+// program, and reading them for every launch cost each a quarter of a megabyte hashed.
+static uint64_t accelSources(const char *lift, int harness) {
+  static uint64_t h[2];
   static int done;
   if (!done) {
     const char *sources[] = {"lift.py", "rt.cuh", "main.cu"};
     char path[700];
-    h = 1469598103934665603ull;
+    uint64_t d = 1469598103934665603ull;
     for (int i = 0; i < 3; i++) {
+      if (i == 2) h[0] = d;
       snprintf(path, sizeof path, "%s/%s", lift, sources[i]);
-      h = fnvFile(path, h);
+      d = fnvFile(path, d);
     }
+    h[1] = d;
     done = 1;
   }
-  return h;
+  return h[harness];
 }
 
-// Each kernel's digest (its kernel.jsonl's), by device and kernel: a kernel's lift key without reading
-// its file again at every launch.
+// Each kernel's digest (its kernel.jsonl's), by device and kernel identity (`kernelId`): a kernel's lift
+// key without reading its file again at every launch.
 typedef struct KernelDigest {
-  int dev, k;
+  int dev, kid;
   uint64_t h;
   struct KernelDigest *next;
 } KernelDigest;
-static KernelDigest *kernelDigests;
+#define DIGEST_BUCKETS 4096
+static KernelDigest *kernelDigests[DIGEST_BUCKETS];
 static pthread_mutex_t kernelDigestLock = PTHREAD_MUTEX_INITIALIZER;
 
-static uint64_t accelKernelDigest(int dev, int k, const char *dir) {
+static uint64_t accelKernelDigest(int dev, int kid, const char *dir) {
+  KernelDigest **b = &kernelDigests[((unsigned)kid * 2654435761u ^ (unsigned)dev) % DIGEST_BUCKETS];
   pthread_mutex_lock(&kernelDigestLock);
-  for (KernelDigest *e = kernelDigests; e; e = e->next)
-    if (e->dev == dev && e->k == k) {
+  for (KernelDigest *e = *b; e; e = e->next)
+    if (e->dev == dev && e->kid == kid) {
       uint64_t h = e->h;
       pthread_mutex_unlock(&kernelDigestLock);
       return h;
@@ -158,10 +163,10 @@ static uint64_t accelKernelDigest(int dev, int k, const char *dir) {
   snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
   uint64_t h = fnvFile(path, 1469598103934665603ull);
   KernelDigest *e = malloc(sizeof *e);
-  *e = (KernelDigest){dev, k, h, NULL};
+  *e = (KernelDigest){dev, kid, h, NULL};
   pthread_mutex_lock(&kernelDigestLock);
-  e->next = kernelDigests;
-  kernelDigests = e;
+  e->next = *b;
+  *b = e;
   pthread_mutex_unlock(&kernelDigestLock);
   return h;
 }
@@ -216,7 +221,7 @@ static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift,
   uint64_t h = fnv(accelArch(), strlen(accelArch()), accelNvccId());
   h = fnv(&threads, sizeof threads, h);
   h = fnv(opt, strlen(opt), h);
-  const uint64_t sh = accelSources(lift);
+  const uint64_t sh = accelSources(lift, 0);
   h = fnv(&kh, sizeof kh, h);
   h = fnv(&sh, sizeof sh, h);
   snprintf(kdir, kdirSize, "%s/accel/%016llx", cacheDir, (unsigned long long)h);
@@ -406,12 +411,13 @@ static int accelJobs(void) {
 static int accelSimulated(const char *name);
 static const char *accelScratch(void);
 
-// Each launched kernel's cubin as resolved, by device, kernel and block size: a launch of one takes it
-// from here, without the cache's paths, digests or a stat (171 000 launches of a frontier fit spent 0.1 to
-// 0.3 ms each on them). An -O0 one is looked at again for its optimized build when a background build
-// finishes (`tierDone`) or every TIER_RECHECK of its launches (another process sharing the cache built it).
+// Each launched kernel's cubin as resolved, by device, kernel identity (`kernelId`) and block size: a
+// launch of one takes it from here, without the cache's paths, digests or a stat (171 000 launches of a
+// frontier fit spent 0.1 to 0.3 ms each on them). An -O0 one is looked at again for its optimized build
+// when a background build finishes (`tierDone`) or every TIER_RECHECK of its launches (another process
+// sharing the cache built it).
 typedef struct KernelCubin {
-  int dev, k;
+  int dev, kid;
   unsigned threads, launches, seen;  // `seen`: `tierDone` when the optimized path was last looked at
   int optimized;
   uint64_t kh, h;                    // its listing's digest, and its -O0 build's key
@@ -422,9 +428,9 @@ typedef struct KernelCubin {
 #define TIER_RECHECK 256
 static KernelCubin *kernelCubins[CUBIN_BUCKETS];
 
-static KernelCubin **kernelCubinAt(int dev, int k, unsigned threads) {
-  KernelCubin **e = &kernelCubins[((unsigned)k * 2654435761u ^ (unsigned)dev * 40503u ^ threads) % CUBIN_BUCKETS];
-  while (*e && !((*e)->dev == dev && (*e)->k == k && (*e)->threads == threads)) e = &(*e)->next;
+static KernelCubin **kernelCubinAt(int dev, int kid, unsigned threads) {
+  KernelCubin **e = &kernelCubins[((unsigned)kid * 2654435761u ^ (unsigned)dev * 40503u ^ threads) % CUBIN_BUCKETS];
+  while (*e && !((*e)->dev == dev && (*e)->kid == kid && (*e)->threads == threads)) e = &(*e)->next;
   return e;
 }
 
@@ -433,10 +439,10 @@ static KernelCubin **kernelCubinAt(int dev, int k, unsigned threads) {
 // listing is the kernel's alone). `jobs` the workers there may be.
 static void accelPrebuildOne(CUfunction g, unsigned threads, int jobs) {
   const char *lift = getenv("NVGPU_LEAN_LIFT");
-  const int k = g->k[gcur];
+  const int k = g->k[gcur], kid = g->kid[gcur];
   if (k < 0 || threads == 0 || threads > 1024 || accelSimulated(g->name)) return;
   pthread_mutex_lock(&buildLock);
-  const int known = *kernelCubinAt(gcur, k, threads) != NULL;
+  const int known = *kernelCubinAt(gcur, kid, threads) != NULL;
   pthread_mutex_unlock(&buildLock);
   if (known) return;
   char dir[600], kdir[600], cubin[700], path[700];
@@ -449,7 +455,7 @@ static void accelPrebuildOne(CUfunction g, unsigned threads, int jobs) {
   const int exported = msg && lean_string_size(msg) == 1;
   if (msg) lean_dec(msg);
   struct stat st;
-  const uint64_t kh = exported ? accelKernelDigest(gcur, k, dir) : 0;
+  const uint64_t kh = exported ? accelKernelDigest(gcur, kid, dir) : 0;
   const uint64_t h =
       exported ? accelCubinPaths(kh, threads, lift, accelOptimized(), kdir, sizeof kdir, cubin, sizeof cubin) : 0;
   snprintf(path, sizeof path, "%s/failed", kdir);
@@ -538,7 +544,7 @@ static void accelTierStep(KernelCubin *e, const char *name) {
 // The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
 // `cubin` set to it, lifting and compiling it on first use (or waiting for its background build); the
 // time that took added to the thread's `profBuilt`, which a profiler's kernel time leaves out.
-static int accelCubin(const char *name, const char *dir, int k, unsigned threads, char *cubin, size_t cubinSize) {
+static int accelCubin(const char *name, const char *dir, int kid, unsigned threads, char *cubin, size_t cubinSize) {
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   if (!lift) {
     note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
@@ -546,7 +552,7 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
   }
   const unsigned tier = accelTier();
   pthread_mutex_lock(&buildLock);
-  KernelCubin *e = *kernelCubinAt(gcur, k, threads);
+  KernelCubin *e = *kernelCubinAt(gcur, kid, threads);
   if (e) {
     if (tier && !e->optimized) accelTierStep(e, name);
     snprintf(cubin, cubinSize, "%s", e->cubin);
@@ -555,7 +561,7 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
   }
   pthread_mutex_unlock(&buildLock);
   char kdir[600];
-  const uint64_t kh = accelKernelDigest(gcur, k, dir);
+  const uint64_t kh = accelKernelDigest(gcur, kid, dir);
   struct stat st;
   int optimized = accelOptimized(), ok = 0;
   uint64_t h = 0;
@@ -581,9 +587,9 @@ static int accelCubin(const char *name, const char *dir, int k, unsigned threads
   }
   if (!ok) return 0;
   pthread_mutex_lock(&buildLock);
-  KernelCubin **at = kernelCubinAt(gcur, k, threads);
+  KernelCubin **at = kernelCubinAt(gcur, kid, threads);
   if (!*at && (*at = calloc(1, sizeof **at))) {
-    **at = (KernelCubin){.dev = gcur, .k = k, .threads = threads, .optimized = optimized || !tier, .kh = kh,
+    **at = (KernelCubin){.dev = gcur, .kid = kid, .threads = threads, .optimized = optimized || !tier, .kh = kh,
                          .h = h, .seen = tierDone};
     snprintf((*at)->kdir, sizeof (*at)->kdir, "%s", kdir);
     snprintf((*at)->cubin, sizeof (*at)->cubin, "%s", cubin);
@@ -757,7 +763,7 @@ static double accelNow(void) {
 }
 
 // Launch `o` on the host's GPU (the lock held). With NVGPU_LEAN_VERBOSE, its phases' times.
-// A launch shape's export, kept for every run directory: once a launch of kernel `k` with this shape has
+// A launch shape's export, kept for every run directory: once a launch of a kernel with this shape has
 // been exported by the Lean side and its lifted kernel built, a launch of it in any directory writes
 // const0.bin (its parameters into the kept block) and meta.txt (the memory ranges of the moment between
 // its kept lines) itself. Keyed by the ranges too, every allocation the program made exported each
@@ -766,7 +772,7 @@ static double accelNow(void) {
 // held another, and exported it in full (test_gpu_recurrence: 582 144 of 1 949 432 launches, 501 s).
 // Read and written under the device lock (`runKernel`); at most SHAPE_MAX kept.
 typedef struct ShapeExport {
-  int dev, k;
+  int dev, kid;
   uint32_t shape[10];              // grid, block, cluster, dynamic shared bytes
   uint32_t paramBytes, paramBase;  // the parameters' size, and their place in the block
   uint8_t *const0;                 // const0.bin as exported, the last launch's parameters in it
@@ -780,15 +786,15 @@ typedef struct ShapeExport {
 static ShapeExport *shapeExports[SHAPE_BUCKETS];
 static unsigned shapeCount;
 
-static unsigned shapeBucket(int dev, int k, const uint32_t *shape) {
+static unsigned shapeBucket(int dev, int kid, const uint32_t *shape) {
   uint64_t h = fnv(&dev, sizeof dev, 1469598103934665603ull);
-  h = fnv(&k, sizeof k, h);
+  h = fnv(&kid, sizeof kid, h);
   return (unsigned)(fnv(shape, 10 * sizeof *shape, h) % SHAPE_BUCKETS);
 }
 
-static ShapeExport *shapeFind(int dev, int k, const uint32_t *shape, uint32_t paramBytes) {
-  for (ShapeExport *e = shapeExports[shapeBucket(dev, k, shape)]; e; e = e->next)
-    if (e->dev == dev && e->k == k && e->paramBytes == paramBytes && !memcmp(e->shape, shape, sizeof e->shape))
+static ShapeExport *shapeFind(int dev, int kid, const uint32_t *shape, uint32_t paramBytes) {
+  for (ShapeExport *e = shapeExports[shapeBucket(dev, kid, shape)]; e; e = e->next)
+    if (e->dev == dev && e->kid == kid && e->paramBytes == paramBytes && !memcmp(e->shape, shape, sizeof e->shape))
       return e;
   return NULL;
 }
@@ -809,7 +815,7 @@ static int shapeMeta(const ShapeExport *se, const char *path, const char *extra)
 // another shape, without the Lean side (`accelExport`). Nothing is created or removed per launch.
 typedef struct {
   char dir[600];
-  int k;                           // the kernel whose kernel.jsonl the directory holds (-1: none)
+  int kid;                         // the kernel (`kernelId`) whose kernel.jsonl the directory holds (-1: none)
   ShapeExport *se;                 // the shape whose meta.txt it holds (NULL: none kept)
   char extra[256];                 // and the memory ranges in it
   unsigned long long req;          // the harness request that last read the directory (0: none)
@@ -849,7 +855,7 @@ static void accelScratchRemove(void) {
 
 // A run directory's kept export dropped: its next launch exports in full.
 static void runDirForget(RunDir *rd) {
-  rd->k = -1;
+  rd->kid = -1;
   rd->se = NULL;
 }
 
@@ -943,7 +949,9 @@ static int accelLeanExport(Op *o, const char *dir, const char *extra, int withKe
 // fits; else into a fresh directory under the cache's accel/. 0 on failure (reported).
 static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
                        CUdeviceptr *mhi, int reuse) {
-  const int k = o->f->k[gcur];
+  // The kernel's identity (`kernelId`), which its module's next load at its home keeps: what it kept
+  // serves that load's launches too.
+  const int kid = o->f->kid[gcur];
   *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + G.part->memBytes, *mhi = G.moduleNext;
   for (Alloc *a = G.allocs; a; a = a->next)
     if (a->base + a->size > *hi) *hi = a->base + a->size;
@@ -968,7 +976,7 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
                               o->cluster[0], o->cluster[1], o->cluster[2], o->smem};
   // A kept shape: its constant block with this launch's parameters is all that differs from its last
   // launch (`NV.Core.constBank0` writes them at the kernel's parameter base), and meta.txt is the shape's.
-  ShapeExport *se = shapeFind(gcur, k, shape, o->paramBytes);
+  ShapeExport *se = shapeFind(gcur, kid, shape, o->paramBytes);
   if (se && se->built) {
     memcpy(se->const0 + se->paramBase, o->params, o->paramBytes);
     snprintf(path, sizeof path, "%s/const0.bin", dir);
@@ -979,17 +987,17 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
     rd->se = se;
     snprintf(rd->extra, sizeof rd->extra, "%s", extra);
     // Another kernel's listing removed, so nothing lifts it as this one's (the built kernel needs none).
-    if (rd->k != k) {
+    if (rd->kid != kid) {
       snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
       unlink(path);
-      rd->k = -1;
+      rd->kid = -1;
     }
     return 1;
   }
-  const int withKernel = rd->k != k;
+  const int withKernel = rd->kid != kid;
   runDirForget(rd);
   if (!accelLeanExport(o, dir, extra, withKernel)) return 0;
-  rd->k = k;
+  rd->kid = kid;
   snprintf(rd->extra, sizeof rd->extra, "%s", extra);
   if (se) {  // kept, its kernel not built yet: this launch's build marks it (`accelKernel`)
     rd->se = se;
@@ -1010,11 +1018,11 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
     return 1;
   }
   se = calloc(1, sizeof *se);
-  *se = (ShapeExport){.dev = gcur, .k = k, .paramBytes = o->paramBytes, .paramBase = base, .const0 = c0,
+  *se = (ShapeExport){.dev = gcur, .kid = kid, .paramBytes = o->paramBytes, .paramBase = base, .const0 = c0,
                       .const0Bytes = n, .metaHead = meta, .metaTail = strdup(at + strlen(extra))};
   *at = 0;
   memcpy(se->shape, shape, sizeof shape);
-  const unsigned b = shapeBucket(gcur, k, shape);
+  const unsigned b = shapeBucket(gcur, kid, shape);
   se->next = shapeExports[b];
   shapeExports[b] = se;
   shapeCount++;
@@ -1037,7 +1045,7 @@ static int accelPrepareKernel(Op *o) {
   if (!accelHarness(sdir, sizeof sdir, bin, sizeof bin)) return 0;
   if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, 0)) return 0;
   accelPrebuild(o->f);
-  int ok = accelCubin(o->f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
+  int ok = accelCubin(o->f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
   if (ok) accelRemove(dir);
   return ok;
 }
@@ -1084,7 +1092,7 @@ static CUresult accelKernel(Op *o) {
       goto done;
     tp[2] = accelNow();
     accelPrebuild(f);
-    if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+    if (!accelCubin(f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
       accelLiftFailed = 1;
       goto done;
     }
@@ -1113,7 +1121,7 @@ static CUresult accelKernel(Op *o) {
   snprintf(path, sizeof path, "%s/module.bin", dir);
   if (!spill(path, lean_sarray_cptr(m), mhi - mlo)) goto done;
   tp[2] = accelNow();
-  if (!accelCubin(f->name, dir, o->f->k[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+  if (!accelCubin(f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
     accelLiftFailed = 1;
     goto done;
   }

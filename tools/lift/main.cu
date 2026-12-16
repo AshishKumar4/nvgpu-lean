@@ -352,7 +352,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   ctx.ctas = (uint32_t)ctas; ctx.helpers = (uint32_t)helpers; ctx.selfHelp = selfHelp;
   ctx.ringSize = (uint32_t)std::max<uint64_t>(2 * slots, 1);
   lift::Slot* dSlots; CK(arena.alloc(&dSlots, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1)));
-  uint32_t* dAcc; CK(arena.alloc(&dAcc, 4ull * lift::ACC_WORDS * std::max<uint64_t>(slots, 1)));
+  // A warpgroup MMA's accumulator words, per slot, for its helpers alone (`mmaTask`'s `buf`): a grid run
+  // without helpers takes none (a B300 program's 98 304-CTA elementwise fusion asked 6.4 GB of an A10's 24).
+  uint32_t* dAcc; CK(arena.alloc(&dAcc, 4ull * lift::ACC_WORDS * std::max<uint64_t>(helpers ? slots : 0, 1)));
   unsigned long long* dRing; CK(arena.alloc(&dRing, 8ull * ctx.ringSize));
   ctx.slots = dSlots; ctx.acc = dAcc; ctx.ring = dRing;
   // NVGPU_LEAN_ACCEL_TRACE=N: a launch still running after N seconds is stopped, the branch targets its
