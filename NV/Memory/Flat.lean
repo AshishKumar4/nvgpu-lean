@@ -350,6 +350,141 @@ def deliverLanes (m : Flat) (slot id : Nat) (lanes : List Nat) : Except String (
     let qs := m.queue slot
     deliverLanesGo slot id qs ((qs.take i).filter (mayBlock lanes · q)) m q [] [] lanes
 
+/-! ### Lanes delivered without keeping the machine
+
+`deliverLanesGo` keeps `m` for the lane that would not perform (`deliverSeq` takes the rest from it), so
+`m` is shared while `performLane` writes its store, and every byte written copied the store's chunk
+index and the chunk it fell in (a timed B300 launch's global stores: half its time). `performLaneOr`
+asks everything `performLane` asks before it detaches the store, whether `perform` would fail too
+(`writesOk`), and hands the machine back whole for a lane that would not perform; `deliverLanesGoFast`
+needs no other copy of it (`deliverLanesGo_eq_deliverLanesGoFast`). -/
+
+/-- Whether `performWrites` writes every piece of `ps`: it fails only on a piece whose bytes the request
+does not give (`written` none, or not the piece's size), whatever the store. -/
+def writesOk (r : Req) (lane : Nat) (read : List UInt8) (ps : List Piece) : Bool :=
+  ps.all fun p => match r.written lane p read with
+    | some v => decide (v.length = p.size)
+    | none => false
+
+theorem performWrites_ok_iff (r : Req) (lane off : Nat) (read : List UInt8) :
+    ∀ (ps : List Piece) (s : Store),
+      (∃ s', performWrites r lane off read ps s = .ok s') ↔ writesOk r lane read ps = true
+  | [], s => by simp [performWrites, writesOk]
+  | p :: ps, s => by
+    have ih := performWrites_ok_iff r lane off read ps
+    cases hw : r.written lane p read with
+    | none => simp [performWrites, writesOk, hw]
+    | some v =>
+      by_cases hv : v.length = p.size
+      · rw [show performWrites r lane off read (p :: ps) s =
+            performWrites r lane off read ps (writeBytes s (off + p.off) v) by simp [performWrites, hw, hv],
+          ih (writeBytes s (off + p.off) v)]
+        simp [writesOk, hw, hv]
+      · simp [performWrites, writesOk, hw, hv]
+
+/-- Whether `perform` performs lane `lane` of `r` at `l` on `s`, asked without writing `s`. -/
+def performs (r : Req) (lane : Nat) (l : Loc) (s : Store) : Bool :=
+  s.contains (UInt64.ofNat l.addr) r.bytes &&
+    writesOk r lane (readPart r (l.addr - s.base.toNat) s) (r.pieces.filter (·.write))
+
+theorem perform_ok_iff (r : Req) (lane : Nat) (l : Loc) (s : Store) :
+    (∃ x, perform r lane l s = .ok x) ↔ performs r lane l s = true := by
+  unfold perform performs
+  by_cases hc : s.contains (UInt64.ofNat l.addr) r.bytes
+  · have := performWrites_ok_iff r lane (l.addr - s.base.toNat) (readPart r (l.addr - s.base.toNat) s)
+      (r.pieces.filter (·.write)) s
+    simp only [hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+    rw [← this]
+    constructor
+    · rintro ⟨x, hx⟩
+      cases hp : performWrites r lane (l.addr - s.base.toNat) (readPart r (l.addr - s.base.toNat) s)
+          (r.pieces.filter (·.write)) s with
+      | error e => simp [hp, Except.map] at hx
+      | ok s' => exact ⟨s', rfl⟩
+    · rintro ⟨s', hs'⟩
+      exact ⟨(s', readPart r (l.addr - s.base.toNat) s), by simp [hs', Except.map]⟩
+  · simp [hc]
+
+/-- `performLane`, the machine handed back whole where the lane would not perform
+(`performLaneOr_eq`). -/
+def performLaneOr (m : Flat) (cand : List InFlight) (q : InFlight) (lane : Nat) :
+    Flat ⊕ (Flat × List UInt8) :=
+  if !q.lanes.contains lane then .inl m else
+  match cand.findSome? (blocker · q lane), loc q.cta q.req lane with
+  | none, some l =>
+    match m.store? l with
+    | none => .inl m
+    | some s =>
+      if performs q.req lane l s then
+        -- Detached from the machine, so the store is updated in place.
+        let m := m.setStore l default
+        match perform q.req lane l s with
+        | .ok (s', bytes) => .inr (m.setStore l s', bytes)
+        | .error _ => .inl m
+      else .inl m
+  | _, _ => .inl m
+
+theorem performLaneOr_eq (m : Flat) (cand : List InFlight) (q : InFlight) (lane : Nat) :
+    m.performLaneOr cand q lane = match m.performLane cand q lane with
+      | none => .inl m
+      | some r => .inr r := by
+  unfold performLaneOr performLane
+  by_cases hcon : q.lanes.contains lane
+  · simp only [hcon, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases hb : cand.findSome? (blocker · q lane) <;> cases hl : loc q.cta q.req lane <;> try rfl
+    rename_i l
+    cases hst : m.store? l with
+    | none => simp [hst]
+    | some s =>
+      cases hp : perform q.req lane l s with
+      | error e =>
+        have : performs q.req lane l s = false := by
+          cases h : performs q.req lane l s
+          · rfl
+          · obtain ⟨x, hx⟩ := (perform_ok_iff q.req lane l s).2 h
+            rw [hp] at hx
+            cases hx
+        simp [hst, hp, this]
+      | ok x =>
+        have : performs q.req lane l s = true := (perform_ok_iff q.req lane l s).1 ⟨x, hp⟩
+        obtain ⟨s', bytes⟩ := x
+        simp [hst, hp, this]
+  · simp [hcon]
+
+/-- `deliverLanesGo` with `performLaneOr`: the machine passed on, never kept. -/
+def deliverLanesGoFast (slot id : Nat) (qs cand : List InFlight) (m : Flat) (q : InFlight) (done : List Nat)
+    (acc : List (List UInt8)) : List Nat → Except String (Flat × List (List UInt8))
+  | [] => .ok (m.withRetired slot id qs done, acc.reverse)
+  | l :: ls =>
+    match m.performLaneOr cand q l with
+    | .inl m => (deliverSeq (m.withRetired slot id qs done) slot id (l :: ls)).map
+        fun (m, bs) => (m, acc.reverse ++ bs)
+    | .inr (m', b) =>
+      match retireOne id l q with
+      | some q' => deliverLanesGoFast slot id qs cand m' q' (done ++ [l]) (b :: acc) ls
+      | none => (deliverSeq (m'.withRetired slot id qs (done ++ [l])) slot id ls).map
+          fun (m, bs) => (m, acc.reverse ++ b :: bs)
+
+theorem deliverLanesGo_eq_fast (slot id : Nat) (qs cand : List InFlight) :
+    ∀ (ls : List Nat) (m : Flat) (q : InFlight) (done : List Nat) (acc : List (List UInt8)),
+      deliverLanesGo slot id qs cand m q done acc ls = deliverLanesGoFast slot id qs cand m q done acc ls
+  | [], m, q, done, acc => rfl
+  | l :: ls, m, q, done, acc => by
+    simp only [deliverLanesGo, deliverLanesGoFast]
+    rw [performLaneOr_eq]
+    cases m.performLane cand q l with
+    | none => rfl
+    | some r =>
+      obtain ⟨m', b⟩ := r
+      simp only
+      cases retireOne id l q with
+      | none => rfl
+      | some q' => exact deliverLanesGo_eq_fast slot id qs cand ls m' q' (done ++ [l]) (b :: acc)
+
+@[csimp] theorem deliverLanesGo_eq_deliverLanesGoFast : @deliverLanesGo = @deliverLanesGoFast := by
+  funext slot id qs cand m q done acc ls
+  exact deliverLanesGo_eq_fast slot id qs cand ls m q done acc
+
 /-- A new issuer slot, with nothing in flight. (Its index is read first: read after the push, it
 would keep the old array alive, and the push would copy every slot's queue.) -/
 def addSlot (m : Flat) : Flat × Nat :=
