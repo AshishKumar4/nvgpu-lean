@@ -19,7 +19,6 @@
 #include <cuda.h>
 #include <dlfcn.h>
 #include <elf.h>
-#include <link.h>
 #include <errno.h>
 #include <lean/lean.h>
 #include <malloc.h>
@@ -82,6 +81,7 @@ extern lean_object *nvgpu_launch_mesh(lean_obj_arg ds, uint32_t g, uint32_t k, u
 #define LAUNCH_FUNCTIONAL 1
 #define LAUNCH_PROGRAMMATIC 2
 extern uint64_t nvgpu_device_cycles(lean_obj_arg d);
+extern lean_object *nvgpu_device_model(lean_obj_arg d, lean_object *w);
 extern uint64_t nvgpu_device_launch_start(lean_obj_arg d);
 extern uint64_t nvgpu_device_graph_start(lean_obj_arg d);
 extern uint64_t nvgpu_device_info(lean_obj_arg d, uint32_t what);

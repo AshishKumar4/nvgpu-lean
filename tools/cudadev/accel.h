@@ -645,13 +645,13 @@ static char accelLastDir[600];
 // device with its grid, block, cluster and dynamic shared memory runs in the simulator, timed, from
 // the device's memory (`accelHostAll`); every later one runs accelerated and advances the device's
 // clock by that launch's cycles. A kernel whose time depends on its data is charged its first
-// launch's. The times are kept in the cache too (accel/times-MODEL.txt, one line a shape: the module's
-// image, the kernel, the device, the shape, the cycles), so a later run with the same cache
-// (`NVGPU_LEAN_ACCEL_PREPARE`'s) simulates none of the shapes it holds. MODEL (`accelModel`) names
-// what else decides a launch's cycles: the simulator's build and its settings, so a cache filled by
-// another build, part, clock or sweep setting is not read as this one's.
+// launch's. The times are kept in the cache too (accel/times.txt, one line a shape: the model, the
+// module's image, the kernel, the device, the shape, the cycles), so a later run with the same cache
+// (`NVGPU_LEAN_ACCEL_PREPARE`'s) simulates none of the shapes it holds. The model
+// (`nvgpu_device_model`: the simulator's libraries and the part's whole configuration, clock and
+// overrides included) keeps another build's or setting's times from being read as this one's.
 typedef struct {
-  char key[400];  // the module's image (its cache directory's name) and the kernel's name
+  char key[400];  // the model, the module's image (its cache directory's name) and the kernel's name
   int g;
   uint32_t grid[3], block[3], cluster[3], smem;
   uint64_t cycles;
@@ -660,9 +660,22 @@ static AccelTime *accelTimes;
 static size_t naccelTimes, capAccelTimes;
 static int accelTimesLoaded;
 
+// The calling thread's device's model (`nvgpu_device_model`), asked once a device.
+static const char *accelModel(void) {
+  static char models[MAX_GPUS][80];
+  char *m = models[gcur];
+  if (!G.lean) return "none";
+  if (!m[0]) {
+    lean_object *s = ioValue(nvgpu_device_model(lend(), lean_io_mk_world()));
+    snprintf(m, sizeof models[0], "%s", s ? lean_string_cstr(s) : "unknown");
+    if (s) lean_dec(s);
+  }
+  return m;
+}
+
 static void accelTimeKey(const Op *o, char *key, size_t n) {
   const char *d = strrchr(o->f->mod->dir, '/');
-  snprintf(key, n, "%s/%s", d ? d + 1 : o->f->mod->dir, o->f->name);
+  snprintf(key, n, "%s/%s/%s", accelModel(), d ? d + 1 : o->f->mod->dir, o->f->name);
 }
 
 static int sameShape(const AccelTime *t, const char *key, int g, const Op *o) {
@@ -681,75 +694,12 @@ static AccelTime *accelTimeAdd(void) {
   return &accelTimes[naccelTimes++];
 }
 
-// FNV-1a over `n` bytes.
-static uint64_t accelFnv(uint64_t h, const void *p, size_t n) {
-  for (size_t i = 0; i < n; i++) h = (h ^ ((const unsigned char *)p)[i]) * 1099511628211ull;
-  return h;
-}
-
-static uint64_t accelFnvFile(uint64_t h, const char *path) {
-  FILE *f = fopen(path, "rb");
-  if (!f) return accelFnv(h, path, strlen(path));
-  static unsigned char buf[1 << 16];
-  size_t n;
-  while ((n = fread(buf, 1, sizeof buf, f)) > 0) h = accelFnv(h, buf, n);
-  fclose(f);
-  return h;
-}
-
-static int accelModelLib(struct dl_phdr_info *info, size_t size, void *h) {
-  (void)size;
-  const char *b = strrchr(info->dlpi_name, '/');
-  if (b && !strncmp(b + 1, "libnvgpu_", 9)) *(uint64_t *)h = accelFnvFile(*(uint64_t *)h, info->dlpi_name);
-  return 0;
-}
-
-static int accelEnvCmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-
-// The simulator's identity as a launch's cycles see it, once: the bytes of this library and of the
-// Lean libraries it runs (libnvgpu_*), and every NVGPU_LEAN_ setting but the ones known not to move a
-// cycle (where files are, what is printed or traced, which kernels are timed or accelerated): a new
-// setting counts until it is listed here.
-static const char *accelModel(void) {
-  static char id[17];
-  if (id[0]) return id;
-  uint64_t h = 1469598103934665603ull;
-  Dl_info di;
-  if (dladdr((void *)accelModel, &di) && di.dli_fname) h = accelFnvFile(h, di.dli_fname);
-  dl_iterate_phdr(accelModelLib, &h);
-  static const char *const inert[] = {"ACCEL", "CACHE", "CUDA", "CUOBJDUMP", "D2H_LOG", "DRIVER_VERSION", "HOME",
-                                      "ISSUE_TRACE", "LAUNCH_CACHE", "LIFT", "LISTING_WHOLE", "MEMSTAT", "PROGRESS",
-                                      "REPORT", "SPANS", "TIMED", "TOOLS", "TRACE", "VERBOSE", "WORKERS"};
-  extern char **environ;
-  size_t n = 0;
-  for (char **e = environ; *e; e++) n++;
-  char **mine = malloc((n ? n : 1) * sizeof *mine);
-  size_t m = 0;
-  for (char **e = environ; mine && *e; e++) {
-    if (strncmp(*e, "NVGPU_LEAN_", 11)) continue;
-    const char *k = *e + 11;
-    int skip = 0;
-    for (size_t i = 0; i < sizeof inert / sizeof *inert && !skip; i++) {
-      size_t l = strlen(inert[i]);
-      skip = !strncmp(k, inert[i], l) && (k[l] == '=' || k[l] == '_');
-    }
-    if (!skip) mine[m++] = *e;
-  }
-  if (mine) {
-    qsort(mine, m, sizeof *mine, accelEnvCmp);
-    for (size_t i = 0; i < m; i++) h = accelFnv(h, mine[i], strlen(mine[i]) + 1);
-    free(mine);
-  }
-  snprintf(id, sizeof id, "%016llx", (unsigned long long)h);
-  return id;
-}
-
-// The times the cache holds for this simulator, read once.
+// The times the cache holds, read once.
 static void accelTimesLoad(void) {
   if (accelTimesLoaded) return;
   accelTimesLoaded = 1;
   char path[700];
-  snprintf(path, sizeof path, "%s/accel/times-%s.txt", cacheDir, accelModel());
+  snprintf(path, sizeof path, "%s/accel/times.txt", cacheDir);
   FILE *f = fopen(path, "r");
   if (!f) return;
   AccelTime t;
@@ -792,7 +742,7 @@ static void accelTimeKeep(const Op *o, uint64_t cycles) {
   char path[700];
   snprintf(path, sizeof path, "%s/accel", cacheDir);
   mkdirs(path);
-  snprintf(path, sizeof path, "%s/accel/times-%s.txt", cacheDir, accelModel());
+  snprintf(path, sizeof path, "%s/accel/times.txt", cacheDir);
   // One line, one append (O_APPEND): concurrent writers' lines do not interleave on a local filesystem.
   char line[600];
   const int n = snprintf(line, sizeof line, "%s %d %u %u %u %u %u %u %u %u %u %u %llu\n", t->key, t->g, t->grid[0],

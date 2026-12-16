@@ -513,6 +513,12 @@ def errorString (e : IO.Error) : String := toString e
 @[export nvgpu_device_cycles]
 def cycles (d : Device) : UInt64 := d.cycles.toUInt64
 
+/-- The model a timed launch's cycles come from, as the launch cache's key takes it (`Cache.version`,
+the libraries, and `paramsKey`, the part's whole configuration): what the accelerated mode's kept
+times are keyed by, so another build's, part's, clock's or override's are not read as this one's. -/
+@[export nvgpu_device_model]
+def model (d : Device) : IO String := return ((← Cache.version).str d.paramsKey).hex
+
 /-- `launchStart`: a timed launch's cycles before its first CTA, which a programmatic launch leaves out. -/
 @[export nvgpu_device_launch_start]
 def launchStartOf (d : Device) : UInt64 := (launchStart d.p).toUInt64
