@@ -262,7 +262,8 @@ def float? (f : Form) : Option Run := do
     if i.mods != #["BF16", "F32", "PACK_AB"] then none
     let a ← v 1; let b ← v 2
     let bf (x : UInt32) : UInt32 :=
-      if (x &&& 0x7fffffff) > 0x7f800000 then 0x7fff else (x + 0x7fff + ((x >>> 16) &&& 1)) >>> 16
+      let half : UInt32 := 0x7fff
+      if (x &&& 0x7fffffff) > 0x7f800000 then half else (x + half + ((x >>> 16) &&& 1)) >>> 16
     f.out32 false fun env w l => (bf (a env w l) <<< 16) ||| bf (b env w l)
   | "FMNMX" =>
     if i.mods.any (· ∉ ["FTZ", "NAN"]) || i.operands.size != 4 then none
