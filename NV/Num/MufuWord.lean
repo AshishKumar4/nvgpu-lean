@@ -15,19 +15,24 @@ namespace NV.Num.MufuWord
 
 open NV.Num.Mufu
 
-/-- `squareApprox` below `2^32`. -/
-@[inline] def square (w : UInt64) : UInt64 := Id.run do
-  let mut diag : UInt64 := 0
-  for i in [0:16] do
-    if (w >>> i.toUInt64) &&& 1 == 1 then diag := diag + ((1 : UInt64) <<< (2 * i).toUInt64)
-  let m19 : UInt64 := 0x7ffff
-  let mut err := diag &&& m19
-  for i in [0:9] do
-    if (w >>> i.toUInt64) &&& 1 == 1 then
-      let row := (w <<< (i + 1).toUInt64) &&& 0xffffffff
-      err := err + ((row - (row &&& (((1 : UInt64) <<< (2 * i + 2).toUInt64) - 1))) &&& m19)
+/-- `squareApprox`'s error row `i` of `w`: the partial product `w · 2^(i+1)` within 32 bits, its bits
+below `2i + 2` cleared, within 19 bits; nothing when bit `i` of `w` is clear. -/
+@[inline] private def errRow (w i : UInt64) : UInt64 :=
+  let row := (w <<< (i + 1)) &&& 0xffffffff
+  ((row &&& ~~~(((1 : UInt64) <<< (2 * i + 2)) - 1)) &&& 0x7ffff) * ((w >>> i) &&& 1)
+
+/-- `squareApprox` below `2^32`, without loops: the diagonal (bit `i` of `w` at bit `2i`, for the low
+16) spread by masks, and the nine error rows summed. -/
+@[inline] def square (w : UInt64) : UInt64 :=
+  let d := w &&& 0xffff
+  let d := (d ||| (d <<< 8)) &&& 0x00ff00ff
+  let d := (d ||| (d <<< 4)) &&& 0x0f0f0f0f
+  let d := (d ||| (d <<< 2)) &&& 0x33333333
+  let diag := (d ||| (d <<< 1)) &&& 0x55555555
+  let err := (diag &&& 0x7ffff) + errRow w 0 + errRow w 1 + errRow w 2 + errRow w 3 + errRow w 4 +
+    errRow w 5 + errRow w 6 + errRow w 7 + errRow w 8
   let sq := w * w
-  return if err ≤ sq then sq - err else 0
+  if err ≤ sq then sq - err else 0
 
 /-- `Poly.eval`, modulo `2^64`. -/
 @[inline] def eval (p : Poly) (index : Nat) (xl sq : UInt64) : UInt64 :=
