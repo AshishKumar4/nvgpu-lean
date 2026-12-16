@@ -437,8 +437,9 @@ static CUresult newModule(CUmodule *out, const void *image, int preserved) {
 // A module's homes on a device: a module the Lean side opened from a content (its cache directory) at a
 // place in the module region, kept there for the later loads of the same content, which take it rather
 // than opening the content again. A module without data (XLA's: its kernels' code and constants alone)
-// is the same module for every load of it, so all of them share one home; one with data takes a home
-// no open load holds, its data written again (`nvgpu_module_reset`), or a new one. XLA loads an
+// is the same module for every load of it, so all of them share one home (but one opened `lazy`, whose
+// loads list its functions as each is made, each by its own lock); one with data takes a home no open
+// load holds, its data written again (`nvgpu_module_reset`), or a new one. XLA loads an
 // executable's module again each time it rebuilds the executable from the persistent cache, the old one
 // kept (a frontier fit: 1 834 modules loaded 41 123 times, none unloaded): each load read its listings,
 // made its kernels anew and placed its data past the others, and the accelerated mode's records of every
@@ -468,7 +469,8 @@ static uint64_t homeKey(const char *dir) { return fnv(dir, strlen(dir), 0xcbf29c
 // A home of the content on the device that a load of it may take, or NULL.
 static Home *homeFor(int dev, const char *dir, uint64_t key) {
   for (Home *h = homes[key % HOME_BUCKETS]; h; h = h->next)
-    if (h->dev == dev && h->key == key && !strcmp(h->dir, dir) && (h->end == h->base || h->users == 0)) return h;
+    if (h->dev == dev && h->key == key && !strcmp(h->dir, dir) && (h->users == 0 || (h->end == h->base && !h->lazy)))
+      return h;
   return NULL;
 }
 
