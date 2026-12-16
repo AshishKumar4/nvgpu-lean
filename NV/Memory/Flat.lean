@@ -341,15 +341,6 @@ def deliverLanesGo (slot id : Nat) (qs cand : List InFlight) (m : Flat) (q : InF
       | none => (deliverSeq (m'.withRetired slot id qs (done ++ [l])) slot id ls).map
           fun (m, bs) => (m, acc.reverse ++ b :: bs)
 
-/-- `deliverSeq` at once (`deliverLanes_eq`); a lane that would not perform, or a request left with
-no lanes, hands the rest to `deliverSeq`. -/
-def deliverLanes (m : Flat) (slot id : Nat) (lanes : List Nat) : Except String (Flat × List (List UInt8)) :=
-  match m.find slot id with
-  | none => deliverSeq m slot id lanes
-  | some (i, q) =>
-    let qs := m.queue slot
-    deliverLanesGo slot id qs ((qs.take i).filter (mayBlock lanes · q)) m q [] [] lanes
-
 /-! ### Lanes delivered without keeping the machine
 
 `deliverLanesGo` keeps `m` for the lane that would not perform (`deliverSeq` takes the rest from it), so
@@ -485,6 +476,15 @@ theorem deliverLanesGo_eq_fast (slot id : Nat) (qs cand : List InFlight) :
 @[csimp] theorem deliverLanesGo_eq_deliverLanesGoFast : @deliverLanesGo = @deliverLanesGoFast := by
   funext slot id qs cand m q done acc ls
   exact deliverLanesGo_eq_fast slot id qs cand ls m q done acc
+
+/-- `deliverSeq` at once (`deliverLanes_eq`); a lane that would not perform, or a request left with
+no lanes, hands the rest to `deliverSeq`. -/
+def deliverLanes (m : Flat) (slot id : Nat) (lanes : List Nat) : Except String (Flat × List (List UInt8)) :=
+  match m.find slot id with
+  | none => deliverSeq m slot id lanes
+  | some (i, q) =>
+    let qs := m.queue slot
+    deliverLanesGo slot id qs ((qs.take i).filter (mayBlock lanes · q)) m q [] [] lanes
 
 /-- A new issuer slot, with nothing in flight. (Its index is read first: read after the push, it
 would keep the old array alive, and the push would copy every slot's queue.) -/
