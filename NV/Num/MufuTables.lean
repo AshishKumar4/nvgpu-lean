@@ -1,3 +1,5 @@
+import NV.Pow
+
 /-!
 # MUFU interpolation tables
 

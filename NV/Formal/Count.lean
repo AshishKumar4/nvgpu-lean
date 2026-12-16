@@ -1,3 +1,5 @@
+import NV.Pow
+
 /-!
 # Counting over thread and stage indices
 

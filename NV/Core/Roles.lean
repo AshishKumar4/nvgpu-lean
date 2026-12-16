@@ -1,3 +1,5 @@
+import NV.Pow
+
 /-!
 # What each parameter is for
 

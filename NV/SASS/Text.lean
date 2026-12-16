@@ -1,3 +1,5 @@
+import NV.Pow
+
 /-!
 # Text helpers for the disassembly and ELF readers
 

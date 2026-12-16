@@ -1,3 +1,5 @@
+import NV.Pow
+
 /-!
 # FlashAttention's Proposition 3
 

@@ -1,3 +1,5 @@
+import NV.Pow
+
 /-!
 # Taking a part out of a value
 

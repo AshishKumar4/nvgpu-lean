@@ -1,3 +1,5 @@
+import NV.Pow
+
 /-!
 # A binary min-heap
 
