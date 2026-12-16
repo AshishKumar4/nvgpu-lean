@@ -23,6 +23,9 @@ done
 lake exe sim examples/specs/tcgen05_gemm.json --gpu b200
 lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --functional
 lake exe sim examples/specs/tcgen05_pair.json --gpu b200
+# ATOMS.POPC.INC (atomicAdd(&bin, 1), CUB's histograms): every lane adds one.
+lake exe sim examples/specs/popc_hist.json --gpu b200 --functional
+lake exe sim examples/specs/popc_hist.json --gpu h100
 # TF32's MN-major layout, 128-byte swizzling with 32-byte atomicity: TMA writes it, tcgen05.mma reads it.
 lake exe sim examples/specs/tcgen05_tf32sw.json --gpu b200
 lake exe sim examples/specs/tcgen05_tf32sw.json --gpu b200 --functional

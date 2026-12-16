@@ -1751,7 +1751,11 @@ def decodeMem (d : Dec) : Option Run :=
     if !isAddr (d.o a0) then some d.fault else
     -- `ATOMS.CAST.SPIN Rd, [addr], cmp, new`: compare and store, Rd = 1 when it stored, else 0.
     let spin := i.hasMod "CAST"
-    let aop ← if spin then some AtomOp.cas else
+    -- `ATOMS.POPC.INC.32 Rd, [addr]` (CUB's histograms, `atomicAdd(p, 1)` on shared memory): each
+    -- executing lane adds one, the unit counting the lanes at an address; it has no source operand,
+    -- so `.inc`'s wrap bound (`atomicInc`) is not its meaning.
+    let popcInc := i.hasMod "POPC" && i.hasMod "INC"
+    let aop ← if spin then some AtomOp.cas else if popcInc then some AtomOp.add else
       match i.mods.find? (["ADD", "MIN", "MAX", "INC", "DEC", "AND", "OR", "XOR", "EXCH",
       "CAS"].contains ·) with
       | some "ADD" => some AtomOp.add | some "MIN" => some .min | some "MAX" => some .max
@@ -1766,7 +1770,8 @@ def decodeMem (d : Dec) : Option Run :=
     let a := wideE (sp == .shared) (d.o a0)
     let req (on : UInt32) (w' : View) : Req :=
       { space := sp, op := mop, bytes, sem := .relaxed, scope, addrs := addrs (sp == .shared) a on w',
-        data := data ds k on w' }
+        data := if popcInc then (Array.range 32).map fun l => if Warp.laneOn on l then 1 else 0
+                else data ds k on w' }
     some <| d.run fun x =>
       let wb : Resp → List Write :=
         if red then fun _ => []

@@ -26,7 +26,7 @@ export_on() { # gpu spec...
 # barrier and count in one register (Mosaic GPU's warpgroup barrier).
 export_on h100 axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg
 export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred
-export_on b200 axpy reduce sgxt_inval tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
+export_on b200 axpy reduce popc_hist sgxt_inval tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
 sh tools/lift/check.sh --objects --arch sm_80,sm_90a "$out"
 # The harness itself, on the emulated H100 (tools/cudadev), over a real export (sim --export: axpy, its
 # parameter block past its buffers at the end of the image, padded as the engine stages it): its launch

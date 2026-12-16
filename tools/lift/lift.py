@@ -1427,6 +1427,14 @@ def f_atom(i):
     op = next((m for m in mods if m in ("ADD", "MIN", "MAX", "INC", "DEC", "AND", "OR", "XOR", "EXCH", "CAS")), None)
     if op is None or "CAST" in mods:
         raise Lift(f"{i['op']} {mods}")
+    if "POPC" in mods:
+        # `ATOMS.POPC.INC.32 Rd, [addr]` (Sem's `popcInc`): each executing lane adds one; no source.
+        if op != "INC" or "64" in mods or red:
+            raise Lift(f"{i['op']} {mods}")
+        ptr = f"(unsigned*)(SH((uint32_t){addr(ops[a0])}))" if i["op"] == "ATOMS" else f"(unsigned*)G({addr(ops[a0])})"
+        d = ops[a0 - 1]
+        call = f"atomicAdd({ptr}, 1u)"
+        return f"{call};" if d["k"] == "reg" and d["r"]["i"] == 255 else wr(d, f"(uint32_t){call}")
     wide = "64" in mods
     if "F32" in mods:
         if op != "ADD" or wide:
