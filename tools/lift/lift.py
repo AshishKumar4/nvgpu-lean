@@ -861,6 +861,9 @@ def f_lea(i):
 @form("SHF", "USHF")
 def f_shf(i):
     ops, mods = i["ops"], i["mods"]
+    # A modifier outside these is refused, not ignored (`.W` was, once: its amount clamped).
+    if [m for m in mods if m not in ("L", "R", "U32", "S32", "U64", "S64", "HI", "W")]:
+        raise Lift(f"{i['op']} {mods}")
     signed = "S32" in mods or "S64" in mods
     wide = "U64" in mods or "S64" in mods
     left = "L" in mods
