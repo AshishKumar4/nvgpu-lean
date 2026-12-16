@@ -19,6 +19,7 @@
 #include <cuda.h>
 #include <dlfcn.h>
 #include <elf.h>
+#include <link.h>
 #include <errno.h>
 #include <lean/lean.h>
 #include <malloc.h>
