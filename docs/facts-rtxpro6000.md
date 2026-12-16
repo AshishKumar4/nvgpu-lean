@@ -111,6 +111,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `DADD` | fp64, every 64, latency 6 | encoded | engine | `cuda-best-practices` §12.1.1 Table 5, compute capability 12.0: 64-bit floating-point add, multiply, multiply-add, 2 results per clock per SM |  |
 | `DMUL` | fp64, every 64, latency 6 | encoded | engine | `cuda-best-practices` §12.1.1 Table 5, compute capability 12.0: 64-bit floating-point add, multiply, multiply-add, 2 results per clock per SM |  |
 | `HMNMX2` | fp16, every 2, latency 5 | inferred | engine | `cuda-best-practices` §12.1.1 Table 5, compute capability 12.0: 16-bit floating-point minimum, maximum, 64 results per clock per SM |  |
+| `VHMNMX` | fp16, every 2, latency 5 | inferred | engine | `analogy`  |  |
 | `FCHK` | alu, every 2, latency 4 | inferred | engine | `analogy`  |  |
 | `MUFU.F16` | xu, every 8, latency 10 | encoded | engine | `fixtures`  |  |
 | `MUFU` | xu, every 8, latency 17 | measured (H200) | engine | `meas-h200`  |  |

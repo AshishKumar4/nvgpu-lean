@@ -111,6 +111,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `DADD` | fp64, every 2, latency 6 | encoded | engine | `fixtures`  |  |
 | `DMUL` | fp64, every 2, latency 6 | encoded | engine | `fixtures`  |  |
 | `HMNMX2` | fp16, every 2, latency 5 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 256 results per clock per SM |  |
+| `VHMNMX` | fp16, every 2, latency 5 | inferred | engine | `analogy`  | HMNMX2's: the same pipe's three-input form |
 | `FCHK` | alu, every 2, latency 4 | inferred | engine | `analogy`  |  |
 | `MUFU.F16` | xu, every 8, latency 10 | encoded | engine | `fixtures`  |  |
 | `MUFU` | xu, every 8, latency 17 | measured | engine | `meas-h200`  |  |

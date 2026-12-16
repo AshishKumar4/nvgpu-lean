@@ -112,6 +112,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `DADD` | fp64, every 2, latency 6 | encoded | engine | `fixtures`  |  |
 | `DMUL` | fp64, every 2, latency 6 | encoded | engine | `fixtures`  |  |
 | `HMNMX2` | fp16, every 2, latency 5 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 256 results per clock per SM |  |
+| `VHMNMX` | fp16, every 2, latency 5 | inferred | engine | `analogy`  | HMNMX2's: the same pipe's three-input form |
 | `FCHK` | alu, every 2, latency 4 | inferred | engine | `analogy`  |  |
 | `MUFU.F16` | xu, every 8, latency 10 | encoded | engine | `fixtures`  |  |
 | `MUFU` | xu, every 8, latency 17 | measured (H200) | engine | `meas-h200`  |  |
@@ -280,7 +281,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `UTCQMMA` | gmma, every 1 | inferred (H800 PCIe) | engine | `luo2024` Tables VIII–X |  |
 | `UTCIMMA` | gmma, every 1 | inferred (H800 PCIe) | engine | `luo2024` Tables VIII–X |  |
 | `UTCOMMA` | gmma, every 1 | inferred (H800 PCIe) | engine | `luo2024` Tables VIII–X |  |
-| `UTCBAR` | lsu, every 1 | inferred (H200) | engine | `meas-h200`  |  |
+| `UTCBAR` | lsu, every 150 | inferred | engine | `meas` tcline (Wave 19, M-MS-264): commit to the next stage's wake 207 cycles |  |
 | `LDTM` | lsu, every 1, latency 23, reads released at 9 | inferred (H200) | engine | `meas-h200`  |  |
 | `STTM` | lsu, every 1, reads released at 12 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit shared store, WAR 12 |  |
 | `UTCATOMSWS` | lsu, every 1, latency 23, reads released at 9 | inferred (H200) | engine | `meas-h200`  |  |
