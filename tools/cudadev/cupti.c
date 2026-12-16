@@ -34,6 +34,7 @@
 #include <cupti_version.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <stdlib.h>
@@ -179,6 +180,15 @@ static void onKernel(const NvgpuProfKernel *k) {
     return;
   }
   uint64_t took = k->cycles && k->mhz ? k->cycles * 1000 / k->mhz : k->ended > k->began ? k->ended - k->began : 1;
+  // A duration that is this host's, said once: read as the part's, it misleads (an L4's page moves
+  // reported as a B300 kernel's seconds).
+  static int hostTimeSaid;
+  if (!(k->cycles && k->mhz) && !hostTimeSaid) {
+    hostTimeSaid = 1;
+    fprintf(stderr, "nvgpu-lean: CUPTI: %s and every other untimed launch lasts as long as this host took to run it, "
+                    "not as long as the emulated part would; NVGPU_LEAN_TIMED=1 (or a kernel name) times them\n",
+            k->name);
+  }
   uint64_t *end = k->device >= 0 && k->device < MAX_DEVICES ? &act.deviceEnd[k->device] : NULL;
   const uint64_t issued = k->issued + (uint64_t)act.shift;
   uint64_t start = end && *end > issued ? *end : issued;
