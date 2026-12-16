@@ -1,6 +1,7 @@
 # CPU rows of ci/rows on request (`gh workflow run rows.yml --ref REF -f rows="sass-sm100 num"`): each row
 # as ci/task.sh runs it, on the bundle's Lean build cache; the job fails when a row does. The GPU rows
-# (lift, device, ...) need a GPU machine and are not for this runner.
+# (lift, device, ...) need a GPU machine and are not for this runner. With `-f facts=true` it regenerates
+# docs/facts-* after the rows and keeps them as the artifact "facts", for a change to a part's facts.
 name: rows
 on:
   workflow_dispatch:
@@ -8,6 +9,10 @@ on:
       rows:
         description: the rows to run, space-separated
         required: true
+      facts:
+        description: also regenerate docs/facts-* (lake exe facts) and keep them as the artifact "facts"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -43,3 +48,11 @@ jobs:
             [ "$code" = 0 ] || { tail -60 "$RUNNER_TEMP/rows/$row.log"; fail=1; }
           done
           exit $fail
+      - name: Facts tables
+        if: ${{ always() && inputs.facts }}
+        run: lake build facts && lake exe facts
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.facts }}
+        with:
+          name: facts
+          path: docs/facts-*
