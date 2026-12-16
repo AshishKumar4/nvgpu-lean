@@ -28,6 +28,9 @@ jobs:
           path: .lake/build
           key: lake-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
           restore-keys: lake-${{ hashFiles('lean-toolchain') }}-
+      - name: CUDA compiler tools
+        # ptxas and cuobjdump: the SASS rows compile their PTX fixtures.
+        run: sh tools/cuda/install.sh "$HOME/cuda" && echo "$HOME/cuda/bin" >> "$GITHUB_PATH"
       - name: Rows
         env:
           ROWS: ${{ inputs.rows }}
