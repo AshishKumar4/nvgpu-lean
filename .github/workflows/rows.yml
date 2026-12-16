@@ -1,0 +1,42 @@
+# CPU rows of ci/rows on request (`gh workflow run rows.yml --ref REF -f rows="sass-sm100 num"`): each row
+# as ci/task.sh runs it, on the bundle's Lean build cache; the job fails when a row does. The GPU rows
+# (lift, device, ...) need a GPU machine and are not for this runner.
+name: rows
+on:
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: the rows to run, space-separated
+        required: true
+permissions:
+  contents: read
+jobs:
+  rows:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lean toolchain
+        run: |
+          curl -fsSL -o /tmp/elan.tgz https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  /tmp/elan.tgz" | sha256sum -c
+          tar xzf /tmp/elan.tgz -C /tmp && /tmp/elan-init -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cut -d: -f2 lean-toolchain)"
+      - uses: actions/cache/restore@v4
+        with:
+          path: .lake/build
+          key: lake-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+          restore-keys: lake-${{ hashFiles('lean-toolchain') }}-
+      - name: Rows
+        env:
+          ROWS: ${{ inputs.rows }}
+        run: |
+          fail=0
+          for row in $ROWS; do
+            CI_ARTIFACTS="$RUNNER_TEMP/rows" sh ci/task.sh "$row" "$RUNNER_TEMP/$row.json"
+            code=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rows'][0]['exitCode'])" "$RUNNER_TEMP/$row.json")
+            echo "ROW $row exit $code"
+            [ "$code" = 0 ] || { tail -60 "$RUNNER_TEMP/rows/$row.log"; fail=1; }
+          done
+          exit $fail
