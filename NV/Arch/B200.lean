@@ -43,8 +43,8 @@ complete, 207 cycles (cta_group::1, N = 64/128/256), against the model's 110 wit
 issue (391 against 392) and tclat's other rows unchanged. -/
 private def utcbar : OpRule :=
   let r := asHopper "SYNCS" "UTCBAR"
-  { r with timing := inferred { r.timing.value with interval := 150 } "meas"
-      "tcline (Wave 19, M-MS-264): commit to the next stage's wake 207 cycles" "" }
+  let t : OpTiming := { r.timing.value with interval := 150 }
+  { r with timing := inferred t "meas" "tcline (Wave 19, M-MS-264): commit to the next stage's wake 207 cycles" "" }
 
 /-- The issue of `tcgen05`'s instructions (`NV.SASS.Async`): the MMAs are their async unit's,
 the moves and the allocator's atomic go through the MIO, as shared memory's; and sm_100a's other
