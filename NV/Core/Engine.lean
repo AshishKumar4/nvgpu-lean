@@ -2433,14 +2433,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     let mut msgs := #[]
     let mut logs := #[]
     let mut touched : Array Nat := #[]
-    -- The shared code and constant levels keep the L2's clock (`l2ClockRefMHz`), as its slices do
-    -- (`Memory.Config.ofParams`): at another SM clock they serve the same lines a second, so fewer an
-    -- SM cycle at a faster one (a B300 kernel's own two clocks, 1095 and 2032 MHz: 15% more cycles
-    -- at the faster on the board).
-    let lref := if p.mem.l2ClockRefMHz.value == 0 then p.clockMHz.value else p.mem.l2ClockRefMHz.value
-    let perClock (n : Nat) : Nat := n * (stop - t) * lref / max p.clockMHz.value 1
-    let cap := perClock p.frontEnd.codeSharedLinesPerKCycle.value
-    let ccap := perClock p.frontEnd.constSharedLinesPerKCycle.value
+    let cap := p.frontEnd.codeSharedLinesPerKCycle.value * (stop - t)
+    let ccap := p.frontEnd.constSharedLinesPerKCycle.value * (stop - t)
     let mut refills : Array Nat := Array.replicate gpcSize.size 0
     let mut misses : Array Nat := Array.replicate gpcSize.size 0
     for x in reports do
