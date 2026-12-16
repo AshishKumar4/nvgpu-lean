@@ -5,28 +5,14 @@ import NV.Num.Arith
 
 `add`, `mul` and `fma` of `NV.Num` (`Arith`) for binary32, specialised: operands decoded with
 bit operations, exact intermediate values as small naturals (products of 24-bit significands;
-sums aligned within 64 bits, the far smaller operand of a sum kept as a sticky stand-in that
-rounds identically), and one rounding written out for binary32. The SASS fast path uses these
+sums aligned in a 62-bit frame, a smaller operand's lost bits kept as one sticky bit that rounds
+identically), and one rounding written out for binary32. The SASS fast path uses these
 (`NV.SASS.Fast`); `NV.Num`'s general definitions stay the specification, and
 `lake exe num-tests` checks the two agree on every edge-value combination and on random operands
 of every class, under every rounding mode with and without `.ftz`.
 -/
 
 namespace NV.Num.F32
-
-/-- A decoded binary32: `(-1)^neg · m · 2^e` when finite (`m < 2^24`; zero when `m = 0`). -/
-inductive V where
-  | nan
-  | inf (neg : Bool)
-  | fin (neg : Bool) (m : Nat) (e : Int)
-
-@[inline] def decode (ftz : Bool) (x : UInt32) : V :=
-  let neg := x >>> 31 == 1
-  let ef := (x >>> 23) &&& 0xff
-  let fr := x &&& 0x7fffff
-  if ef == 0xff then (if fr == 0 then .inf neg else .nan)
-  else if ef == 0 then (if ftz || fr == 0 then .fin neg 0 0 else .fin neg fr.toNat (-149 : Int))
-  else .fin neg (fr ||| 0x800000).toNat ((ef.toNat : Int) - 150)
 
 def nan : UInt32 := 0x7fffffff
 
@@ -96,33 +82,47 @@ being clear). Every value stays a small natural number, below 2^63. -/
   let t2 : Int := e2 + (log2 m2 : Int)
   if t1 ≥ t2 then addOrdered r k n1 m1 e1 t1 n2 m2 e2 else addOrdered r k n2 m2 e2 t2 n1 m1 e1
 
+/-! The operations read their operands' fields with bit tests on the word, so no decoded value is
+built an operand: a finite one is `(-1)^sign · sig · 2^ex`, zero when `sig = 0`. -/
+
+@[inline] def isNaN (x : UInt32) : Bool := (x &&& 0x7fffffff) > 0x7f800000
+@[inline] def isInf (x : UInt32) : Bool := (x &&& 0x7fffffff) == 0x7f800000
+@[inline] def sign (x : UInt32) : Bool := x >>> 31 == 1
+
+/-- A finite operand's significand (0 for a zero, and for a subnormal under `.ftz`). -/
+@[inline] def sig (ftz : Bool) (x : UInt32) : Nat :=
+  let ef := (x >>> 23) &&& 0xff
+  let fr := x &&& 0x7fffff
+  if ef == 0 then (if ftz then 0 else fr.toNat) else (fr ||| 0x800000).toNat
+
+/-- A finite operand's exponent (0 for a zero, flushed or not). -/
+@[inline] def ex (ftz : Bool) (x : UInt32) : Int :=
+  let ef := (x >>> 23) &&& 0xff
+  if ef == 0 then (if ftz || x &&& 0x7fffff == 0 then 0 else -149) else (ef.toNat : Int) - 150
+
 def add (r : Rounding) (ftz : Bool) (a b : UInt32) : UInt32 :=
-  match decode ftz a, decode ftz b with
-  | .nan, _ | _, .nan => nan
-  | .inf n1, .inf n2 => if n1 == n2 then inf n1 else nan
-  | .inf n, .fin .. | .fin .., .inf n => inf n
-  | .fin n1 m1 e1, .fin n2 m2 e2 =>
-    addExact r n1 m1 e1 n2 m2 e2 fun n m e => round r ftz n m e false
+  if isNaN a || isNaN b then nan
+  else if isInf a then (if isInf b && sign a != sign b then nan else inf (sign a))
+  else if isInf b then inf (sign b)
+  else addExact r (sign a) (sig ftz a) (ex ftz a) (sign b) (sig ftz b) (ex ftz b) fun n m e => round r ftz n m e false
 
 def mul (r : Rounding) (ftz : Bool) (a b : UInt32) : UInt32 :=
-  match decode ftz a, decode ftz b with
-  | .nan, _ | _, .nan => nan
-  | .inf n1, .inf n2 => inf (n1 != n2)
-  | .inf n1, .fin n2 m _ | .fin n2 m _, .inf n1 => if m == 0 then nan else inf (n1 != n2)
-  | .fin n1 m1 e1, .fin n2 m2 e2 => round r ftz (n1 != n2) (m1 * m2) (e1 + e2) false
+  if isNaN a || isNaN b then nan
+  else if isInf a || isInf b then
+    -- Infinity times zero is NaN; otherwise infinite.
+    if (isInf a && !isInf b && sig ftz b == 0) || (isInf b && !isInf a && sig ftz a == 0) then nan
+    else inf (sign a != sign b)
+  else round r ftz (sign a != sign b) (sig ftz a * sig ftz b) (ex ftz a + ex ftz b) false
 
 def fma (r : Rounding) (ftz : Bool) (a b c : UInt32) : UInt32 :=
-  let addInf (n : Bool) : V → UInt32
-    | .inf n3 => if n == n3 then inf n else nan
-    | _ => inf n
-  match decode ftz a, decode ftz b, decode ftz c with
-  | .nan, _, _ | _, .nan, _ | _, _, .nan => nan
-  | .inf n1, .inf n2, c' => addInf (n1 != n2) c'
-  | .inf n1, .fin n2 m _, c' | .fin n2 m _, .inf n1, c' =>
-    if m == 0 then nan else addInf (n1 != n2) c'
-  | .fin _ _ _, .fin _ _ _, .inf n => inf n
-  | .fin n1 m1 e1, .fin n2 m2 e2, .fin n3 m3 e3 =>
-    addExact r (n1 != n2) (m1 * m2) (e1 + e2) n3 m3 e3 fun n m e => round r ftz n m e false
+  if isNaN a || isNaN b || isNaN c then nan else
+  let pn := sign a != sign b
+  if isInf a || isInf b then
+    if (isInf a && !isInf b && sig ftz b == 0) || (isInf b && !isInf a && sig ftz a == 0) then nan
+    else if isInf c then (if pn == sign c then inf pn else nan) else inf pn
+  else if isInf c then inf (sign c)
+  else addExact r pn (sig ftz a * sig ftz b) (ex ftz a + ex ftz b) (sign c) (sig ftz c) (ex ftz c)
+    fun n m e => round r ftz n m e false
 
 /-- `NV.Num.minMax` for binary32 without `.xorsign.abs`: a NaN operand loses unless `nanProp`; two
 NaNs give the canonical NaN; `-0 < +0`. -/
