@@ -196,6 +196,9 @@ structure Counters where
   smActiveMin : Nat := 0
   smActiveAvg : Nat := 0
   smActiveMax : Nat := 0
+  /-- Per L2 partition, of the SMs it is near to (`Memory.Config.nearPartition`): their active
+  cycles' average and maximum, a spread between the partitions told apart from one within them. -/
+  smActiveParts : Array (Nat × Nat) := #[]
   memory : Memory.Counters := {}
   /-- What the launch's timing is not qualified for (`unqualified`): reasons a schedule ranked by
   its cycles would be ranked on time the model does not stand behind. -/
@@ -2568,8 +2571,12 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   -- Each SM's active cycles, one still holding a CTA (a launch stopped early) counted to the end.
   let active := sms.map fun sm =>
     sm.activeCycles + (if sm.resident > 0 then c.cycles - min c.cycles sm.activeSince else 0)
+  let near := mem.cfg.nearPartition
+  let parts := (List.range ((near.foldl max 0) + 1)).toArray.map fun q =>
+    let xs := (List.range active.size).filterMap fun i => if near[i]? == some q then active[i]? else none
+    (xs.foldl (· + ·) 0 / max xs.length 1, xs.foldl max 0)
   c := { c with smActiveMin := active.foldl min (active[0]?.getD 0), smActiveMax := active.foldl max 0,
-                smActiveAvg := active.foldl (· + ·) 0 / max active.size 1 }
+                smActiveAvg := active.foldl (· + ·) 0 / max active.size 1, smActiveParts := parts }
   let machine := { machine with code := sms.map (·.code.map ({ · with fill := {} })), l2 := mem.l2Tags,
                                 clock := machine.clock + c.startCycles + c.cycles + c.endCycles,
                                 modules := if firstLoad then k.module :: machine.modules else machine.modules }
