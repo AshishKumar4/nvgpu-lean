@@ -258,6 +258,54 @@ def float? (f : Form) : Option Run := do
     if !i.mods.isEmpty || i.operands.size != 4 then none
     let a ← v 1; let b ← v 2; let p ← pmask? f.reads (f.o 3)
     f.out32 false fun env w l => if (p w >>> l.toUInt32) &&& 1 == 1 then a env w l else b env w l
+  | "FADD2" | "FMUL2" | "FFMA2" =>
+    -- Two binary32 lanes in a register pair (sm_100a; `NV.SASS.Sem`'s definition): a source's pair as
+    -- is (`.F32x2.HI_LO`), its halves swapped (`.F32x2.LO_HI`), one binary32 for both (`.F32`), or an
+    -- immediate for both; `-`/`|·|` on each lane. Blackwell's recurrences and convolutions run on them.
+    let op := i.opcode
+    let lanes (n : Nat) : Option (Env → View → Nat → UInt32 × UInt32) :=
+      match f.o n with
+      | .reg g m =>
+        let sign (x : UInt32) : UInt32 :=
+          let x := if m.abs then x &&& 0x7fffffff else x
+          if m.neg then x ^^^ 0x80000000 else x
+        let o := Operand.reg g {}
+        if m.suffix.contains "F32x2" then do
+          let lo ← val? f.reads o; let hi ← hi? f.reads o
+          if m.suffix.contains "LO_HI" then some fun env w l => (sign (hi env w l), sign (lo env w l))
+          else some fun env w l => (sign (lo env w l), sign (hi env w l))
+        else if m.suffix.contains "F32" then do
+          let v ← val? f.reads o
+          some fun env w l => let x := sign (v env w l); (x, x)
+        else none
+      | .imm bits => let x := (bits % 2 ^ 32).toUInt32; some fun _ _ _ => (x, x)
+      | _ => none
+    let a ← lanes 1; let b ← lanes 2
+    let c ← if op == "FFMA2" then lanes 3 else some fun _ _ _ => (0, 0)
+    let g : UInt32 → UInt32 → UInt32 → UInt32 := match op with
+      | "FADD2" => fun x y _ => NV.Num.F32.add r ftz x y
+      | "FMUL2" => fun x y _ => NV.Num.F32.mul r ftz x y
+      | _ => fun x y z => NV.Num.F32.fma r ftz x y z
+    f.out64 false fun env w l =>
+      let (al, ah) := a env w l; let (bl, bh) := b env w l; let (cl, ch) := c env w l
+      (g al bl cl).toUInt64 ||| ((g ah bh ch).toUInt64 <<< 32)
+  | "FSETP" =>
+    -- `FSETP.cmp.bop[.FTZ] Pd, Pq, a, b, Pc`, as `ISETP` word-wide, each lane's comparison
+    -- `NV.Num.cmp`'s.
+    let some cmpName := i.mods[0]? | none
+    let c ← Float.cmpOp cmpName
+    let some bopName := i.mods.find? (["AND", "OR", "XOR"].contains ·) | none
+    let bop ← bop? bopName
+    let a ← v 2; let b ← v 3; let pc ← pmask? f.reads (f.o 4)
+    let pd ← writeP? (f.o 0); let pq ← writeP? (f.o 1)
+    let rr : Env → View → UInt32 → UInt32 := match c with
+      | some c => fun env w on =>
+        bitsOf (fun l => NV.Num.cmp .f32 c ftz (a env w l).toNat (b env w l).toNat) on
+      | none => if cmpName == "T" then fun _ _ on => on else fun _ _ _ => 0
+    some <| f.run false fun env w on s =>
+      let rm := rr env w on
+      let p := pc w
+      .reg s (pd on (bop rm p) ++ pq on (bop (~~~rm) p))
   | "MUFU" =>
     -- The binary32 forms of hot loops, on machine words (`NV.Num.MufuWord`); LG2
     -- takes the general definition's unit.
