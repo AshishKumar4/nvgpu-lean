@@ -58,7 +58,7 @@ structure Desc where
   lbo : Nat
   sbo : Nat
   baseOffset : Nat
-  /-- `none`, `b128`, `b64` or `b32`. -/
+  /-- `none`, `b128`, `b64` or `b32`; tcgen05's also `b128Atom32` (`Tcgen05.sdesc`). -/
   swizzle : Swizzle
   deriving DecidableEq, Repr, Inhabited
 
@@ -84,6 +84,11 @@ def Desc.addrOf (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Nat :=
       else (mn % 8) * W + (mn / 8) * d.sbo + k * esz
     else
       if W == 0 then (mn % T) * esz + (mn / T) * d.sbo + (k % 8) * 16 + (k / 8) * d.lbo
+      else if d.swizzle == .b128Atom32 then
+        -- tcgen05's 128-byte swizzling with 32-byte atomicity, MN-major: an atom is 128 bytes of MN
+        -- by 4 lines of K (PTX ISA Table 67: 8x4 128-bit elements), atoms LBO apart along MN and SBO
+        -- along K; its swizzle swaps 32-byte chunks by the line (`Swizzle.apply`, §5.5.7's pattern).
+        (mn % T) * esz + ((mn / T) % 8) * 16 + (mn / (T * 8)) * d.lbo + (k % 4) * 128 + (k / 4) * d.sbo
       else
         let w := W / 16
         (mn % T) * esz + ((mn / T) % w) * 16 + (mn / (T * w)) * d.lbo + (k % 8) * W + (k / 8) * d.sbo

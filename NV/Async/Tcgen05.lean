@@ -16,8 +16,8 @@ What the data-center Blackwell SM (`sm_100a`) adds (PTX ISA 9.5 §9.7.18):
   `InstrDescriptor`, v4.2.1): `IDesc`.
 * **The shared-memory descriptor** (§9.7.18.4.1, Table 49): the wgmma descriptor's fields at the
   same bits, with a version field (bits 46–48, `0b001`) and a 3-bit swizzle field (bits 61–63)
-  whose values 0, 2, 4 and 6 read as the wgmma field's 0–3 (`Wgmma.Desc.decode`); 1 (128-byte
-  swizzling with 32-byte atomicity) is not modelled.
+  whose values 0, 2, 4 and 6 read as the wgmma field's 0–3 (`Wgmma.Desc.decode`), and 1, 128-byte
+  swizzling with 32-byte atomicity, as `b128Atom32` (MN-major operands only; `Desc.addrOf`).
 * **`tcgen05.mma`** of `.cta_group::1` (§9.7.18.10): `D = A·B + D` (or `A·B` without
   `enable-input-d`) for `M` of 64 or 128, A from shared memory or tensor memory, B from shared
   memory, D in tensor memory: row `i` of D in lane `i` (`M = 128`, Layout D, Figure 217) or lane
@@ -187,8 +187,12 @@ def sdesc (d : UInt64) : Except String Desc := do
   -- (inferred).
   if field d 46 3 > 1 then throw s!"tcgen05: descriptor version {field d 46 3}, not 0b001"
   if field d 52 1 != 0 then throw "tcgen05: absolute leading-dimension addresses (sm_103a) are not modelled"
-  if field d 61 1 != 0 then throw "tcgen05: 128-byte swizzling with 32-byte atomicity is not modelled"
-  return Desc.decode d
+  -- Bits 61–63 the swizzling mode: 0 none, 1 128-byte with 32-byte atomicity, 2 128-byte, 4 64-byte,
+  -- 6 32-byte (`Desc.decode` reads the last three from bits 62–63); 3, 5 and 7 are invalid.
+  match field d 61 3 with
+  | 1 => return { Desc.decode d with swizzle := .b128Atom32 }
+  | 3 | 5 | 7 => throw s!"tcgen05: swizzling mode {field d 61 3} is invalid"
+  | _ => return Desc.decode d
 
 /-- Where an operand of `M` rows sits in tensor memory: the lane of row `i` for the address's
 lane `l0` (Layouts D and F). -/
@@ -352,6 +356,11 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
   let KB := if idc.sparse then 2 * K else K
   let sub (t : InType) : Bool := t.width < 8
   if (sub ta && idc.transA) || (sub tb && idc.transB) then throw "tcgen05.mma: MN-major FP6 and FP4 operands are not modelled"
+  -- 128-byte swizzling with 32-byte atomicity: MN-major 32-bit operands (Table 65's TF32 transposed),
+  -- whose layout is `Desc.addrOf`'s; K-major, legal for any type, is not modelled.
+  let atom32K (d : Desc) (trans : Bool) : Bool := d.swizzle == .b128Atom32 && !trans
+  if (match x.a with | .smem d => atom32K d idc.transA | .tmem _ => false) || atom32K x.b idc.transB then
+    throw "tcgen05.mma: K-major operands with 128-byte swizzling of 32-byte atomicity are not modelled"
   -- Elements of an FP6 or FP4 operand per 16-byte chunk of shared memory.
   let perChunk := if x.kind.packed then 32 else 16
   let (dl, dc) := (laneOf x.d, colOf x.d)

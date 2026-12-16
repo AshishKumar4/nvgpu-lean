@@ -1,0 +1,10 @@
+{ "code": "tcgen05_tf32sw.cu", "function": "tcgen05_tf32sw", "grid": [1], "block": [128],
+  "buffers": [ { "name": "a", "bytes": 4096 }, { "name": "b", "bytes": 2048 }, { "name": "out", "bytes": 4 } ],
+  "tensorMaps": [
+    { "name": "ta", "dtype": "f32", "buffer": "a", "dims": [128, 8], "strides": [512], "box": [32, 8],
+      "swizzle": "128B_atom_32B" },
+    { "name": "tb", "dtype": "f32", "buffer": "b", "dims": [64, 8], "strides": [256], "box": [32, 8],
+      "swizzle": "128B_atom_32B" } ],
+  "params": [ { "ordinal": 0, "tensorMap": "ta" }, { "ordinal": 1, "tensorMap": "tb" }, { "ordinal": 2, "ptr": "a" },
+              { "ordinal": 3, "ptr": "b" }, { "ordinal": 4, "ptr": "out" } ],
+  "expect": [ { "buffer": "out", "file": "tcgen05_tf32sw.expected.bin" } ] }

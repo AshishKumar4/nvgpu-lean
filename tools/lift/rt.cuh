@@ -797,6 +797,15 @@ __device__ __forceinline__ uint32_t descAddr(uint64_t desc, bool kMajor, int mn,
   uint32_t sbo = (uint32_t)((desc >> 32) & 0x3fff) << 4;
   // A base offset b counts the swizzle's lines from b lines before the address (`Desc.addr`).
   const uint32_t shift = 128u * ((8u - (uint32_t)((desc >> 49) & 7)) % 8u);
+  // tcgen05's 128-byte swizzling with 32-byte atomicity (bits 61-63 = 1; `Tcgen05.sdesc`): MN-major
+  // only, an atom 128 bytes of MN by 4 lines of K, 32-byte chunks swapped by the line (`Desc.addrOf`).
+  if (((desc >> 61) & 7) == 1) {
+    if (kMajor) { atomicOr(fault, 32u); return 0; }
+    const uint32_t T = 16 / esz;
+    const uint32_t off = (mn % T) * esz + ((mn / T) % 8) * 16 + (mn / (T * 8)) * lbo + (k % 4) * 128 + (k / 4) * sbo;
+    const uint32_t a = start + off + shift;
+    return (a ^ (((a >> 7) & 3u) << 5)) - shift;
+  }
   int mode = (int)((desc >> 62) & 3);
   uint32_t W = mode == 0 ? 0 : mode == 1 ? 128 : mode == 2 ? 64 : 32;
   const uint32_t T = 16 / esz;
@@ -2332,8 +2341,8 @@ static __device__ __noinline__ void utcmma(const Ctx& x, uint64_t da, uint64_t d
   bool bad = wsBad || spBad || typeBad || aBad || sfBad || subBad || (sparse && (kind != 0 || atype == 2)) ||
              (!scaled && f(30, 2)) ||
              (ws ? false : pair ? (M != 256 && M != 128) : (M != 64 && M != 128)) || N < 8 || N > 256 ||
-             (aTmem == NONE && (((da >> 61) & 1) || ((da >> 46) & 7) > 1)) || ((db >> 61) & 1) ||
-             ((db >> 46) & 7) > 1;
+             (aTmem == NONE && ((((da >> 61) & 7) & 1 && ((da >> 61) & 7) != 1) || ((da >> 46) & 7) > 1)) ||
+             (((db >> 61) & 7) & 1 && ((db >> 61) & 7) != 1) || ((db >> 46) & 7) > 1;
   uint32_t dl = d >> 16, dc = d & 0xffffu;
   const uint32_t parts = (pair && M == 128) || (ws && M == 64) ? 2 : ws && M == 32 ? 4 : 1;
   if (bad || dc + N / parts > 512 || (M == 64 && !ws ? (dl != 0 && dl != 16) : dl != 0)) {
