@@ -30,6 +30,9 @@ held-out cell.
   that far apart.
 - `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_L2_SLICE`: `mem.gpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`.
 - `NVGPU_LEAN_PAIR_RT`: `tensor.pairRoundTrip`.
+- `NVGPU_LEAN_DRAM_LATENCY`, `NVGPU_LEAN_L2_FIXED`: `mem.dramLatency` (cycles) and
+  `mem.l2LatencyFixedPermille` (the share of an L2 hit's latency that is time, not cycles): what part of a
+  kernel's memory latency stays fixed in nanoseconds as its SM clock moves.
 - `NVGPU_LEAN_L2_CLOCK`: the L2 and crossbar run at this many MHz instead of `mem.l2ClockRefMHz`, their rates
   (crossbar, GPC links, slices, the far partition's) scaled with it: what a locked SM clock that drags the
   L2 down with it would do, which no measurement here has settled. -/
@@ -49,6 +52,10 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with mem := { p.mem with l2SliceBytesPerCycle := { p.mem.l2SliceBytesPerCycle with value := b } } }
   if let some c := (← nat "NVGPU_LEAN_PAIR_RT") then
     p := { p with tensor := { p.tensor with pairRoundTrip := { p.tensor.pairRoundTrip with value := c } } }
+  if let some c := (← nat "NVGPU_LEAN_DRAM_LATENCY") then
+    p := { p with mem := { p.mem with dramLatency := { p.mem.dramLatency with value := c } } }
+  if let some f := (← nat "NVGPU_LEAN_L2_FIXED") then
+    p := { p with mem := { p.mem with l2LatencyFixedPermille := { p.mem.l2LatencyFixedPermille with value := f } } }
   if let some mhz := (← nat "NVGPU_LEAN_L2_CLOCK") then
     let ref := max p.mem.l2ClockRefMHz.value 1
     let at_ (f : Fact Nat) : Fact Nat := { f with value := f.value * mhz / ref }
