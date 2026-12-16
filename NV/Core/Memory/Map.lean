@@ -29,8 +29,9 @@ def spread (line n : Nat) : Nat :=
 
 theorem spread_lt (line n : Nat) (h : 0 < n) : spread line n < n := Nat.mod_lt _ h
 
-/-- Sectors `lo` to `hi` of a line, as a mask. -/
-def sectorRange (lo hi : Nat) : Nat := 2 ^ (hi + 1) - 2 ^ lo
+/-- Sectors `lo` to `hi` of a line, as a mask (shifts: the runtime computes `2 ^ n` in GMP for any
+`n` it does not know, an allocation each lane of each access). -/
+def sectorRange (lo hi : Nat) : Nat := (1 <<< (hi + 1)) - (1 <<< lo)
 
 /-- The coalescer: group the active lanes by the line their access starts in, in order of first
 use. A lane's access lies in one sector when it is naturally aligned, as the ISA requires; it is
