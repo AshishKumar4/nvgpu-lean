@@ -51,15 +51,17 @@ def push (h : Heap α) (key : Nat) (v : α) : Heap α := Id.run do
     else break
   return { keys := ks, seqs := ss, vals := vs, seq := seq + 1 }
 
-/-- Remove the least element. -/
-def pop? (h : Heap α) : Option (Nat × α × Heap α) := Id.run do
+/-- The least element; the heap must not be empty (`default` otherwise). -/
+def min! (h : Heap α) : α := h.vals[0]!
+
+/-- The least element removed: the last moved to the root and sifted down. Nothing allocated: the
+caller reads the element first (`minKey?`, `min!`). -/
+def dropMin (h : Heap α) : Heap α := Id.run do
   let seq := h.seq
   let ks := h.keys
   let ss := h.seqs
   let vs := h.vals
-  let some top := vs[0]? | return none
-  let topKey := ks[0]!
-  -- The last entry moved to the root, then sifted down.
+  if vs.isEmpty then return { keys := ks, seqs := ss, vals := vs, seq }
   let n := vs.size - 1
   let mut ks := (ks.swapIfInBounds 0 n).pop
   let mut ss := (ss.swapIfInBounds 0 n).pop
@@ -76,7 +78,7 @@ def pop? (h : Heap α) : Option (Nat × α × Heap α) := Id.run do
     ss := ss.swapIfInBounds i m
     vs := vs.swapIfInBounds i m
     i := m
-  return some (topKey, top, { keys := ks, seqs := ss, vals := vs, seq })
+  return { keys := ks, seqs := ss, vals := vs, seq }
 
 end Heap
 

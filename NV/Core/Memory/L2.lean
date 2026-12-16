@@ -543,14 +543,13 @@ def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (s
     | .answer .. => throw "an answer sent to the L2"
   -- Each event is taken once; the bound only guards a defect.
   for _ in [0:1000000000] do
-    match m.events.minKey? with
-    | some at_ => if at_ ≥ stop then break
-    | none => break
+    let some at_ := m.events.minKey? | break
+    if at_ ≥ stop then break
     -- `m` itself the one without them, so the heap is not shared past the `break` (`SmMem.advance`).
     let (h, m0) := takeField m (·.events) (fun x => { x with events := {} })
     m := m0
-    let some (at_, e, h) := h.pop? | break
-    m ← { m with events := h }.step at_ e
+    let e := h.min!
+    m ← { m with events := h.dropMin }.step at_ e
   return ({ m with outbox := #[] }, m.outbox)
 
 end L2Mem

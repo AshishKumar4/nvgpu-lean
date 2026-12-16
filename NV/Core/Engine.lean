@@ -1035,8 +1035,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
     | none => break
     let h0 := wbs
     wbs := {}
-    let some (_, d, h) := h0.pop? | break
-    wbs := h
+    if h0.isEmpty then break
+    let d := h0.min!
+    wbs := h0.dropMin
     let (sm0, sms0) := takeAt sms d.sm default
     sms := sms0
     let mut sm := sm0
