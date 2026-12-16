@@ -146,6 +146,11 @@ structure MemoryParams where
   /-- Bytes per cycle (at `l2ClockRefMHz`) from the L2 to the SMs of one GPC together: the GPC's
   link, which its SMs' crossbar ports share. -/
   gpcLinkBytesPerCycle : Fact Nat
+  /-- Bytes per cycle (at `l2ClockRefMHz`) from the L2 to the two SMs of one TPC together, which
+  their crossbar ports share; 0 for none (each SM's port its own). -/
+  tpcLinkBytesPerCycle : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" },
+      note := "no TPC-shared bound measured on this part" }
   /-- Bytes per cycle (SM clock) one SM writes to the L2 through the crossbar (stores,
   reductions, atomics' operands). -/
   xbarWriteBytesPerCycle : Fact Nat

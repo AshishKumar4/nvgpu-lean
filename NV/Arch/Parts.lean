@@ -33,7 +33,8 @@ held-out cell.
 - `NVGPU_LEAN_TCGEN05_LATENCY`: `tensor.tcgen05Latency`, an MMA's cycles from its start to its result.
 - `NVGPU_LEAN_TRYWAIT_WAKE`: `sync.tryWaitWake`, a held `try_wait`'s cycles from the barrier's change to
   its look again.
-- `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_L2_SLICE`: `mem.gpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`.
+- `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_TPC_LINK`, `NVGPU_LEAN_L2_SLICE`: `mem.gpcLinkBytesPerCycle`,
+  `mem.tpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`.
 - `NVGPU_LEAN_PAIR_RT`: `tensor.pairRoundTrip`.
 - `NVGPU_LEAN_DRAM_LATENCY`, `NVGPU_LEAN_L2_FIXED`: `mem.dramLatency` (cycles) and
   `mem.l2LatencyFixedPermille` (the share of an L2 hit's latency that is time, not cycles): what part of a
@@ -58,6 +59,8 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with sync := { p.sync with tryWaitWake := { p.sync.tryWaitWake with value := c } } }
   if let some b := (← nat "NVGPU_LEAN_GPC_LINK") then
     p := { p with mem := { p.mem with gpcLinkBytesPerCycle := { p.mem.gpcLinkBytesPerCycle with value := b } } }
+  if let some b := (← nat "NVGPU_LEAN_TPC_LINK") then
+    p := { p with mem := { p.mem with tpcLinkBytesPerCycle := { p.mem.tpcLinkBytesPerCycle with value := b } } }
   if let some b := (← nat "NVGPU_LEAN_L2_SLICE") then
     p := { p with mem := { p.mem with l2SliceBytesPerCycle := { p.mem.l2SliceBytesPerCycle with value := b } } }
   if let some c := (← nat "NVGPU_LEAN_PAIR_RT") then
@@ -71,7 +74,8 @@ def sweepOverrides (p : Params) : IO Params := do
     let at_ (f : Fact Nat) : Fact Nat := { f with value := f.value * mhz / ref }
     p := { p with mem := { p.mem with
       xbarBytesPerCycle := at_ p.mem.xbarBytesPerCycle, xbarWriteBytesPerCycle := at_ p.mem.xbarWriteBytesPerCycle,
-      gpcLinkBytesPerCycle := at_ p.mem.gpcLinkBytesPerCycle, l2SliceBytesPerCycle := at_ p.mem.l2SliceBytesPerCycle,
+      gpcLinkBytesPerCycle := at_ p.mem.gpcLinkBytesPerCycle, tpcLinkBytesPerCycle := at_ p.mem.tpcLinkBytesPerCycle,
+      l2SliceBytesPerCycle := at_ p.mem.l2SliceBytesPerCycle,
       l2FarBytesPerCycle := at_ p.mem.l2FarBytesPerCycle } }
   return p
 

@@ -149,11 +149,18 @@ def b200 : Params := {
     -- bound); 60 gives 18.5 with the links at 1406, which still bind a little.
     l2SliceBytesPerCycle := measOn 60 "measurements/b200/out/l2tma.txt:5-8"
       ""
-    -- `l2tma.cu`'s cluster of 16 (calibration-472713f0b792), one GPC's SMs alone: 2655 GB/s, 166 an SM where
-    -- one SM alone streams 204, so the GPC's link binds; at the reference clock that is 1451 bytes a cycle.
-    -- Seven clusters, one a GPC, stream 17.6 TB/s (2.51 each), the slices starting to bind with them.
-    gpcLinkBytesPerCycle := measOn 1451 "measurements/b200/out/l2tma.txt:9"
-      ""
+    -- `l2tma.cu`'s cluster of 16 (calibration-472713f0b792), 16 SMs of one GPC: 2655 GB/s, 166 an SM where
+    -- one SM alone streams 204 and 19 SMs apart 201 each. A cluster of 16 fills 8 TPCs, both SMs of each:
+    -- the TPC's link binds, 332 GB/s, 181 bytes a cycle at the reference clock. tcsupply (Wave 16, every SM,
+    -- both of every TPC, more bytes in flight) takes 82.4 bytes an SM-cycle at 1965 MHz, 162 GB/s, as
+    -- 181 gives (84 an SM), and tclat's 4-slot stream on one cluster (one TPC) 72 each.
+    tpcLinkBytesPerCycle := inferred 181 "meas" "measurements/b200/out/l2tma.txt:9; tcsupply (Wave 16)"
+      "the cluster of 16's 166 GB/s an SM, two SMs a TPC, at 1830 MHz"
+    -- The GPC's link: tcsupply's 20-SM GPCs at 162 GB/s an SM (3.24 TB/s, 1770 bytes a cycle at 1830 MHz)
+    -- show no GPC bound, so 1800 is a floor; l2tma's cluster of 16, once read as this link's (1451), is
+    -- its TPCs'. Seven clusters, one a GPC, stream 17.6 TB/s (2.51 each), the slices starting to bind.
+    gpcLinkBytesPerCycle := inferred 1800 "meas" "tcsupply (Wave 16): 20 SMs of a GPC at 162 GB/s each"
+      "a floor: no GPC bound seen up to 3.24 TB/s a GPC"
     l2FarBytesPerCycle := inferred 2900 "meas" ""
       ""
     l1SmemBytes := doc 262144 "blackwell-tuning"

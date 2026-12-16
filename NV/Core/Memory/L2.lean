@@ -43,6 +43,8 @@ inductive L2Res where
   | farOut | farIn
   /-- A GPC's link from the L2, its SMs' answers' way. -/
   | gpc (g : Nat)
+  /-- A TPC's link from the L2, its two SMs' answers' way (`Config.tpcLink`). -/
+  | tpc (k : Nat)
   deriving Repr, Inhabited, DecidableEq
 
 def L2Res.index (c : Config) : L2Res → Nat
@@ -52,8 +54,10 @@ def L2Res.index (c : Config) : L2Res → Nat
   | .farOut => 2 * c.slices + c.channels
   | .farIn => 2 * c.slices + c.channels + 1
   | .gpc g => 2 * c.slices + c.channels + 2 + g
+  | .tpc k => 2 * c.slices + c.channels + 2 + (c.gpcOf.foldl max 0 + 1) + k
 
-def L2Res.count (c : Config) : Nat := 2 * c.slices + c.channels + 2 + (c.gpcOf.foldl max 0 + 1)
+def L2Res.count (c : Config) : Nat :=
+  2 * c.slices + c.channels + 2 + (c.gpcOf.foldl max 0 + 1) + (c.gpcOf.size + 1) / 2
 
 /-- What a resource serves per cycle: bytes, and for the atomic unit operations. -/
 def L2Res.rate (c : Config) : L2Res → Rate
@@ -62,6 +66,7 @@ def L2Res.rate (c : Config) : L2Res → Rate
   | .chan _ => c.channel
   | .farOut | .farIn => c.far
   | .gpc _ => c.gpcLink
+  | .tpc _ => c.tpcLink
 
 /-- A line request on the L2 side. -/
 structure L2Txn where
@@ -179,7 +184,8 @@ def busyUntil (m : L2Mem) : Nat := Id.run do
   for i in [0:m.ports.size] do
     let r : Rate := if i < c.slices then c.slice else if i < 2 * c.slices then c.atom
       else if i < 2 * c.slices + c.channels then c.channel
-      else if i < 2 * c.slices + c.channels + 2 then c.far else c.gpcLink
+      else if i < 2 * c.slices + c.channels + 2 then c.far
+      else if i < 2 * c.slices + c.channels + 2 + (c.gpcOf.foldl max 0 + 1) then c.gpcLink else c.tpcLink
     let f := m.ports[i]!.free
     if f > 0 then last := max last ((f + r.units - 1) / max r.units 1 - 1)
   return last
@@ -505,6 +511,11 @@ private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
       let (_, l, m') := m.take (.gpc g) last bytes
       m := { m' with gpcBytes := m'.gpcBytes.insert g ((m'.gpcBytes.getD g 0) + bytes) }
       last := l
+  -- Then its TPC's, which the TPC's two SMs share.
+  if bytes > 0 && c.tpcLink.units > 0 && y.sm < c.gpcOf.size then
+    let (_, l, m') := m.take (.tpc (y.sm / 2)) last bytes
+    m := m'
+    last := l
   let answer := last + c.back[if y.crosses then 1 else 0]!
   -- A read forwarded from its copy slice leaves the line there on its way back, and the reads
   -- waiting there look again: answered as it is, not before.
