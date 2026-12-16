@@ -602,16 +602,24 @@ static int accelCubinMake(const char *name, const char *dir, unsigned threads, u
   char failed[700];
   snprintf(failed, sizeof failed, "%s/failed", kdir);
   if (stat(failed, &st) == 0) return 0;
-  // Built in the background: waited for; queued there: built here.
+  // Being built (in the background, or by another launch: the device lock is let go meanwhile, and two
+  // devices' first launches of one kernel each built it, side by side): waited for. Queued, or not
+  // built at all: built here, marked as building so the others wait.
   pthread_mutex_lock(&buildLock);
   Build *b = buildFind(h);
   while (b && b->state == 1) pthread_cond_wait(&buildChange, &buildLock);
-  if (b && b->state == 0)
+  if (stat(cubin, &st) == 0) {
+    pthread_mutex_unlock(&buildLock);
+    return 1;
+  }
+  if (b)
     b->state = 1;
-  else
-    b = NULL;
+  else if ((b = calloc(1, sizeof *b))) {
+    *b = (Build){.h = h, .threads = threads, .state = 1};
+    *buildsEnd = b;
+    buildsEnd = &b->next;
+  }
   pthread_mutex_unlock(&buildLock);
-  if (!b && stat(cubin, &st) == 0) return 1;
   const int ok = accelBuild(name, dir, NULL, threads, accelOptimized(), kdir, cubin, 0);
   if (b) {
     pthread_mutex_lock(&buildLock);
