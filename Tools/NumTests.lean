@@ -243,6 +243,8 @@ def Rng.bits (g : Rng) (n : Nat) : Nat × Rng := Id.run do
 def modes : List Rounding := [.rn, .rna, .rz, .rm, .rp]
 def ieeeModes : List Rounding := [.rn, .rz, .rm, .rp]
 
+def cmpOps : List CmpOp := [.eq, .ne, .lt, .le, .gt, .ge, .equ, .neu, .ltu, .leu, .gtu, .geu, .num, .nan]
+
 /-- The modes tested into `f`: PTX converts into UE8M0 only with `.rz` and `.rp`, and nearest-even
 is not defined for a format without fraction bits. -/
 def modesInto (f : Format) : List Rounding := if f.man == 0 then [.rz, .rm, .rp] else modes
@@ -428,7 +430,7 @@ def arithWide (scale : Nat) : Tally := Id.run do
 definitions, bit for bit (NaNs included): every pair and triple of edge values, and random
 operands near each other and far apart, under every IEEE mode with and without `.ftz`. -/
 def f32Words (scale : Nat) : Tally := Id.run do
-  let mut t : Tally := { name := "f32 word arithmetic = NV.Num: add mul fma, every mode, ftz" }
+  let mut t : Tally := { name := "f32 word arithmetic = NV.Num: add mul fma cmp, every mode, ftz" }
   let f := Format.f32
   let edges : List Nat := [0, 0x80000000, 1, 0x80000001, 0x007fffff, 0x00800000, 0x80800000,
     0x00ffffff, 0x3f800000, 0xbf800000, 0x3f800001, 0x3fffffff, 0x4b000000, 0x33800000,
@@ -442,6 +444,10 @@ def f32Words (scale : Nat) : Tally := Id.run do
             fun _ => s!"add {repr r} ftz={ftz} {hex a} {hex b}"
           t := t.check (F32.mul r ftz a.toUInt32 b.toUInt32 == (mul f r ftz a b).toUInt32)
             fun _ => s!"mul {repr r} ftz={ftz} {hex a} {hex b}"
+          if r == .rn then
+            for op in cmpOps do
+              t := t.check (F32.cmp op ftz a.toUInt32 b.toUInt32 == cmp f op ftz a b)
+                fun _ => s!"cmp {repr op} ftz={ftz} {hex a} {hex b}"
           for c in edges do
             t := t.check (F32.fma r ftz a.toUInt32 b.toUInt32 c.toUInt32 == (fma f r ftz a b c).toUInt32)
               fun _ => s!"fma {repr r} ftz={ftz} {hex a} {hex b} {hex c}"
@@ -462,6 +468,9 @@ def f32Words (scale : Nat) : Tally := Id.run do
           fun _ => s!"mul {repr r} ftz={ftz} {hex a} {hex b}"
         t := t.check (F32.fma r ftz a.toUInt32 b.toUInt32 c.toUInt32 == (fma f r ftz a b c).toUInt32)
           fun _ => s!"fma {repr r} ftz={ftz} {hex a} {hex b} {hex c}"
+        let op := cmpOps[k % cmpOps.length]!
+        t := t.check (F32.cmp op ftz a.toUInt32 c.toUInt32 == cmp f op ftz a c)
+          fun _ => s!"cmp {repr op} ftz={ftz} {hex a} {hex c}"
   return t
 
 /-- The SASS MUFU units on machine words (`NV.Num.MufuWord`) against `NV.Num.Approx`'s `.ftz`

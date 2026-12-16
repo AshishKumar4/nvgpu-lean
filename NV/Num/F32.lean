@@ -124,6 +124,30 @@ def fma (r : Rounding) (ftz : Bool) (a b c : UInt32) : UInt32 :=
   else addExact r pn (sig ftz a * sig ftz b) (ex ftz a + ex ftz b) (sign c) (sig ftz c) (ex ftz c)
     fun n m e => round r ftz n m e false
 
+/-- `NV.Num.cmp .f32` on the words: magnitudes (a subnormal's 0 under `.ftz`) keyed in order around
+`2^31`, the key `orderKey`'s plus `2^31`, so `-0` and `+0` meet. -/
+def cmp (op : CmpOp) (ftz : Bool) (a b : UInt32) : Bool :=
+  let mag (x : UInt32) : UInt32 := let m := x &&& 0x7fffffff; if ftz && m < 0x800000 then 0 else m
+  let key (x m : UInt32) : UInt32 := if x >>> 31 == 1 then 0x80000000 - m else 0x80000000 + m
+  let (ma, mb) := (mag a, mag b)
+  let un := ma > 0x7f800000 || mb > 0x7f800000
+  let (x, y) := (key a ma, key b mb)
+  match op with
+  | .eq => !un && x == y
+  | .ne => !un && x != y
+  | .lt => !un && x < y
+  | .le => !un && x ≤ y
+  | .gt => !un && x > y
+  | .ge => !un && x ≥ y
+  | .equ => un || x == y
+  | .neu => un || x != y
+  | .ltu => un || x < y
+  | .leu => un || x ≤ y
+  | .gtu => un || x > y
+  | .geu => un || x ≥ y
+  | .num => !un
+  | .nan => un
+
 /-- `NV.Num.minMax` for binary32 without `.xorsign.abs`: a NaN operand loses unless `nanProp`; two
 NaNs give the canonical NaN; `-0 < +0`. -/
 def minMax (isMax ftz nanProp : Bool) (a b : UInt32) : UInt32 :=

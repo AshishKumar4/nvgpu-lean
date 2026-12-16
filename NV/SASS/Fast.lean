@@ -312,7 +312,7 @@ def float? (f : Form) : Option Run := do
       (g al bl cl).toUInt64 ||| ((g ah bh ch).toUInt64 <<< 32)
   | "FSETP" =>
     -- `FSETP.cmp.bop[.FTZ] Pd, Pq, a, b, Pc`, as `ISETP` word-wide, each lane's comparison
-    -- `NV.Num.cmp`'s.
+    -- `NV.Num.cmp`'s (`NV.Num.F32.cmp`).
     let some cmpName := i.mods[0]? | none
     let c ← Float.cmpOp cmpName
     let some bopName := i.mods.find? (["AND", "OR", "XOR"].contains ·) | none
@@ -321,7 +321,7 @@ def float? (f : Form) : Option Run := do
     let pd ← writeP? (f.o 0); let pq ← writeP? (f.o 1)
     let rr : Env → View → UInt32 → UInt32 := match c with
       | some c => fun env w on =>
-        bitsOf (fun l => NV.Num.cmp .f32 c ftz (a env w l).toNat (b env w l).toNat) on
+        bitsOf (fun l => NV.Num.F32.cmp c ftz (a env w l) (b env w l)) on
       | none => if cmpName == "T" then fun _ _ on => on else fun _ _ _ => 0
     some <| f.run false fun env w on s =>
       let rm := rr env w on
