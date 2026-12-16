@@ -231,15 +231,16 @@ def int? (f : Form) : Option Run := do
       .reg s (pd on d ++ pq on q)
   | _ => none
 
+/-- `NV.Num.satUnit` on a binary32 word: NaN and negatives (-0 too) to +0, above 1 to 1. -/
+@[inline] def sat32 (x : UInt32) : UInt32 :=
+  if x >>> 31 == 1 || x > 0x7f800000 then 0 else if x > 0x3f800000 then 0x3f800000 else x
+
 /-- Binary32 arithmetic forms. -/
 def float? (f : Form) : Option Run := do
   let i := f.i
-  -- `.SAT` (`NV.Num.satUnit`: NaN and negatives to +0, above 1 to 1) on the three that take it.
+  -- `.SAT` (`sat32`) on the three that take it, chosen here rather than per lane.
   let sat := i.hasMod "SAT"
   if sat && !["FADD", "FMUL", "FFMA"].contains i.opcode then none
-  let fin : UInt32 → UInt32 := if sat then
-      fun x => if x >>> 31 == 1 || x > 0x7f800000 then 0 else if x > 0x3f800000 then 0x3f800000 else x
-    else id
   let ftz := i.hasMod "FTZ"
   let r := Float.rounding i.mods
   let s32 : UInt32 := 0x80000000
@@ -247,15 +248,17 @@ def float? (f : Form) : Option Run := do
   match i.opcode with
   | "FADD" =>
     let a ← v 1; let b ← v 2
-    f.out32 false fun env w l => fin (NV.Num.F32.add r ftz (a env w l) (b env w l))
+    if sat then f.out32 false fun env w l => sat32 (NV.Num.F32.add r ftz (a env w l) (b env w l))
+    else f.out32 false fun env w l => NV.Num.F32.add r ftz (a env w l) (b env w l)
   | "FMUL" =>
     if i.mods.any (["D2", "D4", "D8", "M2", "M4", "M8"].contains ·) then none
     let a ← v 1; let b ← v 2
-    f.out32 false fun env w l => fin (NV.Num.F32.mul r ftz (a env w l) (b env w l))
+    if sat then f.out32 false fun env w l => sat32 (NV.Num.F32.mul r ftz (a env w l) (b env w l))
+    else f.out32 false fun env w l => NV.Num.F32.mul r ftz (a env w l) (b env w l)
   | "FFMA" =>
     let a ← v 1; let b ← v 2; let c ← v 3
-    f.out32 false fun env w l =>
-      fin (NV.Num.F32.fma r ftz (a env w l) (b env w l) (c env w l))
+    if sat then f.out32 false fun env w l => sat32 (NV.Num.F32.fma r ftz (a env w l) (b env w l) (c env w l))
+    else f.out32 false fun env w l => NV.Num.F32.fma r ftz (a env w l) (b env w l) (c env w l)
   | "F2FP" =>
     -- `F2FP.BF16.F32.PACK_AB Rd, Ra, Rb`: Ra to bfloat16 in the upper half, Rb in the lower, each
     -- rounded to nearest even (a NaN the canonical 0x7fff), as `NV.Num.cvt` gives.
