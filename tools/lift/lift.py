@@ -1766,6 +1766,9 @@ def f_bpt(i):
 # Memory
 
 def width(mods):
+    # A 256-bit access (`.ENL2.256`) is its form's own: never read here as a word.
+    if "256" in mods:
+        raise Lift(f"a 256-bit access {mods}")
     for m, w in (("U8", (1, False)), ("S8", (1, True)), ("U16", (2, False)), ("S16", (2, True)),
                  ("64", (8, False)), ("128", (16, False))):
         if m in mods:
@@ -1893,8 +1896,16 @@ def f_qspc(i):
 
 @form("STG")
 def f_stg(i):
-    n, _ = width(i["mods"])
-    return f"{{ uint8_t* _p = G({addr(i['ops'][0])}); {store_regs(i['ops'][1], n, '_p')} }}"
+    mods, ops = i["mods"], i["ops"]
+    if "ENL2" in mods:
+        # `STG.E.ENL2.256 [a], Rlo, Rhi` (`NV.SASS.Sem`): 32 bytes a lane, words 0-3 from Rlo's quad and
+        # 4-7 from Rhi's; a mask leaving words out is the simulator's refusal too.
+        if "256" not in mods or len(ops) != 3 or any(o["k"] != "reg" or o["r"]["f"] != "r" for o in ops[1:]):
+            raise Lift(f"STG {mods}")
+        return (f"{{ uint8_t* _p = G({addr(ops[0])}); {store_regs(ops[1], 16, '_p')} "
+                f"{store_regs(ops[2], 16, '(_p + 16)')} }}")
+    n, _ = width(mods)
+    return f"{{ uint8_t* _p = G({addr(ops[0])}); {store_regs(ops[1], n, '_p')} }}"
 
 
 # Async
