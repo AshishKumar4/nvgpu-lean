@@ -157,8 +157,9 @@ def lop3 (a b c : UInt32) (lut : UInt32) : UInt32 := Id.run do
   return r
 
 def cmp (signed : Bool) (op : String) (a b : UInt32) : Option Bool :=
-  let (x, y) : Int × Int :=
-    if signed then (a.toInt32.toInt, b.toInt32.toInt) else (a.toNat, b.toNat)
+  -- Signed order is unsigned order with the sign bit flipped: machine words, never an `Int` (whose
+  -- unboxed range stops at 2^31).
+  let (x, y) := if signed then (a ^^^ 0x80000000, b ^^^ 0x80000000) else (a, b)
   match op with
   | "EQ" => some (x == y) | "NE" => some (x != y)
   | "LT" => some (x < y) | "LE" => some (x ≤ y)
