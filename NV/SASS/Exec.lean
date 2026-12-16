@@ -35,6 +35,18 @@ namespace Exec
 
 def toU64 (lo hi : UInt32) : UInt64 := lo.toUInt64 ||| (hi.toUInt64 <<< 32)
 
+/-- `PRMT` in its default mode: byte `k` of the result is byte `sel[4k+2:4k]` of `b:a`, replicated
+from its sign bit when `sel[4k+3]` is set (PTX ISA `prmt`). -/
+def prmt (a b sel : UInt32) : UInt32 := Id.run do
+  let x := toU64 a b
+  let mut r : UInt32 := 0
+  for k in [0:4] do
+    let s := (sel >>> (4 * k).toUInt32) &&& 0xf
+    let byte := ((x >>> (8 * (s &&& 7)).toUInt64) &&& 0xff).toUInt32
+    let byte := if s &&& 8 != 0 then (if byte &&& 0x80 != 0 then 0xff else 0) else byte
+    r := r ||| (byte <<< (8 * k).toUInt32)
+  return r
+
 /-- An address offset as a 64-bit two's-complement word, without `Int` modular arithmetic. -/
 def offset64 (off : Int) : UInt64 :=
   if off ≥ 0 then off.toNat.toUInt64 else 0 - (-off).toNat.toUInt64

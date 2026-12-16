@@ -128,17 +128,6 @@ def cmpEx (op : String) (signed : Bool) (a b : UInt32) (low : Bool) : Option Boo
   | "NE" => some (!eq || low)
   | _ => none
 
-/-- `PRMT` in its default mode: byte `k` of the result is byte `sel[4k+2:4k]` of `b:a`, replicated
-from its sign bit when `sel[4k+3]` is set (PTX ISA `prmt`). -/
-def prmt (a b sel : UInt32) : UInt32 := Id.run do
-  let x := toU64 a b
-  let mut r : UInt32 := 0
-  for k in [0:4] do
-    let s := (sel >>> (4 * k).toUInt32) &&& 0xf
-    let byte := ((x >>> (8 * (s &&& 7)).toUInt64) &&& 0xff).toUInt32
-    let byte := if s &&& 8 != 0 then (if byte &&& 0x80 != 0 then 0xff else 0) else byte
-    r := r ||| (byte <<< (8 * k).toUInt32)
-  return r
 
 /-- Bits of `v` most significant first: the index of the highest set bit. -/
 def msb? (v : UInt32) : Option Nat := (List.range 32).reverse.find? fun b => (v >>> b.toUInt32) &&& 1 == 1
