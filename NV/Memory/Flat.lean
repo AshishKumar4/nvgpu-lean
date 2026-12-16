@@ -449,7 +449,8 @@ theorem performLaneOr_eq (m : Flat) (cand : List InFlight) (q : InFlight) (lane 
         have : performs q.req lane l s = true := (perform_ok_iff q.req lane l s).1 ⟨x, hp⟩
         obtain ⟨s', bytes⟩ := x
         simp [hst, hp, this]
-  · simp [hcon]
+  · have : lane ∉ q.lanes := by simpa using hcon
+    simp [this]
 
 /-- `deliverLanesGo` with `performLaneOr`: the machine passed on, never kept. -/
 def deliverLanesGoFast (slot id : Nat) (qs cand : List InFlight) (m : Flat) (q : InFlight) (done : List Nat)
