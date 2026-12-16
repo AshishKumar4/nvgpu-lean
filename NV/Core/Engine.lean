@@ -261,6 +261,15 @@ structure Result where
   memory is then what the work had done by that cycle. -/
   stoppedAt : Option Nat := none
 
+/-- The fences whose completion waits for their CTA's bulk copies in flight: GPU and system scope
+(tchand.cu on the B200; a CTA-scope `MEMBAR.ALL.CTA` does not, nor `fence.proxy.async`). -/
+private def gpuFenceDrainsCopies (form : String) : Bool :=
+  form == "MEMBAR.ALL.GPU" || form == "MEMBAR.SC.GPU" || form == "MEMBAR.ALL.SYS" || form == "MEMBAR.SC.SYS"
+
+/-- Cycles between looks at a GPU-scope fence's copies (`Ev.copyWait`): the most its release lags the
+last copy's completion. -/
+private def copyWaitPoll : Nat := 16
+
 /-- Work in flight for warp `slot` of SM `sm`. -/
 private inductive Ev where
   /-- A result: written into the warp. -/
@@ -281,6 +290,9 @@ private inductive Ev where
   /-- A commit of the warp's open async operations of a kind, after the operations issued before
   it have reached the async units; `bar`'s pending entry is released when the group completes. -/
   | commit (g : NV.Async.Group) (bar : Option (Fin 6)) (onRead : Bool)
+  /-- A GPU-scope fence delivered, its warp still held until its CTA's bulk copies issued before it
+  (these async agents) complete (`gpuFenceDrainsCopies`). -/
+  | copyWait (ids : Array Nat)
   deriving Inhabited
 
 private structure Slot where
@@ -324,6 +336,8 @@ private structure Slot where
   lastMem : Nat := 0
   /-- Waiting for a fence to deliver. -/
   atFence : Bool := false
+  /-- A GPU-scope fence's wait, once it delivers: its CTA's bulk copies in flight when it issued. -/
+  fenceCopies : Array Nat := #[]
   /-- The warp's first global memory request of the launch issued, and a fence of a form
   `SyncParams.fenceAfterAccessCycles` lists not yet issued after it. -/
   accessed : Bool := false
@@ -1071,6 +1085,16 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let (s, m', mw', c') := toMemory fps t d.sm d.slot s d.ev mem memWbs c
         mem := m'; memWbs := mw'; c := c'
         sm := { sm with slots := sm.slots.set! d.slot s.settle }
+    | .copyWait ids =>
+      -- Looked at again every `copyWaitPoll` cycles until every copy is done.
+      let pend := ids.filter fun a => (asyncU.agents[a]?.bind (·.doneAt)).isNone
+      if pend.isEmpty then
+        let last := ids.foldl (fun m a => max m ((asyncU.agents[a]?.bind (·.doneAt)).getD 0)) t
+        sm := { sm with slots := sm.slots.set! d.slot { s with atFence := false, readyAt := max s.readyAt last },
+                        next := min sm.next last }
+      else
+        wbs := wbs.push (t + copyWaitPoll) { sm := d.sm, slot := d.slot, ev := .copyWait pend }
+        sm := { sm with slots := sm.slots.set! d.slot s }
     | .commit g bar onRead =>
       let (u, released, done) := AsyncUnit.commit asyncU t d.sm d.slot g bar onRead
       asyncU := u
@@ -1120,7 +1144,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       let (s0, sm0) := sm.takeSlot o.slot
       sm := sm0
       let mut s := s0
-      if d.fence then s := { s with atFence := false, readyAt := max s.readyAt d.at_ }
+      if d.fence then
+        if s.fenceCopies.isEmpty then s := { s with atFence := false, readyAt := max s.readyAt d.at_ }
+        else
+          wbs := wbs.push d.at_ { sm := o.sm, slot := o.slot, ev := .copyWait s.fenceCopies }
+          s := { s with fenceCopies := #[] }
       else if let some mw := memWbs.get? d.id then
         memWbs := memWbs.erase d.id
         if s.atTryWait && (k.code[mw.pc]?.any fun i => i.opcode == "SYNCS" && i.hasMod "TRYWAIT") then
@@ -1564,6 +1592,13 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let after := (p.sync.fenceAfterAccessCycles.value.find? (·.1 == form)).map (·.2)
         let floor := if s.firstAccessUnfenced then after.getD 0 else 0
         wbs := wbs.push (max t s.lastMem) { sm := si, slot := pick, ev := .fence own drain floor }
+        -- A GPU- or system-scope fence (`fence.acq_rel.cluster` and the release of a cluster-scope
+        -- arrive compile to `MEMBAR.ALL.GPU`) also waits for its CTA's bulk copies in flight
+        -- (tchand.cu on the B200: a release.cluster arrive's round trip 801 cycles, 3273 with
+        -- another warp's four 32 KB copies from L2 in flight, the relaxed arrive's 382 and 311).
+        let copies := if l.functional || !gpuFenceDrainsCopies form then #[]
+          else AsyncUnit.pendingCopies asyncU si s.cta
+        s := { s with fenceCopies := copies }
         s := { s with w, atFence := true, why := .fence,
                       firstAccessUnfenced := s.firstAccessUnfenced && after.isNone }
       -- A commit's group releases the instruction's dependence counter when it completes.

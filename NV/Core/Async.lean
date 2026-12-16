@@ -219,6 +219,9 @@ structure State where
   /-- `(sm, slot, group kind)` ↦ the issuer's operations of that kind, in issue order, among them
   every one not yet done (`earlier`): those done are dropped as they are read. -/
   byGroup : Std.HashMap (Nat × Nat × Nat) (Array Nat) := {}
+  /-- `(sm, CTA slot)` ↦ the CTA's bulk copies (TMA and `cp.async.bulk`) issued, those done dropped as
+  more are added (`pendingCopies`). -/
+  ctaCopies : Std.HashMap (Nat × Nat) (Array Nat) := {}
   /-- Per SM, the TMA unit's request generation. -/
   tma : Array Port
   /-- Per sub-partition, the GMMA pipe. -/
@@ -391,6 +394,10 @@ it are let go (each holds what the operation computed; a run keeps every agent, 
 accumulating chain of MMAs kept every link's until the launch ended). -/
 def Agent.letGo (p : Agent) : Agent :=
   if p.doneAt.isSome && !p.held then { p with task := none, wb := fun _ w => w } else p
+
+/-- CTA `cta` of SM `sm`'s bulk copies not yet complete. -/
+def pendingCopies (st : State) (sm cta : Nat) : Array Nat :=
+  (st.ctaCopies.getD (sm, cta) #[]).filter fun i => (st.agents[i]!.doneAt).isNone
 
 /-- Agent `a` completed at `t`: its group's bookkeeping, and the waiting agents now free to
 start. -/
@@ -767,6 +774,10 @@ def start (p : Params) (st : State) (mem : MemSys) (t : Nat) (o : Origin) (op : 
                                              source, chained, tix := trace.map (·.1),
                                              land := (trace.map (·.2)).getD 0 } }
   st := st.note a fun _ => s!"async {t} new {a} {body.kind} sm {o.sm} slot {o.slot} pc {pc} deps {deps} prev {prev} source {source} chained {chained}"
+  if let .copy _ := body then
+    let key := (o.sm, o.cta)
+    let live := (st.ctaCopies.getD key #[]).filter fun i => (st.agents[i]!.doneAt).isNone
+    st := { st with ctaCopies := st.ctaCopies.insert key (live.push a) }
   if let some g := group then
     let key := (o.sm, o.slot, g.index)
     st := { st with byGroup := st.byGroup.insert key (earlier g |>.push a) }
