@@ -86,6 +86,9 @@ structure Config where
   xbar : Rate
   /-- Per SM, its GPC; and the GPC's link from the L2, which its SMs share. -/
   gpcOf : Array Nat := #[]
+  /-- The GPCs and the TPCs (SM pairs) whose links `L2Res` lays out: counted once, from `gpcOf`. -/
+  gpcs : Nat := 0
+  tpcs : Nat := 0
   gpcLink : Rate := { units := 0 }
   /-- The link from the L2 the two SMs of a TPC (SMs `2k` and `2k + 1`) share. -/
   tpcLink : Rate := { units := 0 }
@@ -203,6 +206,8 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     sliceWrite := m.l2SliceWriteBytesPerCycle.value
     xbar := Rate.atClock m.xbarBytesPerCycle.value ref clock
     gpcOf := (p.gpcSMs.value.zipIdx.flatMap fun (n, g) => List.replicate n g).toArray
+    gpcs := p.gpcSMs.value.length
+    tpcs := (p.gpcSMs.value.sum + 1) / 2
     gpcLink := Rate.atClock m.gpcLinkBytesPerCycle.value ref clock
     tpcLink := Rate.atClock m.tpcLinkBytesPerCycle.value ref clock
     xbarWrite := Rate.atClock m.xbarWriteBytesPerCycle.value ref clock

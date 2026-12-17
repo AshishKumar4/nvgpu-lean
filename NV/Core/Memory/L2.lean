@@ -47,17 +47,27 @@ inductive L2Res where
   | tpc (k : Nat)
   deriving Repr, Inhabited, DecidableEq
 
+/-! The ports in one array, by kind in this order: slices, their atomic units, the DRAM channels, the
+link between partitions (out, in), the GPCs' links, the TPCs' links. `L2Res.index` places a resource
+and `L2Res.rateAt` reads a port's rate back from its index alone, both from the bases here. -/
+
+/-- Where each kind's ports start, and the count. -/
+private def L2Res.atomBase (c : Config) : Nat := c.slices
+private def L2Res.chanBase (c : Config) : Nat := 2 * c.slices
+private def L2Res.farBase (c : Config) : Nat := 2 * c.slices + c.channels
+private def L2Res.gpcBase (c : Config) : Nat := L2Res.farBase c + 2
+private def L2Res.tpcBase (c : Config) : Nat := L2Res.gpcBase c + c.gpcs
+
+def L2Res.count (c : Config) : Nat := L2Res.tpcBase c + c.tpcs
+
 def L2Res.index (c : Config) : L2Res → Nat
   | .slice s => s
-  | .atom s => c.slices + s
-  | .chan ch => 2 * c.slices + ch
-  | .farOut => 2 * c.slices + c.channels
-  | .farIn => 2 * c.slices + c.channels + 1
-  | .gpc g => 2 * c.slices + c.channels + 2 + g
-  | .tpc k => 2 * c.slices + c.channels + 2 + (c.gpcOf.foldl max 0 + 1) + k
-
-def L2Res.count (c : Config) : Nat :=
-  2 * c.slices + c.channels + 2 + (c.gpcOf.foldl max 0 + 1) + (c.gpcOf.size + 1) / 2
+  | .atom s => L2Res.atomBase c + s
+  | .chan ch => L2Res.chanBase c + ch
+  | .farOut => L2Res.farBase c
+  | .farIn => L2Res.farBase c + 1
+  | .gpc g => L2Res.gpcBase c + g
+  | .tpc k => L2Res.tpcBase c + k
 
 /-- What a resource serves per cycle: bytes, and for the atomic unit operations. -/
 def L2Res.rate (c : Config) : L2Res → Rate
@@ -67,6 +77,12 @@ def L2Res.rate (c : Config) : L2Res → Rate
   | .farOut | .farIn => c.far
   | .gpc _ => c.gpcLink
   | .tpc _ => c.tpcLink
+
+/-- The rate of port `i` (`index`'s inverse, its kind's rate). -/
+def L2Res.rateAt (c : Config) (i : Nat) : Rate :=
+  if i < L2Res.atomBase c then c.slice else if i < L2Res.chanBase c then c.atom
+  else if i < L2Res.farBase c then c.channel else if i < L2Res.gpcBase c then c.far
+  else if i < L2Res.tpcBase c then c.gpcLink else c.tpcLink
 
 /-- A line request on the L2 side. -/
 structure L2Txn where
@@ -182,10 +198,7 @@ def busyUntil (m : L2Mem) : Nat := Id.run do
   let c := m.cfg
   let mut last := 0
   for i in [0:m.ports.size] do
-    let r : Rate := if i < c.slices then c.slice else if i < 2 * c.slices then c.atom
-      else if i < 2 * c.slices + c.channels then c.channel
-      else if i < 2 * c.slices + c.channels + 2 then c.far
-      else if i < 2 * c.slices + c.channels + 2 + (c.gpcOf.foldl max 0 + 1) then c.gpcLink else c.tpcLink
+    let r := L2Res.rateAt c i
     let f := m.ports[i]!.free
     if f > 0 then last := max last ((f + r.units - 1) / max r.units 1 - 1)
   return last
@@ -512,7 +525,7 @@ private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
       m := { m' with gpcBytes := m'.gpcBytes.insert g ((m'.gpcBytes.getD g 0) + bytes) }
       last := l
   -- Then its TPC's, which the TPC's two SMs share.
-  if bytes > 0 && c.tpcLink.units > 0 && y.sm < c.gpcOf.size then
+  if bytes > 0 && c.tpcLink.units > 0 && y.sm / 2 < c.tpcs then
     let (_, l, m') := m.take (.tpc (y.sm / 2)) last bytes
     m := m'
     last := l

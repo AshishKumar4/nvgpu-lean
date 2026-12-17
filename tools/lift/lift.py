@@ -1984,9 +1984,9 @@ def f_syncs(i):
             s += " " + wr64(dst, "_old")
         return s + " }"
     if "CCTL" in mods and "IV" in mods:
-        # `SYNCS.CCTL.IV` (`mbarrier.inval`): each executing lane's barrier word cleared, as the
-        # simulator's (`MBarrierWord`: every field 0).
-        return f"*(volatile unsigned long long*)MB(ctx, (uint32_t){addr(ops[0])}) = 0ull;"
+        # `SYNCS.CCTL.IV` (`mbarrier.inval`): the word left as it was (`MBarrierWord.apply`); the
+        # lifted kernel keeps its barriers in shared memory itself, so nothing is cached to drop.
+        return ";"
     raise Lift(f"SYNCS {mods}")
 
 

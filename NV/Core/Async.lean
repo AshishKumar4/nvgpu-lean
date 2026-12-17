@@ -170,6 +170,9 @@ inductive Out where
   /-- For the issuer's trace: the writeback `f` of the instruction at `pc`, pending under `land`,
   lands at event `ix`, before an MMA that chained onto it. -/
   | earlyLand (sm slot ix pc land : Nat) (f : Warp → Warp)
+  /-- Warp `slot`'s GPU-scope fence, delivered, is past at `at_`: the CTA's copies it waited for are
+  done (`fenceWait`). -/
+  | fenceDone (sm slot at_ : Nat)
   deriving Inhabited
 
 /-- What each lane's reads returned, from a request's response: a returning lane's bytes; a lane
@@ -222,6 +225,9 @@ structure State where
   /-- `(sm, CTA slot)` ↦ the CTA's bulk copies (TMA and `cp.async.bulk`) issued, those done dropped as
   more are added (`pendingCopies`). -/
   ctaCopies : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  /-- GPU-scope fences delivered and still waiting for copies (`fenceWait`): SM, warp slot, the copies
+  not yet done, and the cycle the fence itself delivered. -/
+  fenceWaits : Array (Nat × Nat × Array Nat × Nat) := #[]
   /-- Per SM, the TMA unit's request generation. -/
   tma : Array Port
   /-- Per sub-partition, the GMMA pipe. -/
@@ -399,6 +405,15 @@ def Agent.letGo (p : Agent) : Agent :=
 def pendingCopies (st : State) (sm cta : Nat) : Array Nat :=
   (st.ctaCopies.getD (sm, cta) #[]).filter fun i => (st.agents[i]!.doneAt).isNone
 
+/-- Warp `slot` of SM `sm`'s GPU-scope fence delivered at `at_`, waiting for copies `ids`: past now
+(`some`, at the later of its delivery and the copies' last completion) or registered, to be past when
+the last of them finishes (`finish`'s `Out.fenceDone`). -/
+def fenceWait (st : State) (sm slot : Nat) (ids : Array Nat) (at_ : Nat) : State × Option Nat :=
+  let pend := ids.filter fun a => (st.agents[a]!.doneAt).isNone
+  if pend.isEmpty then
+    (st, some (ids.foldl (fun m a => max m ((st.agents[a]!.doneAt).getD 0)) at_))
+  else ({ st with fenceWaits := st.fenceWaits.push (sm, slot, pend, at_) }, none)
+
 /-- Agent `a` completed at `t`: its group's bookkeeping, and the waiting agents now free to
 start. -/
 def finish (st : State) (t a : Nat) (outs : Array Out) : State × Array Out × Array Nat := Id.run do
@@ -428,6 +443,11 @@ def finish (st : State) (t a : Nat) (outs : Array Out) : State × Array Out × A
         for f in (family st gi).getD #[gi] do (st, outs) := releaseFrom st f t outs
   let ready := st.waiting.filter fun w => st.agents[w]!.deps.all (st.agents[·]!.doneAt.isSome)
   st := { st with waiting := st.waiting.filter (!ready.contains ·) }
+  -- A copy's completion may pass a fence waiting for it: at once, as the last copy completes.
+  if !st.fenceWaits.isEmpty && (match st.agents[a]!.body with | .copy _ => true | _ => false) then
+    let (past, still) := st.fenceWaits.partition fun (_, _, ids, _) => ids.all (st.agents[·]!.doneAt.isSome)
+    st := { st with fenceWaits := still }
+    for (sm, slot, _, at_) in past do outs := outs.push (.fenceDone sm slot (max t at_))
   -- The next MMA of the warp, if its data are in, completes now too.
   let g := st.agents[a]!
   let next := match g.body with

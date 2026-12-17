@@ -266,10 +266,6 @@ structure Result where
 private def gpuFenceDrainsCopies (form : String) : Bool :=
   form == "MEMBAR.ALL.GPU" || form == "MEMBAR.SC.GPU" || form == "MEMBAR.ALL.SYS" || form == "MEMBAR.SC.SYS"
 
-/-- Cycles between looks at a GPU-scope fence's copies (`Ev.copyWait`): the most its release lags the
-last copy's completion. -/
-private def copyWaitPoll : Nat := 16
-
 /-- Work in flight for warp `slot` of SM `sm`. -/
 private inductive Ev where
   /-- A result: written into the warp. -/
@@ -290,9 +286,6 @@ private inductive Ev where
   /-- A commit of the warp's open async operations of a kind, after the operations issued before
   it have reached the async units; `bar`'s pending entry is released when the group completes. -/
   | commit (g : NV.Async.Group) (bar : Option (Fin 6)) (onRead : Bool)
-  /-- A GPU-scope fence delivered, its warp still held until its CTA's bulk copies issued before it
-  (these async agents) complete (`gpuFenceDrainsCopies`). -/
-  | copyWait (ids : Array Nat)
   deriving Inhabited
 
 private structure Slot where
@@ -1085,16 +1078,6 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let (s, m', mw', c') := toMemory fps t d.sm d.slot s d.ev mem memWbs c
         mem := m'; memWbs := mw'; c := c'
         sm := { sm with slots := sm.slots.set! d.slot s.settle }
-    | .copyWait ids =>
-      -- Looked at again every `copyWaitPoll` cycles until every copy is done.
-      let pend := ids.filter fun a => (asyncU.agents[a]?.bind (·.doneAt)).isNone
-      if pend.isEmpty then
-        let last := ids.foldl (fun m a => max m ((asyncU.agents[a]?.bind (·.doneAt)).getD 0)) t
-        sm := { sm with slots := sm.slots.set! d.slot { s with atFence := false, readyAt := max s.readyAt last },
-                        next := min sm.next last }
-      else
-        wbs := wbs.push (t + copyWaitPoll) { sm := d.sm, slot := d.slot, ev := .copyWait pend }
-        sm := { sm with slots := sm.slots.set! d.slot s }
     | .commit g bar onRead =>
       let (u, released, done) := AsyncUnit.commit asyncU t d.sm d.slot g bar onRead
       asyncU := u
@@ -1147,8 +1130,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       if d.fence then
         if s.fenceCopies.isEmpty then s := { s with atFence := false, readyAt := max s.readyAt d.at_ }
         else
-          wbs := wbs.push d.at_ { sm := o.sm, slot := o.slot, ev := .copyWait s.fenceCopies }
+          -- Past once its copies are done too: now, or when the last finishes (`Out.fenceDone`).
+          let (u, past) := AsyncUnit.fenceWait asyncU o.sm o.slot s.fenceCopies d.at_
+          asyncU := u
           s := { s with fenceCopies := #[] }
+          if let some r := past then s := { s with atFence := false, readyAt := max s.readyAt r }
       else if let some mw := memWbs.get? d.id then
         memWbs := memWbs.erase d.id
         if s.atTryWait && (k.code[mw.pc]?.any fun i => i.opcode == "SYNCS" && i.hasMod "TRYWAIT") then
@@ -1229,6 +1215,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         s := { s with sb := s.sb.modify b.val (·.set! i at_) }
       if s.readyAt ≥ pendingAt then s := { s with readyAt := at_ }
       sms := sms.set! si { sm with slots := sm.slots.set! slot s, next := min sm.next at_ }
+    | .fenceDone si slot at_ =>
+      let sm := sms[si]!
+      let sm := { sm with slots := sm.slots.modify slot fun (w : Slot) =>
+        { w with atFence := false, readyAt := max w.readyAt at_ } }
+      sms := sms.set! si { sm with next := min sm.next at_ }
     | .wake si slot at_ =>
       let sm := sms[si]!
       let sm := if sm.slots[slot]!.readyAt ≥ pendingAt then
