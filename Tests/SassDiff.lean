@@ -453,6 +453,10 @@ def cases : List Case := [
   { file := "tests/diff/mixadd.ptx", kernel := "mixadd", threads := 64, per := 6,
     bufs := [Array.replicate (6 * 64) 0, inputs edges32 (3 * 64)],
     forms := ["FHADD", "FHFMA"], formTargets := ["sm_100a", "sm_120a"] },
+  -- The same on a register's high half (`R.H1`): a bfloat16 pair's squares summed, as Mosaic GPU's row sums.
+  { file := "tests/diff/fhfmah1.ptx", kernel := "fhfmah1", threads := 64, per := 4,
+    bufs := [Array.replicate (4 * 64) 0, inputs edges32 (2 * 64)],
+    forms := ["FHFMA.BF16"], formTargets := ["sm_100a", "sm_103a"] },
   -- tex.grad (TXD): the gradients read, not used, on the launch's one-level textures.
   { file := "tests/diff/texgrad.ptx", kernel := "texgrad", threads := 64, per := 4,
     bufs := [Array.replicate (4 * 64) 0, smallFloats (8 * 6 * 4)], extra := [le 1 8],

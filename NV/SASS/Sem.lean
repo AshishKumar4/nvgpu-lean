@@ -937,11 +937,14 @@ def decodeFloat (d : Dec) : Option Run :=
   | "FHADD" | "FHFMA" =>
     -- `FHADD[.BF16][.rnd][.SAT] Rd, a, b` and `FHFMA[.BF16][.rnd][.SAT] Rd, a, b, c` (sm_100a; PTX
     -- `add`/`sub`/`fma{.rnd}{.sat}.f32.{f16,bf16}`): binary32 arithmetic whose narrow operands (a, and
-    -- FHFMA's b) are their registers' low halves, binary16 or with `.BF16` bfloat16, widened exactly;
-    -- the last operand binary32 (tests/diff/mixadd.ptx).
+    -- FHFMA's b) are a half of their registers, binary16 or with `.BF16` bfloat16, widened exactly: the
+    -- low half, or the high one where the operand says `.H1` (`R5.H1`: a bfloat16 pair's squares, as a
+    -- Mosaic GPU row sum on sm_103a has them, which read the low half twice); the last operand binary32
+    -- (tests/diff/mixadd.ptx, fhfmah1.ptx).
     let nf := if i.hasMod "BF16" then NV.Num.Format.bf16 else NV.Num.Format.f16
     let narrow (x : Issue) (l n : Nat) : Option Nat :=
-      (Float.src x.env x.v l 0x8000 (x.o n)).map fun v => NV.Num.cvt nf f32 .rn {} (v.toNat % 2 ^ 16)
+      (Float.src x.env x.v l 0x80008000 (x.o n)).map fun v =>
+        NV.Num.cvt nf f32 .rn {} (Float.halves (x.o n) v).2.toNat
     if op == "FHADD" then
       some <| d.res d.uniform fun x l => do
         wr (x.o 0) l (fin32 (NV.Num.add f32 r ftz (← narrow x l 1) (← fs x l 2)))

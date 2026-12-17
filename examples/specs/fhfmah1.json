@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/fhfmah1.ptx", "function": "fhfmah1", "grid": [256], "block": [256],
+  "buffers": [
+    { "name": "out", "bytes": 1048576 },
+    { "name": "in", "bytes": 524288, "init": { "gen": "iota", "dtype": "u32", "start": 0, "step": 65539 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

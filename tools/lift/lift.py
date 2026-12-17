@@ -1010,6 +1010,9 @@ def fsrc(o):
         return x
     if o["k"] == "neg":
         return f"({fsrc(o['o'])} ^ 0x80000000u)"
+    if o["k"] == "lifted":
+        # An operand a form widened itself (FHFMA's narrow halves): its expression.
+        return o["e"]
     return val(o)
 
 
@@ -1052,6 +1055,21 @@ def arith32(i, name, n, scale=None):
 @form("FFMA")
 def f_ffma(i):
     return arith32(i, "fmaf", 3)
+
+
+@form("FHADD", "FHFMA")
+def f_fhfma(i):
+    # `FHADD[.BF16] Rd, a, c` / `FHFMA[.BF16] Rd, a, b, c` (Sem's): binary32 arithmetic whose narrow operands are a
+    # half of their registers (the low one, `.H1` the high one, signs on it), bfloat16 with `.BF16` else binary16,
+    # widened exactly (a NaN's payload goes: the arithmetic's NaN is the canonical one either way).
+    mods = [m for m in i["mods"] if m != "BF16"]
+    bf = "BF16" in i["mods"]
+    o = i["ops"]
+    narrow = lambda x: (f"(({hpair(x)} & 0xffffu) << 16)" if bf else
+                        f"__float_as_uint(__half2float(__ushort_as_half((unsigned short)({hpair(x)} & 0xffffu))))")
+    k = 2 if i["op"] == "FHFMA" else 1
+    ops = [o[0]] + [{"k": "lifted", "e": narrow(x)} for x in o[1:1 + k]] + o[1 + k:]
+    return arith32(dict(i, mods=mods, ops=ops), "fmaf" if k == 2 else "fadd", k + 1)
 
 
 # FMUL's product scales (`NV.SASS.Sem`): `.D2`/`.D4`/`.D8` by 2^-1..2^-3, `.M2`/`.M4`/`.M8` by 2^1..2^3.

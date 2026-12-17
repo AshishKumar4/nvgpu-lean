@@ -1,0 +1,40 @@
+// A bfloat16 (and binary16) pair's squares summed in binary32 (PTX ISA section 9.7.5, sm_100: FHFMA with a register's
+// high half, `R.H1`, as a Mosaic GPU row sum emits on sm_103a), compared between the PTX interpreter and the SASS
+// simulator (Tests/SassDiff.lean). Thread t reads in[2t], a packed pair, and in[2t + 1], c as f32, and writes
+// out[4t + k]:
+//   0  fma.rn.f32.bf16 hi, hi, (fma.rn.f32.bf16 lo, lo, c)   1  fma.rn.f32.bf16 hi, lo, c
+//   2  fma.rn.f32.f16 hi, hi, c                                3  add.rn.f32.bf16 hi, c
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry fhfmah1(.param .u64 out, .param .u64 in)
+{
+  .reg .b16 lo, hi;
+  .reg .b32 t, a, c;
+  .reg .f32 fc, fd, fe;
+  .reg .b64 o, x, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 x, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 x, x;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 8;
+  add.s64 x, x, rd;
+  mul.wide.u32 rd, t, 16;
+  add.s64 o, o, rd;
+  ld.global.b32 a, [x];
+  ld.global.b32 c, [x+4];
+  mov.b32 {lo, hi}, a;
+  mov.b32 fc, c;
+  fma.rn.f32.bf16 fd, lo, lo, fc;
+  fma.rn.f32.bf16 fe, hi, hi, fd;
+  st.global.f32 [o], fe;
+  fma.rn.f32.bf16 fd, hi, lo, fc;
+  st.global.f32 [o+4], fd;
+  fma.rn.f32.f16 fd, hi, hi, fc;
+  st.global.f32 [o+8], fd;
+  add.rn.f32.bf16 fd, hi, fc;
+  st.global.f32 [o+12], fd;
+  ret;
+}
