@@ -1,0 +1,9 @@
+{ "code": "fence_copies.cu", "function": "fence_copies", "grid": [1], "block": [32],
+  "buffers": [
+    { "name": "src", "bytes": 65536, "init": { "gen": "iota", "dtype": "u32", "start": 1, "step": 1 } },
+    { "name": "out", "bytes": 8 } ],
+  "tensorMaps": [
+    { "name": "tm", "dtype": "f32", "buffer": "src", "dims": [64, 256], "strides": [256], "box": [64, 128],
+      "swizzle": "none" } ],
+  "params": [ { "ordinal": 0, "tensorMap": "tm" }, { "ordinal": 1, "ptr": "src" }, { "ordinal": 2, "ptr": "out" } ],
+  "expect": [ { "buffer": "out", "file": "fence_copies.expected.bin" } ] }

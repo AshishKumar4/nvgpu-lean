@@ -41,8 +41,9 @@ jobs:
           ROWS: ${{ inputs.rows }}
         run: |
           fail=0
+          mkdir -p "$RUNNER_TEMP/artifacts"
           for row in $ROWS; do
-            CI_ARTIFACTS="$RUNNER_TEMP/rows" sh ci/task.sh "$row" "$RUNNER_TEMP/$row.json"
+            ARMADA_ARTIFACTS="$RUNNER_TEMP/artifacts" CI_ARTIFACTS="$RUNNER_TEMP/rows" sh ci/task.sh "$row" "$RUNNER_TEMP/$row.json"
             code=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rows'][0]['exitCode'])" "$RUNNER_TEMP/$row.json")
             echo "ROW $row exit $code"
             [ "$code" = 0 ] || { tail -60 "$RUNNER_TEMP/rows/$row.log"; fail=1; }
@@ -56,3 +57,11 @@ jobs:
         with:
           name: facts
           path: docs/facts-*
+      # The rows' artifacts (the lift row's lift-exports.tgz: on a GPU machine, tools/lift/check.sh over it
+      # runs every lifted launch against the simulator's result).
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: row-artifacts
+          path: ${{ runner.temp }}/artifacts
+          if-no-files-found: ignore

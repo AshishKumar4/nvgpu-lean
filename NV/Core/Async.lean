@@ -222,8 +222,8 @@ structure State where
   /-- `(sm, slot, group kind)` ↦ the issuer's operations of that kind, in issue order, among them
   every one not yet done (`earlier`): those done are dropped as they are read. -/
   byGroup : Std.HashMap (Nat × Nat × Nat) (Array Nat) := {}
-  /-- `(sm, CTA slot)` ↦ the CTA's bulk copies (TMA and `cp.async.bulk`) issued, those done dropped as
-  more are added (`pendingCopies`). -/
+  /-- `(sm, CTA slot)` ↦ the CTA's bulk copies and TMA transfers issued (from their issue, whatever
+  their descriptor's phase), those done dropped as more are added (`pendingCopies`). -/
   ctaCopies : Std.HashMap (Nat × Nat) (Array Nat) := {}
   /-- GPU-scope fences delivered and still waiting for copies (`fenceWait`): SM, warp slot, the copies
   not yet done, and the cycle the fence itself delivered. -/
@@ -444,7 +444,7 @@ def finish (st : State) (t a : Nat) (outs : Array Out) : State × Array Out × A
   let ready := st.waiting.filter fun w => st.agents[w]!.deps.all (st.agents[·]!.doneAt.isSome)
   st := { st with waiting := st.waiting.filter (!ready.contains ·) }
   -- A copy's completion may pass a fence waiting for it: at once, as the last copy completes.
-  if !st.fenceWaits.isEmpty && (match st.agents[a]!.body with | .copy _ => true | _ => false) then
+  if !st.fenceWaits.isEmpty && (match st.agents[a]!.body with | .copy _ | .tensor _ => true | _ => false) then
     let (past, still) := st.fenceWaits.partition fun (_, _, ids, _) => ids.all (st.agents[·]!.doneAt.isSome)
     st := { st with fenceWaits := still }
     for (sm, slot, _, at_) in past do outs := outs.push (.fenceDone sm slot (max t at_))
@@ -794,7 +794,9 @@ def start (p : Params) (st : State) (mem : MemSys) (t : Nat) (o : Origin) (op : 
                                              source, chained, tix := trace.map (·.1),
                                              land := (trace.map (·.2)).getD 0 } }
   st := st.note a fun _ => s!"async {t} new {a} {body.kind} sm {o.sm} slot {o.slot} pc {pc} deps {deps} prev {prev} source {source} chained {chained}"
-  if let .copy _ := body then
+  -- A bulk copy, and a TMA transfer (a `.tensor` until its descriptor is read, a `.copy` after): a
+  -- GPU-scope fence waits for both (`pendingCopies`), so both count from their issue.
+  if (match body with | .copy _ | .tensor _ => true | _ => false) then
     let key := (o.sm, o.cta)
     let live := (st.ctaCopies.getD key #[]).filter fun i => (st.agents[i]!.doneAt).isNone
     st := { st with ctaCopies := st.ctaCopies.insert key (live.push a) }

@@ -49,7 +49,8 @@ inductive L2Res where
 
 /-! The ports in one array, by kind in this order: slices, their atomic units, the DRAM channels, the
 link between partitions (out, in), the GPCs' links, the TPCs' links. `L2Res.index` places a resource
-and `L2Res.rateAt` reads a port's rate back from its index alone, both from the bases here. -/
+from the bases here; `L2Res.rates` lays out every port's rate once, in the same order, and the ports'
+scheduling (`take`) and drain horizon (`busyUntil`) both read it (`L2Mem.rates`). -/
 
 /-- Where each kind's ports start, and the count. -/
 private def L2Res.atomBase (c : Config) : Nat := c.slices
@@ -69,20 +70,10 @@ def L2Res.index (c : Config) : L2Res → Nat
   | .gpc g => L2Res.gpcBase c + g
   | .tpc k => L2Res.tpcBase c + k
 
-/-- What a resource serves per cycle: bytes, and for the atomic unit operations. -/
-def L2Res.rate (c : Config) : L2Res → Rate
-  | .slice _ => c.slice
-  | .atom _ => c.atom
-  | .chan _ => c.channel
-  | .farOut | .farIn => c.far
-  | .gpc _ => c.gpcLink
-  | .tpc _ => c.tpcLink
-
-/-- The rate of port `i` (`index`'s inverse, its kind's rate). -/
-def L2Res.rateAt (c : Config) (i : Nat) : Rate :=
-  if i < L2Res.atomBase c then c.slice else if i < L2Res.chanBase c then c.atom
-  else if i < L2Res.farBase c then c.channel else if i < L2Res.gpcBase c then c.far
-  else if i < L2Res.tpcBase c then c.gpcLink else c.tpcLink
+/-- Every port's rate, by index: bytes a cycle, operations for an atomic unit. -/
+def L2Res.rates (c : Config) : Array Rate :=
+  Array.replicate c.slices c.slice ++ Array.replicate c.slices c.atom ++ Array.replicate c.channels c.channel ++
+    #[c.far, c.far] ++ Array.replicate c.gpcs c.gpcLink ++ Array.replicate c.tpcs c.tpcLink
 
 /-- A line request on the L2 side. -/
 structure L2Txn where
@@ -134,6 +125,8 @@ structure L2Mem where
   ctas : Std.HashMap (Nat × Nat) Nat := {}
   keys : Std.HashMap Key (Nat × Nat) := {}
   ports : Array Port
+  /-- Each port's rate (`L2Res.rates`), beside it by index. -/
+  rates : Array Rate
   l2 : Array Tags
   /-- Per slice: line ↦ the sectors being filled from DRAM and the cycle they arrive. -/
   l2Fill : Array (Std.HashMap Nat (Nat × Nat))
@@ -174,7 +167,7 @@ namespace L2Mem
 /-- The L2 side over `global`, its tags holding `l2` from an earlier launch on the same machine
 (empty tags if they do not fit this configuration). -/
 def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
-  { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {},
+  { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {}, rates := L2Res.rates c,
     l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Tags.empty c.l2Sets c.l2Ways),
     l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
     chanArmed := Array.replicate c.channels false, sliceSectors := Array.replicate c.slices 0 }
@@ -198,14 +191,14 @@ def busyUntil (m : L2Mem) : Nat := Id.run do
   let c := m.cfg
   let mut last := 0
   for i in [0:m.ports.size] do
-    let r := L2Res.rateAt c i
+    let r := m.rates[i]!
     let f := m.ports[i]!.free
     if f > 0 then last := max last ((f + r.units - 1) / max r.units 1 - 1)
   return last
 
 private def take (m : L2Mem) (r : L2Res) (t n : Nat) : Nat × Nat × L2Mem :=
   let i := r.index m.cfg
-  let (s, l, p) := m.ports[i]!.take (r.rate m.cfg) t n
+  let (s, l, p) := m.ports[i]!.take m.rates[i]! t n
   (s, l, { m with ports := m.ports.set! i p })
 
 private def push (m : L2Mem) (t : Nat) (e : L2Ev) : L2Mem := { m with events := m.events.push t e }
