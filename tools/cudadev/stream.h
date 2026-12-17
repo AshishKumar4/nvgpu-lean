@@ -414,11 +414,16 @@ static CUresult runKernel(Op *o) {
   else if (getenv("NVGPU_LEAN_VERBOSE")) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     uint64_t c1 = G.lean ? nvgpu_device_cycles(lend()) : c0;
-    fprintf(stderr, "nvgpu-lean: launch of %s, grid %u %u %u, block %u %u %u, cluster %u %u %u, %u bytes of dynamic shared memory: %.6f s, %llu cycles\n",
+    // Which run gave the device's cycles: the simulator's own (this launch's), a kept time of the
+    // launch's shape charged to an accelerated run (`accelTimeOf`), or none (functional); and the host's
+    // wall time apart from them.
+    const char *how = simulated ? "simulated" : functional ? "accelerated, functional, no cycles"
+                      : timed ? "accelerated, cycles kept from its shape's simulated launch" : "accelerated";
+    fprintf(stderr, "nvgpu-lean: launch of %s, grid %u %u %u, block %u %u %u, cluster %u %u %u, %u bytes of dynamic shared memory: %.6f s host wall, %llu device cycles (%s)\n",
             f->name, o->grid[0], o->grid[1], o->grid[2], o->block[0], o->block[1], o->block[2], o->cluster[0],
             o->cluster[1], o->cluster[2], o->smem,
             (double)(t1.tv_sec - t0.tv_sec) + 1e-9 * (double)(t1.tv_nsec - t0.tv_nsec),
-            (unsigned long long)(c1 - c0));
+            (unsigned long long)(c1 - c0), how);
   }
   const uint64_t cycles1 = corr && G.lean ? nvgpu_device_cycles(lend()) : c0;
   const uint64_t mhz = corr && G.lean ? nvgpu_device_info(lend(), 1) : 0;

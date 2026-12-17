@@ -642,16 +642,18 @@ static int accelCubinMake(const char *name, const char *dir, unsigned threads, u
 static char accelLastDir[600];
 
 // NVGPU_LEAN_TIMED=1: the device's clock kept as the simulator's. A kernel's first launch on a
-// device with its grid, block, cluster and dynamic shared memory runs in the simulator, timed, from
+// device with its grid, block, cluster, dynamic shared memory and parameters but the addresses they hold
+// (`accelParamsDigest`) runs in the simulator, timed, from
 // the device's memory (`accelHostAll`); every later one runs accelerated and advances the device's
 // clock by that launch's cycles. A kernel whose time depends on its data is charged its first
-// launch's. The times are kept in the cache too (accel/times.txt, one line a shape: the model, the
-// module's image, the kernel, the device, the shape, the cycles), so a later run with the same cache
+// launch's. The times are kept in the cache too (accel/launch-times.txt, one line a shape: the model, the
+// module's image, the kernel, the parameters' digest, the device, the shape, the cycles), so a later run with the same cache
 // (`NVGPU_LEAN_ACCEL_PREPARE`'s) simulates none of the shapes it holds. The model
 // (`nvgpu_device_model`: the simulator's libraries and the part's whole configuration, clock and
 // overrides included) keeps another build's or setting's times from being read as this one's.
 typedef struct {
   char key[400];  // the model, the module's image (its cache directory's name) and the kernel's name
+  uint64_t params;  // the parameters' digest (`accelParamsDigest`)
   int g;
   uint32_t grid[3], block[3], cluster[3], smem;
   uint64_t cycles;
@@ -673,11 +675,30 @@ static const char *accelModel(void) {
   return m;
 }
 
+// The launch's parameters as its time depends on them: FNV-1a over the parameter block with every
+// 8-byte-aligned word that is an address of a device's memory (`gpuAt`) zeroed, so the buffers a launch
+// names leave its key alone, and its scalars (a GEMM's K, a sort's length) and a tensor map's sizes and
+// strides do not: two launches of one kernel at one grid whose sizes differ are two shapes.
+static uint64_t accelParamsDigest(const Op *o) {
+  uint64_t h = 1469598103934665603ull;
+  for (uint32_t i = 0; i < o->paramBytes; i += 8) {
+    unsigned char w[8] = {0};
+    const uint32_t n = o->paramBytes - i < 8 ? o->paramBytes - i : 8;
+    memcpy(w, o->params + i, n);
+    uint64_t v;
+    memcpy(&v, w, sizeof v);
+    if (n == 8 && v && gpuAt((CUdeviceptr)v) >= 0) memset(w, 0, sizeof w);
+    h = fnv(w, n, h);
+  }
+  return h;
+}
+
 static void accelTimeKey(const Op *o, char *key, size_t n) {
   const char *d = strrchr(o->f->mod->dir, '/');
   snprintf(key, n, "%s/%s/%s", accelModel(), d ? d + 1 : o->f->mod->dir, o->f->name);
 }
 
+// The same kernel at the same launch shape, whatever its parameters.
 static int sameShape(const AccelTime *t, const char *key, int g, const Op *o) {
   return t->g == g && t->smem == o->smem && !strcmp(t->key, key) && !memcmp(t->grid, o->grid, sizeof t->grid) &&
          !memcmp(t->block, o->block, sizeof t->block) && !memcmp(t->cluster, o->cluster, sizeof t->cluster);
@@ -699,14 +720,15 @@ static void accelTimesLoad(void) {
   if (accelTimesLoaded) return;
   accelTimesLoaded = 1;
   char path[700];
-  snprintf(path, sizeof path, "%s/accel/times.txt", cacheDir);
+  snprintf(path, sizeof path, "%s/accel/launch-times.txt", cacheDir);
   FILE *f = fopen(path, "r");
   if (!f) return;
   AccelTime t;
-  unsigned long long c;
-  while (fscanf(f, "%399s %d %u %u %u %u %u %u %u %u %u %u %llu", t.key, &t.g, &t.grid[0], &t.grid[1], &t.grid[2],
-                &t.block[0], &t.block[1], &t.block[2], &t.cluster[0], &t.cluster[1], &t.cluster[2], &t.smem,
-                &c) == 13) {
+  unsigned long long c, ps;
+  while (fscanf(f, "%399s %llx %d %u %u %u %u %u %u %u %u %u %u %llu", t.key, &ps, &t.g, &t.grid[0], &t.grid[1],
+                &t.grid[2], &t.block[0], &t.block[1], &t.block[2], &t.cluster[0], &t.cluster[1], &t.cluster[2],
+                &t.smem, &c) == 14) {
+    t.params = ps;
     t.cycles = c;
     AccelTime *n = accelTimeAdd();
     if (n) *n = t;
@@ -714,17 +736,43 @@ static void accelTimesLoad(void) {
   fclose(f);
 }
 
-// Whether a launch of `o`'s shape on the calling thread's device has been timed, and its cycles.
+// Parameter sets of one kernel at one launch shape simulated before a further one is charged the first's
+// time (`accelTimeOf`): a kernel taking a fresh scalar every launch (a step's seed) is simulated
+// `ACCEL_PARAM_SETS` times, not every launch.
+#define ACCEL_PARAM_SETS 8
+
+// Whether a launch of `o`'s shape and parameters (`accelParamsDigest`) on the calling thread's device has
+// been timed, and its cycles; past `ACCEL_PARAM_SETS` parameter sets of its shape, the first set's (noted
+// once a kernel).
 static int accelTimeOf(const Op *o, uint64_t *cycles) {
   accelTimesLoad();
   char key[400];
   accelTimeKey(o, key, sizeof key);
-  for (size_t i = 0; i < naccelTimes; i++)
-    if (sameShape(&accelTimes[i], key, gcur, o)) {
+  const uint64_t params = accelParamsDigest(o);
+  size_t sets = 0, first = 0;
+  for (size_t i = 0; i < naccelTimes; i++) {
+    if (!sameShape(&accelTimes[i], key, gcur, o)) continue;
+    if (accelTimes[i].params == params) {
       *cycles = accelTimes[i].cycles;
       return 1;
     }
-  return 0;
+    if (sets++ == 0) first = i;
+  }
+  if (sets < ACCEL_PARAM_SETS) return 0;
+  static char noted[MAX_GPUS][64][128];
+  int seen = 0;
+  for (int i = 0; i < 64 && noted[gcur][i][0]; i++) seen |= !strcmp(noted[gcur][i], o->f->name);
+  if (!seen) {
+    note("%s: launched with over %d parameter sets at one shape; each further one is charged the first's "
+         "simulated time", o->f->name, ACCEL_PARAM_SETS);
+    for (int i = 0; i < 64; i++)
+      if (!noted[gcur][i][0]) {
+        snprintf(noted[gcur][i], sizeof noted[gcur][i], "%s", o->f->name);
+        break;
+      }
+  }
+  *cycles = accelTimes[first].cycles;
+  return 1;
 }
 
 static void accelTimeKeep(const Op *o, uint64_t cycles) {
@@ -733,6 +781,7 @@ static void accelTimeKeep(const Op *o, uint64_t cycles) {
   AccelTime *t = accelTimeAdd();
   if (!t) return;
   accelTimeKey(o, t->key, sizeof t->key);
+  t->params = accelParamsDigest(o);
   t->g = gcur;
   memcpy(t->grid, o->grid, sizeof t->grid);
   memcpy(t->block, o->block, sizeof t->block);
@@ -742,10 +791,11 @@ static void accelTimeKeep(const Op *o, uint64_t cycles) {
   char path[700];
   snprintf(path, sizeof path, "%s/accel", cacheDir);
   mkdirs(path);
-  snprintf(path, sizeof path, "%s/accel/times.txt", cacheDir);
+  snprintf(path, sizeof path, "%s/accel/launch-times.txt", cacheDir);
   // One line, one append (O_APPEND): concurrent writers' lines do not interleave on a local filesystem.
   char line[600];
-  const int n = snprintf(line, sizeof line, "%s %d %u %u %u %u %u %u %u %u %u %u %llu\n", t->key, t->g, t->grid[0],
+  const int n = snprintf(line, sizeof line, "%s %016llx %d %u %u %u %u %u %u %u %u %u %u %llu\n", t->key,
+                         (unsigned long long)t->params, t->g, t->grid[0],
                          t->grid[1], t->grid[2], t->block[0], t->block[1], t->block[2], t->cluster[0], t->cluster[1],
                          t->cluster[2], t->smem, (unsigned long long)t->cycles);
   const int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
