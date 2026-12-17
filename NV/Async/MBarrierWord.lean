@@ -58,12 +58,11 @@ def faultMsg : MBarrier.Fault → String
   | .unobserved => "mbarrier: arrive-on before the previous phase was observed complete"
 
 /-- The new word after `op` on `old`. Behaviour the ISA leaves undefined is an error. `mbarrier.inval`
-leaves the word as it was: the object is no longer a barrier and its memory is the program's again
+leaves the barrier as it was (its decoded fields, encoded back): the object is no longer a barrier and its memory is the program's again
 (PTX ISA §9.7.13.15.11), and an A10 reads it back unchanged (examples/specs/sgxt_inval.cu natively: a
 barrier initialised for 3 arrivals reads 0x7ffffffd3ffffffd after its invalidation, its own encoding,
 which `encode` does not reproduce). -/
 def apply (op : MBarOp) (old : UInt64) : Except String UInt64 :=
-  if let .inval := op then .ok old else
   let b := decode old
   let r : Except MBarrier.Fault MBarrier := match op with
     | .init n p => if p % 2 = 0 then MBarrier.init n else (MBarrier.init n).map ({ · with phase := 1 })
