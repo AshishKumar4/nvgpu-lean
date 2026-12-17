@@ -288,11 +288,15 @@ private def ex2Ultra : OpRule :=
 end Blackwell
 
 open Blackwell in
-/-- The B300 (Blackwell Ultra): the B200 with Blackwell Ultra's documented differences; its SM
-count and clock the B200's (inferred). -/
+/-- The B300 (Blackwell Ultra): the B200 with Blackwell Ultra's documented differences and its own
+SM clock; its SM count the B200's (inferred). -/
 def b300 : Params := { b200 with
   name := "B300"
   target := ultraTarget
+  -- The SM clock nvidia-smi reported while each of the calibration package's benches ran on an NVIDIA B300
+  -- SXM6 AC (driver 620.70.10), and its maximum: every result's header.
+  clockMHz := measOn 2032 "measurements/b300/out/tcgen05.txt:1"
+    ""
   sms := inferred 148 "hgx-b200" "HGX B300 and HGX B200: FP32 600 TFLOPS, FP16/BF16 36 and FP8 72 PFLOPS sparse alike"
     ""
   -- First match wins (`Params.timingOf`): MUFU.EX2's rule ahead of MUFU's.

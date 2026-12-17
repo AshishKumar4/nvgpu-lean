@@ -396,6 +396,8 @@ part's target. -/
 def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
   let out (f : String) := s!"measurements/{part}/out/{f}.txt"
   let pf := out "pipes"
+  -- sync.cu's five wake_after lines (after trywait_limit), which it gained after the B200's run.
+  let wake := if part == "b200" then 0 else 5
   [bwStreamCase part] ++ bwL2tmaCases part ++ bwGpcsCases part ++ l2bwOn part part 148 mhz ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf part ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf part ++
   opbench "k_OP_IMAD" "j" 3 7 pf part ++ opbench "k_OP_IADD" "j" 3 10 pf part ++
   opbench "k_OP_LOP3" "j" 0x12345678 13 pf part ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf part ++
@@ -411,9 +413,10 @@ def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
    bwWord part "sync" 3 "mbarrier_cluster_oneway" "_Z12mbar_clusterPy" 2 32 [r] 0 "sync",
    bwWord part "sync" 4 "named_barrier_oneway" "_Z14named_pingpongPy" 1 64 [r] 0 "sync"] ++
   ([64, 128, 256, 512, 1024].zip [6, 7, 8, 9, 10]).map (fun (n, l) =>
-    bwWord part "sync" l "cycles" "_Z8cta_syncPy" 1 n [r] 0 "sync") ++
-  (List.range 10).map (fun kind => bwWord part "sync" (11 + kind) "per_iter" "_Z7op_costPyiPi" 1 1 [r, kind, g] kind "sync") ++
-  [bwWord part "sync" 21 "flag_hop_oneway_ns" "_Z13flag_pingpongPyPi" 2 32 [r, g] 0 "sync"] ++
+    bwWord part "sync" (l + wake) "cycles" "_Z8cta_syncPy" 1 n [r] 0 "sync") ++
+  (List.range 10).map (fun kind =>
+    bwWord part "sync" (11 + wake + kind) "per_iter" "_Z7op_costPyiPi" 1 1 [r, kind, g] kind "sync") ++
+  [bwWord part "sync" (21 + wake) "flag_hop_oneway_ns" "_Z13flag_pingpongPyPi" 2 32 [r, g] 0 "sync"] ++
   ([(16384, 3), (262144, 5), (4194304, 7)].flatMap fun (bytes, l) =>
     [chase bytes false "cold" l (out "mem") part, chase bytes false "warm" l (out "mem") part,
      chase bytes true "cold" (l + 1) (out "mem") part, chase bytes true "warm" (l + 1) (out "mem") part]) ++

@@ -12,7 +12,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `sms` | 148 | inferred | engine | `hgx-b200` HGX B300 and HGX B200: FP32 600 TFLOPS, FP16/BF16 36 and FP8 72 PFLOPS sparse alike |  |
 | `gpcSMs` | 10, 20, 20, 20, 20, 20, 20, 18 | measured | engine | `meas` measurements/b200/out/gpcs.txt |  |
 | `smsps` | 4 | documented | engine | `hopper-whitepaper` H100 SM key features: four SM sub-partitions (processing blocks) |  |
-| `clockMHz` | 1965 | published (B200) | engine | `jarmusch2025` §IV |  |
+| `clockMHz` | 2032 | measured | engine | `meas` measurements/b300/out/tcgen05.txt:1 |  |
 | `maxClusterCtas` | 16 | documented | engine | `blackwell-tuning` §1.4.1.2: B200 allows a nonportable cluster size of 16 |  |
 
 ## Occupancy limits

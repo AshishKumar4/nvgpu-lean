@@ -29,6 +29,7 @@ import NV.Formal.Cand
 import NV.Formal.TileLayout
 import NV.Formal.WgmmaData
 import NV.Formal.WgmmaShare
+import NV.Formal.Tcgen05Share
 import NV.Machine.Access
 import NV.Machine.Collective
 import NV.Machine.Effect
