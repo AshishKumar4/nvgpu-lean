@@ -1146,8 +1146,23 @@ static CUresult accelKernel(Op *o) {
   const int reuse = resOn() && !spilled;
   if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, reuse)) goto done;
   tp[1] = accelNow();
+  const double exported = tp[1] - tp[0];
+  // The kernel's lifted cubin first: a build lets the device lock go (`accelCubin`), and the other streams'
+  // launches and copies meanwhile change the device's memory, which the launch must read as it is after
+  // them. Its memory taken before the build (resident pages moved to the host's GPU, or a snapshot to run
+  // from and take back against) lost those writes: the launch read stale operands, and its pages taken
+  // back over their writes (receipt NVGL-mixed-check-b300-1: a read's sources mixed from stale rows,
+  // NaN cotangents, and plain XLA fusions differing from the simulator's run of the same memory).
+  accelPrebuild(f);
+  if (!accelCubin(f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
+    accelLiftFailed = 1;
+    goto done;
+  }
+  const double built = accelNow() - tp[1];
+  tp[1] = accelNow();
   if (spilled && !accelHostAll(0)) goto done;
   if (reuse) {
+    if (runCur[gcur]->se) runCur[gcur]->se->built = 1;
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which
     // then holds every page.
     if (!resStart() || !resCover(0, hi - lo, G.part->memBytes) || !resCover(1, mhi - mlo, MODULE_BYTES)) goto done;
@@ -1156,13 +1171,6 @@ static CUresult accelKernel(Op *o) {
         !resDrop(1))
       goto done;
     tp[2] = accelNow();
-    accelPrebuild(f);
-    if (!accelCubin(f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
-      accelLiftFailed = 1;
-      goto done;
-    }
-    if (runCur[gcur]->se) runCur[gcur]->se->built = 1;
-    tp[3] = accelNow();
     char req[1600];
     snprintf(req, sizeof req, "run %s %s %d %d", bin, dir, 2 * gcur, 2 * gcur + 1);
     // Pipelined: sent, its answer read when the harness is next asked anything (`accelServe`), its
@@ -1176,20 +1184,15 @@ static CUresult accelKernel(Op *o) {
     tp[4] = tp[5] = accelNow();
     if (getenv("NVGPU_LEAN_VERBOSE"))
       fprintf(stderr, "nvgpu-lean: accel %s (resident): export %.6f s, pages sent %.6f s, build %.6f s, sent %.6f s\n",
-              f->name, tp[1] - tp[0], tp[2] - tp[1], tp[3] - tp[2], tp[4] - tp[3]);
+              f->name, exported, tp[2] - tp[1], built, tp[4] - tp[2]);
     goto done;
   }
-  accelPrebuild(f);
+  tp[2] = accelNow();
   if (!(g = accelRead(lo, hi - lo)) || !(m = accelRead(mlo, mhi - mlo))) goto done;
   snprintf(path, sizeof path, "%s/global.bin", dir);
   if (!spill(path, lean_sarray_cptr(g), hi - lo)) goto done;
   snprintf(path, sizeof path, "%s/module.bin", dir);
   if (!spill(path, lean_sarray_cptr(m), mhi - mlo)) goto done;
-  tp[2] = accelNow();
-  if (!accelCubin(f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
-    accelLiftFailed = 1;
-    goto done;
-  }
   tp[3] = accelNow();
   char req[1600];
   snprintf(req, sizeof req, "%s %s", bin, dir);
@@ -1218,8 +1221,8 @@ static CUresult accelKernel(Op *o) {
   tp[5] = accelNow();
   if (getenv("NVGPU_LEAN_VERBOSE"))
     fprintf(stderr, "nvgpu-lean: accel %s: export %.3f s, memory out %.3f s (%.1f MB), build %.3f s, run %.3f s, "
-            "memory back %.3f s\n", f->name, tp[1] - tp[0], tp[2] - tp[1], (double)(hi - lo + mhi - mlo) / 1e6,
-            tp[3] - tp[2], tp[4] - tp[3], tp[5] - tp[4]);
+            "memory back %.3f s\n", f->name, exported, tp[3] - tp[2], (double)(hi - lo + mhi - mlo) / 1e6, built,
+            tp[4] - tp[3], tp[5] - tp[4]);
 done:
   if (g) lean_dec(g);
   if (m) lean_dec(m);
@@ -1236,6 +1239,22 @@ done:
 // the simulator's result as final.bin, which `tools/lift/lift-run` compares against); the
 // simulator's result is the one kept. Slow: it simulates every launch it checks.
 static CUresult accelChecked(Op *o) {
+  // The lifted cubin built before the memory is read: a build lets the device lock go (`accelCubin`), and
+  // the other streams' writes meanwhile belong in the memory both runs start from, not in the snapshot the
+  // run is compared with and taken back to (`accelKernel`).
+  if (!accelSimulated(o->f->name)) {
+    char dir[600], bin[700];
+    CUdeviceptr lo, hi, mlo, mhi;
+    if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, 0)) return CUDA_ERROR_LAUNCH_FAILED;
+    accelPrebuild(o->f);
+    const int built =
+        accelCubin(o->f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin);
+    accelRemove(dir);
+    if (!built) {
+      accelLiftFailed = 1;
+      return CUDA_ERROR_LAUNCH_FAILED;
+    }
+  }
   // Beside resident memory, that memory brought here first (`accelKernel` spills a checked kernel).
   if (resOn() && !accelHostAll(0)) return CUDA_ERROR_LAUNCH_FAILED;
   CUdeviceptr lo = gpuBase(gcur), hi = lo;
