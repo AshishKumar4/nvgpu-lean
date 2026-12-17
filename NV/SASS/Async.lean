@@ -587,7 +587,8 @@ in a pair of uniform registers: `UTCQMMA` is then `.kind::mxf8f6f4`, `UTCOMMA` `
 `::mxf4nvf4` (the same encoding; the descriptor's scale type tells UE4M3 from
 UE8M0), two factors a row, four with `.4X`. -/
 def utcmma (env : Env) (w : View) (i : Instr) : Except String Op := do
-  if i.mods.any (fun m => m != "2CTA" && m != "4X" && m != "WS") then throw s!"{i.mods.toList} is not modelled"
+  -- `.BLOCK16`: sm_103a's name for `.4X` (`.scale_vec::4X`, a scale factor every 16 elements; sm_100a's `.4X`).
+  if i.mods.any (fun m => m != "2CTA" && m != "4X" && m != "BLOCK16" && m != "WS") then throw s!"{i.mods.toList} is not modelled"
   let ws := i.hasMod "WS"
   let pair ← pairOf env i
   let ops := i.operands
@@ -607,7 +608,7 @@ def utcmma (env : Env) (w : View) (i : Instr) : Except String Op := do
     | o, s => throw s!"{o}{if s then " with scale factors" else ""} is not modelled"
   let word := (w.getUR ri.idx).toNat
   let (idesc, form) ← if kind.scaled then do
-      let (d, f) ← Tcgen05.IDesc.decodeScaled kind (if kind == .mxf8f6f4 then 1 else if i.hasMod "4X" then 4 else 2) word
+      let (d, f) ← Tcgen05.IDesc.decodeScaled kind (if kind == .mxf8f6f4 then 1 else if i.hasMod "4X" || i.hasMod "BLOCK16" then 4 else 2) word
       pure (d, some f)
     else pure (Tcgen05.IDesc.decode word, none)
   -- `UTCHMMA` is `.kind::tf32` when A's type code is TF32's.

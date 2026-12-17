@@ -37,7 +37,13 @@ def unsupported (e : IO.Error) : Option String :=
 def ptxFor (ptx : String) : IO String := do
   let a ← arch
   let text := (← IO.FS.readFile ptx).replace ".target sm_90a" s!".target {a}"
-  return text.replace ".target sm_90\n" s!".target {a}\n"
+  let text := text.replace ".target sm_90\n" s!".target {a}\n"
+  -- `sm_103a` takes PTX ISA 8.8 on (ptxas refuses an earlier `.version` for it), and the `sm_100a` files (tcgen05,
+  -- gather4) as its own: Blackwell Ultra has the B200's instructions.
+  if a == "sm_103a" then
+    let text := text.replace ".target sm_100a" ".target sm_103a"
+    return (List.range 8).foldl (fun t v => t.replace s!".version 8.{v}\n" ".version 8.8\n") text
+  return text
 
 /-- The kernels of a PTX file, compiled for the tests' target (`ptxFor`) and read back from
 `cuobjdump`. -/

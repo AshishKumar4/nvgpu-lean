@@ -395,6 +395,23 @@ __device__ inline uint32_t mufuEx2(uint32_t x) {
   return fmul32(true, scale, 0x3f800000u | mufuFrac(P, sum));
 }
 
+// `MUFU.EX2.F16` / `.F16x2`'s binary16 (Approx.ex2 .f16, inputs and results unflushed): 2^x correctly
+// rounded, through binary64's exp2, whose error (an ulp of binary64) could round otherwise only for an
+// input that close to a binary16 midpoint (none of the 65 536 is: the lift row's ex2h runs every one).
+__device__ inline uint32_t mufuEx2F16(uint32_t h) {
+  h &= 0xffffu;
+  if ((h & 0x7fffu) > 0x7c00u) return 0x7fffu;          // NaN: the canonical one
+  if ((h & 0x7fffu) == 0x7c00u) return h >> 15 ? 0u : 0x7c00u;
+  if ((h & 0x7fffu) == 0) return 0x3c00u;
+  const double x = (double)__half2float(__ushort_as_half((unsigned short)h));
+  return __half_as_ushort(__double2half(exp2(x)));
+}
+
+// Both halves of a packed pair, high and low (`MUFU.EX2.F16`, `.F16x2`).
+__device__ inline uint32_t mufuEx2H2(uint32_t x) {
+  return (mufuEx2F16(x >> 16) << 16) | mufuEx2F16(x & 0xffffu);
+}
+
 // `MUFU.TANH` (Approx.tanh): binary32 tanh correctly rounded, through binary64's tanh, whose error
 // (an ulp of binary64) can round otherwise only for an input that close to a binary32 midpoint.
 __device__ inline uint32_t mufuTanh(uint32_t x) {

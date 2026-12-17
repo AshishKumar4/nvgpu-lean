@@ -203,7 +203,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `POPC` | xu, every 8, latency 17 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 16 results per clock per SM |  |
 | `FLO` | xu, every 8, latency 17 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 16 results per clock per SM |  |
 | `BREV` | xu, every 8, latency 17 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 16 results per clock per SM |  |
-| `SHFL` | lsu, every 4, latency 23 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 32 results per clock per SM |  |
+| `SHFL` | lsu, every 4, latency 17 | inferred | engine | `meas` tests/diff/mmasp.ptx |  |
 | `MATCH` | lsu, every 8, latency 23 | inferred | engine | `analogy`  |  |
 | `REDUX` | lsu, every 8, latency 23 | inferred | engine | `cuda-guide-12.6` §5.4.1 Table 4: 16 results per clock per SM |  |
 | `LDL` | lsu, every 1, latency 32 | inferred (H800 PCIe) | engine | `luo2025` Table 3: L1 32.0 |  |

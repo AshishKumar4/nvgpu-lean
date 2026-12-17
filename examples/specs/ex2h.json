@@ -1,0 +1,5 @@
+{ "code": "ex2h.cu", "function": "ex2h", "grid": [128], "block": [256],
+  "buffers": [
+    { "name": "out", "bytes": 131072 },
+    { "name": "in", "bytes": 131072, "init": { "gen": "iota", "dtype": "u32", "start": 65536, "step": 131074 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }

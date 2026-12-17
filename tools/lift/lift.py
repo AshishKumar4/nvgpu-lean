@@ -1205,6 +1205,10 @@ def f_fsel(i):
 
 @form("MUFU")
 def f_mufu(i):
+    o = i["ops"]
+    if i["mods"] in (["EX2", "F16"], ["EX2", "F16x2"]):
+        # A packed binary16 pair's 2^x a half (Sem's MUFU: `.F16`, and sm_103a's `.F16x2`).
+        return wr(o[0], f"mufuEx2H2({hpair(o[1])})")
     fn = {"EX2": "mufuEx2", "RCP": "mufuRcp", "RSQ": "mufuRsq", "LG2": "mufuLg2", "SQRT": "mufuSqrt",
           "RCP64H": "mufuRcp64h", "RSQ64H": "mufuRsq64h", "TANH": "mufuTanh"}.get(i["mods"][0] if i["mods"] else "")
     if fn is None or len(i["mods"]) != 1:
@@ -2135,6 +2139,8 @@ def f_utchmma(i):
     # The kind: `.kind::f16` (and tf32), `::f8f6f4`, `::i8`; with scale factors `::mxf8f6f4` (UTCQMMA,
     # one factor a row) or `::mxf4`/`::mxf4nvf4` (UTCOMMA, two a row, four with `.4X`) (`utcmma`).
     kind = {"UTCHMMA": 0, "UTCQMMA": 1, "UTCIMMA": 2, "UTCOMMA": 4}[i["op"]]
+    # `.BLOCK16`: sm_103a's name for `.4X`.
+    mods = ["4X" if m == "BLOCK16" else m for m in mods]
     if [m for m in mods if m not in ("2CTA", "WS", "4X")] or ("4X" in mods and i["op"] != "UTCOMMA"):
         raise Lift(f"{i['op']} {mods}")
     ws = "WS" in mods

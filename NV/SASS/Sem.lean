@@ -1228,8 +1228,13 @@ def decodeFloat (d : Dec) : Option Run :=
     | _ => none
   | "MUFU" =>
     -- The special-function unit: `NV.Num.Mufu`'s bit-accurate model (inputs and results
-    -- flushed, as the `.ftz` forms). `SIN`/`COS` take the angle in turns.
-    let f16 := i.hasMod "F16"
+    -- flushed, as the `.ftz` forms). `SIN`/`COS` take the angle in turns. A half-precision form works on
+    -- a register's two binary16 halves: `.F16`, and sm_103a's `.F16x2` (`ex2.approx.f16x2` in one
+    -- instruction, where sm_100a issues two `.F16`), which read as the binary32 form took the pair for
+    -- one binary32 (a mixture's softmax on an emulated B300, receipt NVGL-mixed-accel-b300-1). Any other
+    -- form is not modelled.
+    let f16 := i.hasMod "F16" || i.hasMod "F16x2"
+    if (i.mods.extract 1 i.mods.size).any (fun m => m != "F16" && m != "F16x2") then none else
     let unit : Option (Nat → Nat) := match i.mods[0]? with
       | some "EX2" => some (if f16 then NV.Num.Approx.ex2 .f16 false else NV.Num.Approx.ex2 f32 true)
       | some "RCP" => some (NV.Num.Approx.rcp f32 true)
