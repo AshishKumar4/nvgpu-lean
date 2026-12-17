@@ -23,6 +23,8 @@ done
 lake exe sim examples/specs/tcgen05_gemm.json --gpu b200
 lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --functional
 lake exe sim examples/specs/tcgen05_pair.json --gpu b200
+# SGXT[.U32] against an A10's bfe, and SYNCS.CCTL.IV (Triton GEMM candidates XLA autotunes).
+lake exe sim examples/specs/sgxt_inval.json --gpu b200 --functional
 # ATOMS.POPC.INC (atomicAdd(&bin, 1), CUB's histograms): every lane adds one.
 lake exe sim examples/specs/popc_hist.json --gpu b200 --functional
 lake exe sim examples/specs/popc_hist.json --gpu h100
