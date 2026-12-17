@@ -67,6 +67,9 @@ SPECIAL = {
     "SR_LTMASK": "((1u << lane) - 1u)", "SR_EQMASK": "(1u << lane)",
     "SR_LEMASK": "(uint32_t)((2ull << lane) - 1ull)", "SR_GEMASK": "(~((1u << lane) - 1u))",
     "SR_GTMASK": "(uint32_t)~((2ull << lane) - 1ull)",
+    # The index of the per-cluster-size tables in constant bank 0 (`Exec`'s: 0, the launch's values at
+    # their first entries, which the lifted kernel reads from the same bank image).
+    "SR_CgaSize": "0u",
 }
 
 
@@ -707,10 +710,11 @@ def f_cs2r(i):
         READS_CLOCK = True
         src = "clock64()" if ops[1]["s"] == "SR_CLOCKLO" else "globaltimer()"
         return wr(ops[0], f"(uint32_t){src}") if "32" in i["mods"] else wr64(ops[0], f"(uint64_t){src}")
+    if "32" in i["mods"] and ops[1]["k"] == "name" and ops[1]["s"] in SPECIAL:
+        # `CS2R.32 Rd, SR_CgaSize` (a Mosaic GPU GEMM's cluster-size table index): one word, as S2R's.
+        return wr(ops[0], SPECIAL[ops[1]["s"]])
     if ops[1] != {"k": "name", "s": "SRZ"}:
         raise Lift("CS2R source")
-    if "32" in i["mods"]:
-        return wr(ops[0], "0u")
     return wr64(ops[0], "0ull")
 
 
