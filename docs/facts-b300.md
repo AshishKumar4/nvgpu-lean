@@ -75,7 +75,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 
 | fact | value | kind | role | source | note |
 |---|---|---|---|---|---|
-| `MUFU.EX2` | xu, every 4, latency 17 | inferred (H200) | engine | `nvidia-blackwell-ultra` Table 2: SFU EX2 |  |
+| `MUFU.EX2.F16x2` | xu, every 8, latency 18 | measured (H200) | engine | `meas` measurements/b300/out/pipes.txt:34 |  |
+| `MUFU.EX2` | xu, every 4, latency 14 | measured (H200) | engine | `meas` measurements/b300/out/pipes.txt:31 |  |
 | `FFMA` | fmalite, every 1, latency 4 | documented | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
 | `FADD` | fmalite, every 1, latency 4 | documented | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
 | `FMUL` | fmalite, every 1, latency 4 | documented | engine | `cuda-guide-12.6` §5.4.1 Table 4: 128 results per clock per SM |  |
@@ -371,10 +372,10 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 
 | fact | value | kind | role | source | note |
 |---|---|---|---|---|---|
-| `sync.mbarrierLatency` | 57 | measured | observed: bound input, not read by the engine | `meas`  |  |
-| `sync.clusterMbarrierLatency` | 380 | measured | observed: bound input, not read by the engine | `meas`  |  |
+| `sync.mbarrierLatency` | 63 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:2 |  |
+| `sync.clusterMbarrierLatency` | 332 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:3 |  |
 | `sync.clusterBarrierCycles` | 173 | inferred (H200) | engine | `meas-h200`  |  |
-| `sync.namedBarrierLatency` | 37 | measured | observed: bound input, not read by the engine | `meas`  |  |
+| `sync.namedBarrierLatency` | 36 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:4 |  |
 | `sync.barArriveCycles` | 10 | inferred | engine | `meas`  |  |
 | `sync.tryWaitLimit` | 1941 | measured | engine | `meas`  |  |
 | `sync.tryWaitWake` | 16 | inferred | engine | `meas`  |  |
@@ -383,16 +384,16 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `sync.fenceAcqRelCta` | 30 | measured | observed: bound input, not read by the engine | `meas`  |  |
 | `sync.fenceAcqRelGpu` | 275 | measured | observed: bound input, not read by the engine | `meas`  |  |
 | `sync.fenceScGpu` | 274 | measured | observed: bound input, not read by the engine | `meas`  |  |
-| `sync.fenceAcqRelSys` | 1710 | measured | observed: bound input, not read by the engine | `meas`  |  |
-| `sync.fenceCycles` | MEMBAR.ALL.CTA: 7, FENCE.VIEW.ASYNC.S: 15, MEMBAR.ALL.GPU: 259, MEMBAR.SC.GPU: 258, MEMBAR.ALL.SYS: 1694 | inferred | engine | `meas`  |  |
-| `sync.fenceDrainCycles` | MEMBAR.ALL.GPU: 259 after other requests, 750 after atomics, MEMBAR.SC.GPU: 258 after other requests, 750 after atomics | inferred (B200) | engine | `meas` b200/out/sync.txt:18 |  |
+| `sync.fenceAcqRelSys` | 3940 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:21 |  |
+| `sync.fenceCycles` | MEMBAR.ALL.CTA: 7, FENCE.VIEW.ASYNC.S: 15, MEMBAR.ALL.GPU: 259, MEMBAR.SC.GPU: 258, MEMBAR.ALL.SYS: 3924 | inferred | engine | `meas` b300/out/sync.txt:21 |  |
+| `sync.fenceDrainCycles` | MEMBAR.ALL.GPU: 259 after other requests, 457 after atomics, MEMBAR.SC.GPU: 258 after other requests, 457 after atomics | inferred | engine | `meas` b300/out/sync.txt:23 |  |
 | `sync.fenceAfterAccessCycles` |  | documented | engine | `ptx-isa-9.5` §9.7.13.4: membar/fence |  |
 | `sync.errbarCycles` | 0 | inferred | engine | `analogy`  |  |
-| `sync.redReleaseGpu` | 796 | measured | observed: bound input, not read by the engine | `meas`  |  |
-| `sync.atomAcqRelGpu` | 1662 | measured | observed: bound input, not read by the engine | `meas`  |  |
-| `sync.atomRelaxedGpu` | 886 | measured | observed: bound input, not read by the engine | `meas`  |  |
-| `sync.ldAcquireGpu` | 472 | measured | observed: bound input, not read by the engine | `meas`  |  |
-| `sync.flagHopPs` | 793000 | measured | observed: bound input, not read by the engine | `meas`  |  |
+| `sync.redReleaseGpu` | 499 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:22 |  |
+| `sync.atomAcqRelGpu` | 1021 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:23 |  |
+| `sync.atomRelaxedGpu` | 538 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:24 |  |
+| `sync.ldAcquireGpu` | 514 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:25 |  |
+| `sync.flagHopPs` | 471000 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:26 |  |
 | `sync.printfPs` | 23550000 | measured | engine | `meas`  |  |
 | `sync.printfLanePs` | 116000 | measured | engine | `meas`  |  |
 

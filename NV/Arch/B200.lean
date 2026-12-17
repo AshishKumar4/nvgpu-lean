@@ -275,14 +275,28 @@ namespace Blackwell
 def ultraTarget : Fact String :=
   doc "sm_103a" "ptx-isa-9.5" "§9.7.18 Target ISA notes: tcgen05 on sm_103a"
 
-/-- `MUFU.EX2` on Blackwell Ultra: twice Blackwell's rate. -/
+/-- `MUFU.EX2` on Blackwell Ultra: twice Blackwell's rate (`pipes.cu`'s mufu_ex2 on a B300, 16 warps:
+7.58 a cycle against the B200's 3.97) and three cycles sooner (14.2 against 17.2, one warp's chain). -/
 private def ex2Ultra : OpRule :=
   let r := (b200.ops.find? fun r => r.opcode == "MUFU" && r.mods.isEmpty).get!
   { r with mods := #["EX2"],
            timing := { r.timing with
-             value := { r.timing.value with interval := r.timing.value.interval / 2 }
-             kind := .inferred
-             source := { ref := "nvidia-blackwell-ultra", loc := "Table 2: SFU EX2" }
+             value := { r.timing.value with interval := r.timing.value.interval / 2, latency := 14 }
+             kind := .measured
+             source := { ref := "meas", loc := "measurements/b300/out/pipes.txt:31" }
+             note := "" } }
+
+/-- `MUFU.EX2.F16x2`, sm_103a's packed half-precision EX2 (`ex2.approx.f16x2` in one instruction, where
+sm_100a takes two): Blackwell's MUFU rate a packed pair and a cycle more than its own EX2 (`pipes.cu`'s
+mufu_ex2_f16x2 on a B300: 3.97 a cycle at 16 warps, 18.2 cycles one warp's chain). Ahead of `ex2Ultra`,
+whose modifiers it also has. -/
+private def ex2x2Ultra : OpRule :=
+  let r := (b200.ops.find? fun r => r.opcode == "MUFU" && r.mods.isEmpty).get!
+  { r with mods := #["EX2", "F16x2"],
+           timing := { r.timing with
+             value := { r.timing.value with latency := 18 }
+             kind := .measured
+             source := { ref := "meas", loc := "measurements/b300/out/pipes.txt:34" }
              note := "" } }
 
 end Blackwell
@@ -300,7 +314,28 @@ def b300 : Params := { b200 with
   sms := inferred 148 "hgx-b200" "HGX B300 and HGX B200: FP32 600 TFLOPS, FP16/BF16 36 and FP8 72 PFLOPS sparse alike"
     ""
   -- First match wins (`Params.timingOf`): MUFU.EX2's rule ahead of MUFU's.
-  ops := #[ex2Ultra] ++ b200.ops
+  ops := #[ex2x2Ultra, ex2Ultra] ++ b200.ops
+  -- `sync.cu` on the B300 (measurements/b300/out/sync.txt): the CTA's mbarrier hop slower, the cluster's
+  -- faster, the system fence over twice the B200's, and L2's atomics and releases sooner. Each fence's own
+  -- cycles are its iteration's less the loop's 123 (the B200's fence_acq_rel_sys 1833 against 1710).
+  sync := { b200.sync with
+    mbarrierLatency := measOn 63 "measurements/b300/out/sync.txt:2"
+    clusterMbarrierLatency := measOn 332 "measurements/b300/out/sync.txt:3"
+    namedBarrierLatency := measOn 36 "measurements/b300/out/sync.txt:4"
+    fenceAcqRelSys := measOn 3940 "measurements/b300/out/sync.txt:21"
+    fenceCycles := inferred [("MEMBAR.ALL.CTA", 7), ("FENCE.VIEW.ASYNC.S", 15), ("MEMBAR.ALL.GPU", 259),
+      ("MEMBAR.SC.GPU", 258), ("MEMBAR.ALL.SYS", 3924)] "meas" "b300/out/sync.txt:21"
+      ""
+    -- After an atomic: the acq_rel atomic (1021) less the relaxed one (538) and the invalidation (26, the
+    -- B200's).
+    fenceDrainCycles := inferred [("MEMBAR.ALL.GPU", 259, 457), ("MEMBAR.SC.GPU", 258, 457)] "meas"
+      "b300/out/sync.txt:23"
+      ""
+    redReleaseGpu := measOn 499 "measurements/b300/out/sync.txt:22"
+    atomAcqRelGpu := measOn 1021 "measurements/b300/out/sync.txt:23"
+    atomRelaxedGpu := measOn 538 "measurements/b300/out/sync.txt:24"
+    ldAcquireGpu := measOn 514 "measurements/b300/out/sync.txt:25"
+    flagHopPs := measOn 471000 "measurements/b300/out/sync.txt:26" }
   tensor := { b200.tensor with
     fmaPerCycleF64 := inferred 2 "hgx-b200" "HGX B300: FP64/FP64 Tensor Core 10 TFLOPS for eight GPUs"
       "" } }
