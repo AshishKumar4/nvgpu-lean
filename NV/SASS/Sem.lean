@@ -1755,6 +1755,8 @@ def decodeMem (d : Dec) : Option Run :=
     -- executing lane adds one, the unit counting the lanes at an address; it has no source operand,
     -- so `.inc`'s wrap bound (`atomicInc`) is not its meaning.
     let popcInc := i.hasMod "POPC" && i.hasMod "INC"
+    -- Another `.POPC` form (no source either) is not modelled: refused, not read as a source of 0.
+    if i.hasMod "POPC" && !popcInc then some d.fault else
     let aop ← if spin then some AtomOp.cas else if popcInc then some AtomOp.add else
       match i.mods.find? (["ADD", "MIN", "MAX", "INC", "DEC", "AND", "OR", "XOR", "EXCH",
       "CAS"].contains ·) with
