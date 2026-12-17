@@ -396,7 +396,6 @@ part's target. -/
 def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
   let out (f : String) := s!"measurements/{part}/out/{f}.txt"
   let pf := out "pipes"
-  let b200Word := bwWord part
   [bwStreamCase part] ++ bwL2tmaCases part ++ bwGpcsCases part ++ l2bwOn part part 148 mhz ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf part ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf part ++
   opbench "k_OP_IMAD" "j" 3 7 pf part ++ opbench "k_OP_IADD" "j" 3 10 pf part ++
   opbench "k_OP_LOP3" "j" 0x12345678 13 pf part ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf part ++
@@ -406,47 +405,47 @@ def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
   opbench "k_OP_RCP" "f" 0x3fc00000 37 pf part ++ opbench "k_OP_CVT" "j" 0x3f800000 40 pf part ++
   pipes "_Z5k_mixPyj" "_Z5k_mixPyj" 3 16 16 43 pf part ++
   (pipes "_Z6k_hmmaILi1EEvPy" "_Z6k_hmmaILi4EEvPy" 0 1 4 46 pf part) ++
-  [b200Word "mem" 1 "cycles" "_Z12chase_sharedPy" 2 32 [r] 0 "mem",
-   b200Word "mem" 2 "cycles" "_Z12chase_sharedPy" 2 32 [r] 1 "mem",
-   b200Word "sync" 2 "mbarrier_cta_oneway" "_Z13mbar_pingpongPy" 1 64 [r] 0 "sync",
-   b200Word "sync" 3 "mbarrier_cluster_oneway" "_Z12mbar_clusterPy" 2 32 [r] 0 "sync",
-   b200Word "sync" 4 "named_barrier_oneway" "_Z14named_pingpongPy" 1 64 [r] 0 "sync"] ++
+  [bwWord part "mem" 1 "cycles" "_Z12chase_sharedPy" 2 32 [r] 0 "mem",
+   bwWord part "mem" 2 "cycles" "_Z12chase_sharedPy" 2 32 [r] 1 "mem",
+   bwWord part "sync" 2 "mbarrier_cta_oneway" "_Z13mbar_pingpongPy" 1 64 [r] 0 "sync",
+   bwWord part "sync" 3 "mbarrier_cluster_oneway" "_Z12mbar_clusterPy" 2 32 [r] 0 "sync",
+   bwWord part "sync" 4 "named_barrier_oneway" "_Z14named_pingpongPy" 1 64 [r] 0 "sync"] ++
   ([64, 128, 256, 512, 1024].zip [6, 7, 8, 9, 10]).map (fun (n, l) =>
-    b200Word "sync" l "cycles" "_Z8cta_syncPy" 1 n [r] 0 "sync") ++
-  (List.range 10).map (fun kind => b200Word "sync" (11 + kind) "per_iter" "_Z7op_costPyiPi" 1 1 [r, kind, g] kind "sync") ++
-  [b200Word "sync" 21 "flag_hop_oneway_ns" "_Z13flag_pingpongPyPi" 2 32 [r, g] 0 "sync"] ++
+    bwWord part "sync" l "cycles" "_Z8cta_syncPy" 1 n [r] 0 "sync") ++
+  (List.range 10).map (fun kind => bwWord part "sync" (11 + kind) "per_iter" "_Z7op_costPyiPi" 1 1 [r, kind, g] kind "sync") ++
+  [bwWord part "sync" 21 "flag_hop_oneway_ns" "_Z13flag_pingpongPyPi" 2 32 [r, g] 0 "sync"] ++
   ([(16384, 3), (262144, 5), (4194304, 7)].flatMap fun (bytes, l) =>
     [chase bytes false "cold" l (out "mem") part, chase bytes false "warm" l (out "mem") part,
      chase bytes true "cold" (l + 1) (out "mem") part, chase bytes true "warm" (l + 1) (out "mem") part]) ++
   ([(1024, 1), (4096, 2), (16384, 3), (36864, 4), (65536, 5)].flatMap fun (n, l) =>
     [("cold", 0), ("l2", 1)].map fun (key, i) =>
-      b200Word "tma" l key "_Z8one_copyPKcjPy" 1 32 [r + 4096, n, r] i "tma" n (n + 8192)) ++
+      bwWord part "tma" l key "_Z8one_copyPKcjPy" 1 32 [r + 4096, n, r] i "tma" n (n + 8192)) ++
   ([1, 2, 4, 8, 16, 32, 64, 128, 256].zipIdx.map fun (kb, i) =>
-    b200Word "icache" (1 + 6 * i) "warm" s!"_Z3runILi{16 * kb}ELi1EEvPfPyffiPK6float4m" 1 64
+    bwWord part "icache" (1 + 6 * i) "warm" s!"_Z3runILi{16 * kb}ELi1EEvPfPyffiPK6float4m" 1 64
       [g, r, 0x3f800000, 0x3f7fbe77, 0, g + 64, 0] 1 "icache") ++
   -- tcgen05.cu: one `kind::f16` MMA of M 128, N 64/128/256, issue to its commit's completion
   -- (median of 64), and 64 back to back; the allocator's and tensor memory's moves.
   ([(64, 1), (128, 3), (256, 5)].flatMap fun (n, l) =>
-    [b200Word "b200/bench/tcgen05" l s!"mma_lat_{n}" s!"_Z3mmaILi{n}EEvPm" 1 128 [r] 0 "tcgen05",
-     b200Word "b200/bench/tcgen05" (l + 1) s!"mma_rate_{n}" s!"_Z3mmaILi{n}EEvPm" 1 128 [r] 1 "tcgen05"]) ++
+    [bwWord part "b200/bench/tcgen05" l s!"mma_lat_{n}" s!"_Z3mmaILi{n}EEvPm" 1 128 [r] 0 "tcgen05",
+     bwWord part "b200/bench/tcgen05" (l + 1) s!"mma_rate_{n}" s!"_Z3mmaILi{n}EEvPm" 1 128 [r] 1 "tcgen05"]) ++
   ([("alloc", 7), ("dealloc", 8), ("ld_lat_x1", 9), ("ld_lat_x8", 10), ("st_lat_x1", 11), ("st_lat_x8", 12),
     ("ld_chain_x1", 13)].zipIdx.map
-    fun ((key, l), i) => b200Word "b200/bench/tcgen05" l key "_Z5movesPmPj" 1 32 [r, g] i "tcgen05") ++
+    fun ((key, l), i) => bwWord part "b200/bench/tcgen05" l key "_Z5movesPmPj" 1 32 [r, g] i "tcgen05") ++
   -- A group of 16 MMAs of M x N x 16, its commit, the wait and a tcgen05.ld 16x256b.x4 (median of
   -- 16), and the rate at that shape: the chain a GDN recurrence runs between products and arithmetic;
   -- its operands interleaved (lines 14-19) and in the 128-byte swizzle (20-25).
   ([(64, 64, 14), (128, 64, 16), (128, 128, 18)].flatMap fun (m, n, l) =>
     [(0, ""), (1, "sw128_")].flatMap fun (sw, tag) =>
       let k := s!"_Z5groupILi{m}ELi{n}ELi{sw}EEvPmPj"
-      [b200Word "b200/bench/tcgen05" (l + 6 * sw) s!"group_lat_{tag}{m}_{n}" k 1 128 [r, g] 0 "tcgen05",
-       b200Word "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"]) ++
+      [bwWord part "b200/bench/tcgen05" (l + 6 * sw) s!"group_lat_{tag}{m}_{n}" k 1 128 [r, g] 0 "tcgen05",
+       bwWord part "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"]) ++
   -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing; its progress
   -- words (`post`) in the flag page.
   -- Lines 10-15: the same in the 128-byte swizzle (after the three status lines).
   ([(64, 1), (128, 3), (256, 5)].flatMap fun (n, l) => [(0, "", 0), (1, "sw128_", 9)].flatMap fun (sw, tag, off) =>
     let k := s!"_Z4pairILi{n}ELi{sw}EEvPmPVj"
-    [b200Word "b200/bench/tcgen05_pair" (l + off) s!"pair_lat_{tag}{n}" k 2 128 [r, g] 0 "tcgen05_pair",
-     b200Word "b200/bench/tcgen05_pair" (l + off + 1) s!"pair_rate_{tag}{n}" k 2 128 [r, g] 1 "tcgen05_pair"])
+    [bwWord part "b200/bench/tcgen05_pair" (l + off) s!"pair_lat_{tag}{n}" k 2 128 [r, g] 0 "tcgen05_pair",
+     bwWord part "b200/bench/tcgen05_pair" (l + off + 1) s!"pair_rate_{tag}{n}" k 2 128 [r, g] 1 "tcgen05_pair"])
 where
   r := resultBase.toNat
   g := flagBase.toNat
