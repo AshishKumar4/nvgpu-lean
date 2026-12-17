@@ -18,16 +18,18 @@
 set -eu
 if [ "${1:-}" = --package ]; then
   # The calibration package: the manifest, each bench built as the cases' flags say, and this script.
+  # `--package FILE PART`: the cases of PART alone (the files under measurements/PART/), for one part's window.
   # A machine without a GPU driver links the benches against the emulated driver's libcuda.so.1
   # (tools/cudadev/build.sh's; LIBCUDA_DIR), whose every entry point the real one has: they load the
   # real driver where they run.
-  out=${2:?usage: measurements/run.sh --package FILE}
+  out=${2:?usage: measurements/run.sh --package FILE [PART]}
+  only=${3:-}
   nvcc=${NVCC:-nvcc}
   stub=${LIBCUDA_DIR:-.lake/build/cudadev}
   pkg=$(mktemp -d)
   trap 'rm -rf "$pkg"' EXIT
   mkdir -p "$pkg/calibration"
-  lake exe calibrate --manifest > "$pkg/calibration/manifest"
+  lake exe calibrate --manifest | awk -v p="$only/" 'p == "/" || index($1, p) == 1' > "$pkg/calibration/manifest"
   while read -r file src arch flags; do
     bin="$pkg/calibration/$(basename "$src" .cu)-$arch"
     flags=$(echo $flags | sed 's/-arch=sm_\([0-9]*a\)/-gencode arch=compute_\1,code=sm_\1/')

@@ -206,10 +206,10 @@ def pipes3Cases : List Case :=
 /-- `b200/bench/pairs.cu` on the B200 (`measurements/b200/out/pairs.txt`, three lines an opcode): the
 latency and issue rate, as `pipes.cu` measures them, of sm_100a's paired binary32 instructions FFMA2,
 FADD2 and FMUL2, their seed a register pair (`y`). -/
-def b200PairsCases : List Case :=
+def bwPairsCases (part : String) : List Case :=
   [("k_OP_FFMA2", 0x3f8003473f800347), ("k_OP_FADD2", 0x3f8003473f800347),
    ("k_OP_FMUL2", 0x3f8003473f800347)].zipIdx.flatMap fun ((stem, seed), i) =>
-    opbench stem "y" seed (1 + 3 * i) "measurements/b200/out/pairs.txt" "b200" "b200/bench/pairs"
+    opbench stem "y" seed (1 + 3 * i) s!"measurements/{part}/out/pairs.txt" part "b200/bench/pairs"
 
 /-- One warp's global store rate (`stores.cu`), measured on `part` at `out`'s lines 1–4: one lane
 and 32, 8 bytes and 4 per lane, cycles per store. -/
@@ -330,10 +330,10 @@ def tmaTensorCases : List Case :=
             [w / 32, k, if ro then 1 else 0, resultBase.toNat] 1 (bytes := 4096 + (4 <<< 20))
           return r[0]!.toFloat }
 
-/-- `word` on the B200's output `measurements/b200/out/<file>.txt`. -/
-def b200Word (bench : String) (line : Nat) (key kname : String) (grid threads : Nat) (args : List Nat)
+/-- `word` on a Blackwell part's output `measurements/<part>/out/<file>.txt`. -/
+def bwWord (part bench : String) (line : Nat) (key kname : String) (grid threads : Nat) (args : List Nat)
     (i : Nat) (file : String) (dynShared := 0) (bytes := 8192) : Case :=
-  word bench line key kname grid threads args i s!"{file}.txt" dynShared bytes "b200" "b200"
+  word bench line key kname grid threads args i s!"{file}.txt" dynShared bytes part part
 
 /-- `b200/bench/l2tma.cu` on the B200 (`measurements/b200/out/l2tma.txt`): every CTA streaming 2 MB out of
 its own 256 KB of an L2-resident buffer through a ring of 16 KB bulk copies, one CTA, 19 (about a GPC), one
@@ -341,12 +341,12 @@ an SM and two an SM, at four and eight copies in flight (lines 1-8); then cluste
 link alone) and seven (lines 9, 10). The L2's TMA bandwidth to the SMs, each SM's and each GPC link's share,
 the path a tcgen05 GEMM's operands take. GB/s from the first CTA's start to the last's end (the global
 timer); the first pass (warming the windows into the L2) is run as the bench runs it. -/
-def b200L2tmaCases : List Case :=
+def bwL2tmaCases (part : String) : List Case :=
   let rows := ([1, 19, 148, 296].zipIdx.flatMap fun (ctas, i) => [4, 8].zipIdx.map fun (slots, j) =>
       (1 + 2 * i + j, ctas, slots, 1)) ++ [(9, 16, 8, 16), (10, 112, 8, 16)]
   rows.map fun (line, ctas, slots, cluster) =>
-    { out := s!"measurements/b200/out/l2tma.txt:{line}", key := "gbps", bench := "b200/bench/l2tma",
-      part := "b200", tolerance := 0.07
+    { out := s!"measurements/{part}/out/l2tma.txt:{line}", key := "gbps", bench := "b200/bench/l2tma",
+      part, tolerance := 0.07
       run := fun p ks => do
         let k ← kernel ks "_Z8l2streamPKcmmjiPy"
         let (window, total, slot) := (262144, 2097152, 16384)
@@ -370,17 +370,17 @@ def b200L2tmaCases : List Case :=
 /-- `b200/bench/gpcs.cu` on the B200 (`measurements/b200/out/gpcs.txt`): the most clusters of 1 to 16 CTAs,
 one an SM, resident at once (`cudaOccupancyMaxActiveClusters`). A cluster runs in one GPC (the engine's
 placement), so the model's count is the sum over its GPCs of floor(SMs / size): the layout itself, exactly. -/
-def b200GpcsCases : List Case :=
+def bwGpcsCases (part : String) : List Case :=
   (List.range 16).map fun i =>
-    { out := s!"measurements/b200/out/gpcs.txt:{i + 1}", key := "clusters", bench := "b200/bench/gpcs",
-      part := "b200", tolerance := 0
+    { out := s!"measurements/{part}/out/gpcs.txt:{i + 1}", key := "clusters", bench := "b200/bench/gpcs",
+      part, tolerance := 0
       run := fun p _ => .ok (Float.ofNat (p.gpcSMs.value.foldl (fun n g => n + g / (i + 1)) 0)) }
 
 /-- `tma.cu`'s stream on the B200 (`measurements/b200/out/tma.txt:16`): 132 CTAs each streaming its
 share through a ring of six 16 KB TMA copies, terabytes a second over the slowest CTA; the model's
 CTAs stream 1 MB each (the bench's 2 GB / 132 takes hours), so its ramp weighs more. -/
-def b200StreamCase : Case :=
-  { out := "measurements/b200/out/tma.txt:16", key := "tbps", bench := "tma", part := "b200",
+def bwStreamCase (part : String) : Case :=
+  { out := s!"measurements/{part}/out/tma.txt:16", key := "tbps", bench := "tma", part,
     tolerance := 0.1
     run := fun p ks => do
       let (ctas, perCta, slot, slots) := (132, 1048576, 16384, 6)
@@ -390,20 +390,22 @@ def b200StreamCase : Case :=
       let ns := (Array.range ctas).map fun i => r[2 * i]!
       return (ctas * perCta).toFloat / (ns.foldl max 0).toFloat / 1000 }
 
-/-- The B200's runs of the same benches (`measurements/b200/out/`, one file per bench, SM clock
-1965 MHz), and of its own `tcgen05.cu`. -/
-def b200Cases : List Case :=
-  let out (f : String) := s!"measurements/b200/out/{f}.txt"
+/-- A Blackwell part's runs of the same benches (`measurements/<part>/out/`, one file per bench; the B200's
+at an SM clock of 1965 MHz, `mhz`), and of the B200's own `tcgen05.cu` and `tcgen05_pair.cu`, built for the
+part's target. -/
+def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
+  let out (f : String) := s!"measurements/{part}/out/{f}.txt"
   let pf := out "pipes"
-  [b200StreamCase] ++ b200L2tmaCases ++ b200GpcsCases ++ l2bwOn "b200" "b200" 148 (some 1965) ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf "b200" ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf "b200" ++
-  opbench "k_OP_IMAD" "j" 3 7 pf "b200" ++ opbench "k_OP_IADD" "j" 3 10 pf "b200" ++
-  opbench "k_OP_LOP3" "j" 0x12345678 13 pf "b200" ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf "b200" ++
-  opbench "k_OP_PRMT" "j" 0x12345678 19 pf "b200" ++ opbench "k_OP_HFMA2" "j" 0x3c003c00 22 pf "b200" ++
-  opbench "k_OP_BMUL2" "j" 0x3f803f80 25 pf "b200" ++ opbench "k_OP_BFMA2" "j" 0x3f803f80 28 pf "b200" ++
-  opbench "k_OP_EX2" "f" 0x3f000000 31 pf "b200" ++ opbench "k_OP_EX2H" "j" 0x38003800 34 pf "b200" ++
-  opbench "k_OP_RCP" "f" 0x3fc00000 37 pf "b200" ++ opbench "k_OP_CVT" "j" 0x3f800000 40 pf "b200" ++
-  pipes "_Z5k_mixPyj" "_Z5k_mixPyj" 3 16 16 43 pf "b200" ++
-  (pipes "_Z6k_hmmaILi1EEvPy" "_Z6k_hmmaILi4EEvPy" 0 1 4 46 pf "b200") ++
+  let b200Word := bwWord part
+  [bwStreamCase part] ++ bwL2tmaCases part ++ bwGpcsCases part ++ l2bwOn part part 148 mhz ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf part ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf part ++
+  opbench "k_OP_IMAD" "j" 3 7 pf part ++ opbench "k_OP_IADD" "j" 3 10 pf part ++
+  opbench "k_OP_LOP3" "j" 0x12345678 13 pf part ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf part ++
+  opbench "k_OP_PRMT" "j" 0x12345678 19 pf part ++ opbench "k_OP_HFMA2" "j" 0x3c003c00 22 pf part ++
+  opbench "k_OP_BMUL2" "j" 0x3f803f80 25 pf part ++ opbench "k_OP_BFMA2" "j" 0x3f803f80 28 pf part ++
+  opbench "k_OP_EX2" "f" 0x3f000000 31 pf part ++ opbench "k_OP_EX2H" "j" 0x38003800 34 pf part ++
+  opbench "k_OP_RCP" "f" 0x3fc00000 37 pf part ++ opbench "k_OP_CVT" "j" 0x3f800000 40 pf part ++
+  pipes "_Z5k_mixPyj" "_Z5k_mixPyj" 3 16 16 43 pf part ++
+  (pipes "_Z6k_hmmaILi1EEvPy" "_Z6k_hmmaILi4EEvPy" 0 1 4 46 pf part) ++
   [b200Word "mem" 1 "cycles" "_Z12chase_sharedPy" 2 32 [r] 0 "mem",
    b200Word "mem" 2 "cycles" "_Z12chase_sharedPy" 2 32 [r] 1 "mem",
    b200Word "sync" 2 "mbarrier_cta_oneway" "_Z13mbar_pingpongPy" 1 64 [r] 0 "sync",
@@ -414,8 +416,8 @@ def b200Cases : List Case :=
   (List.range 10).map (fun kind => b200Word "sync" (11 + kind) "per_iter" "_Z7op_costPyiPi" 1 1 [r, kind, g] kind "sync") ++
   [b200Word "sync" 21 "flag_hop_oneway_ns" "_Z13flag_pingpongPyPi" 2 32 [r, g] 0 "sync"] ++
   ([(16384, 3), (262144, 5), (4194304, 7)].flatMap fun (bytes, l) =>
-    [chase bytes false "cold" l (out "mem") "b200", chase bytes false "warm" l (out "mem") "b200",
-     chase bytes true "cold" (l + 1) (out "mem") "b200", chase bytes true "warm" (l + 1) (out "mem") "b200"]) ++
+    [chase bytes false "cold" l (out "mem") part, chase bytes false "warm" l (out "mem") part,
+     chase bytes true "cold" (l + 1) (out "mem") part, chase bytes true "warm" (l + 1) (out "mem") part]) ++
   ([(1024, 1), (4096, 2), (16384, 3), (36864, 4), (65536, 5)].flatMap fun (n, l) =>
     [("cold", 0), ("l2", 1)].map fun (key, i) =>
       b200Word "tma" l key "_Z8one_copyPKcjPy" 1 32 [r + 4096, n, r] i "tma" n (n + 8192)) ++
@@ -455,10 +457,10 @@ the bench runs them: the kernel once (its module loaded, its code into L2), 132 
 first pass is the cold one. `src=hbm`: the bench flushes the L2 before and after the displacement,
 so the measured run finds the L2 empty and its code comes from DRAM (a fresh machine would not do:
 a module's first launch loads its code through the L2, `MemSys.loadCode`). Cycles of the first pass. -/
-def b200IcacheColdCases : List Case :=
+def bwIcacheColdCases (part : String) : List Case :=
   ([1, 2, 4, 8, 16, 32, 64, 128, 256].zipIdx).flatMap fun (kb, i) =>
     [("hbm", 1 + 6 * i), ("l2", 2 + 6 * i)].map fun (src, line) =>
-      { out := s!"measurements/b200/out/icache.txt:{line}", key := "cold", bench := "icache", part := "b200"
+      { out := s!"measurements/{part}/out/icache.txt:{line}", key := "cold", bench := "icache", part
         run := fun p ks => do
           let call (k : Kernel) (grid threads : Nat) (args : List Nat) (g : Store) : Launch := Id.run do
             let mut params := ByteArray.mk (Array.replicate k.paramBytes 0)
@@ -1355,7 +1357,10 @@ def rtxpro6000Cases : List Case :=
   icache2On "rtxpro6000" "rtxpro6000" 2280 0 ++ deplatCases
 
 def cases : List Case :=
-  rtxpro6000Cases ++ b200Cases ++ b200IcacheColdCases ++ b200PairsCases ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
+  rtxpro6000Cases ++ blackwellCases "b200" (some 1965) ++ bwIcacheColdCases "b200" ++ bwPairsCases "b200" ++
+  -- The B300's runs of the same benches (`measurements/b300/out/`, `measurements/run.sh b300`), at the
+  -- clock its part states.
+  blackwellCases "b300" none ++ bwIcacheColdCases "b300" ++ bwPairsCases "b300" ++ a100SyncCases ++ tmaTensorCases ++ wgmmaCases ++ wgaluCases ++ wgissueCases ++ wgqueueCases ++ pingpongCases ++ pingpong3Cases ++ pingpong4Cases ++ tmald2Cases ++ pipes2Cases ++ pipes3Cases ++ wgldsCases ++ wgmioCases ++ wgbraCases ++ wgs2rCases ++ wgjumpCases ++ wgjumpA100Cases ++ brxCases ++ uldcCases ++ brx2Cases ++ orderCases ++ ldlatCases [("a100-sxm4-40gb", "a100-40", 1095), ("gh200", "h200", gh200ClockMHz)] ++ fairCases ++ tlbtmaCases ++ coldburstCases ++ dramloadCases ++ dramqCases ++ schedCases ++ fa3proCases ++ fa3pro2Cases ++ fencestartCases ++ gpcburstCases ++ gh200ChaseCases ++ constcoldCases ++ icache132Cases ++ icache2Cases ++ wgl2latCases ++ l2partCases ++ tryWaitCases ++ storeCases "a100-40" "a100-sxm4-40gb" ++ storeCases "h200" "gh200" ++ tmaStoreCases ++
   tmaStoreGridCases ++ l2bwCases ++
   opbench "k_OP_FFMA" "f" 0x3f800347 36 ++ opbench "k_OP_FADD" "f" 0x3f800347 39 ++
   opbench "k_OP_IMAD" "j" 3 42 ++ opbench "k_OP_IADD" "j" 3 45 ++
