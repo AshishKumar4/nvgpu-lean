@@ -294,6 +294,39 @@ static int xlaDelayKernel(const char *name) {
   return strstr(name, "stream_executor") && strstr(name, "DelayKernel") && strstr(name, "GpuSemaphoreState");
 }
 
+// NVGPU_LEAN_CAPTURE=NAME[,NAME…] with NVGPU_LEAN_CAPTURE_DIR: each launch of a kernel whose name holds one
+// of the names written there before it runs (`nvgpu_launch_capture`: DIR/<n>-<kernel>.nvcap, n counting this
+// process's captures), for `lake exe replay` to time alone; the launch itself runs in the simulator,
+// functional (untimed), and keeps no time for its shape.
+static int captureOf(const char *name) { return nameListed(getenv("NVGPU_LEAN_CAPTURE"), name); }
+
+static int captures;
+
+static CUresult captureLaunch(Op *o) {
+  const char *dir = getenv("NVGPU_LEAN_CAPTURE_DIR");
+  if (!dir || !*dir) {
+    note("%s: NVGPU_LEAN_CAPTURE without NVGPU_LEAN_CAPTURE_DIR", o->f->name);
+    return CUDA_ERROR_LAUNCH_FAILED;
+  }
+  if (ngpus > 1) {
+    note("%s: a capture is of one device's launch, not a mesh's", o->f->name);
+    return CUDA_ERROR_LAUNCH_FAILED;
+  }
+  char path[1024];
+  snprintf(path, sizeof path, "%s/%d-%.200s.nvcap", dir, captures++, o->f->name);
+  lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);
+  memcpy(lean_sarray_cptr(pb), o->params, o->paramBytes);
+  lean_object *msg = ioValue(nvgpu_launch_capture(lend(), (uint32_t)o->f->k[gcur], o->grid[0], o->grid[1],
+                                                  o->grid[2], o->block[0], o->block[1], o->block[2], o->cluster[0],
+                                                  o->cluster[1], o->cluster[2], o->smem, pb, lean_mk_string(path),
+                                                  lean_io_mk_world()));
+  const int ok = msg && lean_string_size(msg) == 1;
+  if (!ok) note("%s: capture to %s failed: %s", o->f->name, path, msg ? lean_string_cstr(msg) : lastError);
+  else if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s: captured to %s\n", o->f->name, path);
+  if (msg) lean_dec(msg);
+  return ok ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
+}
+
 static CUresult runKernel(Op *o) {
   CUfunction f = o->f;
   if (xlaDelayKernel(f->name)) {
@@ -324,14 +357,15 @@ static CUresult runKernel(Op *o) {
   // simulator runs it, from the memory the accelerated launches left.
   // Preparing (`accelPreparing`): every launch simulated, its kernel lifted and compiled.
   uint64_t cycles = 0;
-  const int functional = functionalFor(f->name);
+  const int capturing = captureOf(f->name);
+  const int functional = capturing || functionalFor(f->name);
   uint8_t flags = (functional ? LAUNCH_FUNCTIONAL : 0) | (o->programmatic ? LAUNCH_PROGRAMMATIC : 0);
   // A timed launch's gap before its first CTA, which a programmatic launch overlaps with the kernel
   // before it (`Device.launchStart`); an accelerated launch's kept time leaves it out.
   uint64_t start = G.lean && !functional && !o->programmatic ? nvgpu_device_launch_start(lend()) : 0;
   int preparing = accelPreparing();
   int timed = accelArch() && !functional && !preparing && accelTimeOf(o, &cycles);
-  int simulated = !accelArch() || preparing || (!functional && !timed);
+  int simulated = !accelArch() || preparing || capturing || (!functional && !timed);
   // NVGPU_LEAN_ACCEL_NOSIM=1: an accelerated timed run simulates nothing; a shape without a kept time
   // (`accelTimeOf`) fails its launch.
   if (r == CUDA_SUCCESS && simulated && accelArch() && !preparing && getenv("NVGPU_LEAN_ACCEL_NOSIM") &&
@@ -361,6 +395,7 @@ static CUresult runKernel(Op *o) {
     if (getenv("NVGPU_LEAN_VERBOSE"))
       fprintf(stderr, "nvgpu-lean: %s: pulled the host GPU's pages in %.3f s\n", o->f->name, accelNow() - pull0);
   }
+  if (r == CUDA_SUCCESS && capturing) r = captureLaunch(o);
   if (r != CUDA_SUCCESS || !simulated)
     ;
   else if (ngpus > 1) {

@@ -81,4 +81,13 @@ NVGPU_LEAN_GPU=rtxpro6000 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-refused "$dir
 if NVGPU_LEAN_GPU=a100-80 NVGPU_LEAN_CUDA=$cuda "$dir/vectoradd-sm_90a" 2>/dev/null; then
   echo "an sm_90a program ran on an sm_80 part"; exit 1
 fi
+# A capture (NVGPU_LEAN_CAPTURE): the program right with its kernel captured, and the capture replayed alone
+# (`lake exe replay`) taking the cycles the timed program's launch took (its one launch, on a fresh machine).
+mkdir -p "$dir/capture" && rm -f "$dir/capture"/*.nvcap
+NVGPU_LEAN_GPU=b200 NVGPU_LEAN_CUDA=$cuda NVGPU_LEAN_CAPTURE=vectorAdd NVGPU_LEAN_CAPTURE_DIR="$dir/capture" \
+  "$dir/vectoradd-sm_100a" > /dev/null
+timed=$(NVGPU_LEAN_GPU=b200 NVGPU_LEAN_CUDA=$cuda NVGPU_LEAN_TIMED=1 NVGPU_LEAN_VERBOSE=1 "$dir/vectoradd-sm_100a" 2>&1 |
+  sed -n 's/.*launch of .*vectorAdd.* \([0-9]*\) device cycles (simulated)$/\1/p')
+replayed=$(cd "$root" && lake exe replay "$dir"/capture/0-*vectorAdd*.nvcap | sed -n 's/.*: \([0-9]*\) device cycles, .*/\1/p')
+[ -n "$timed" ] && [ "$timed" = "$replayed" ] || { echo "capture: replayed $replayed cycles, timed $timed"; exit 1; }
 echo "device checks: ok"

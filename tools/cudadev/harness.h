@@ -310,19 +310,7 @@ static struct {
 } res;
 
 // Whether `name` holds one of the comma-separated substrings of environment variable `var`.
-static int accelListed(const char *var, const char *name) {
-  const char *list = getenv(var);
-  for (const char *p = list; p && *p;) {
-    size_t n = strcspn(p, ",");
-    if (n > 0) {
-      char part[256];
-      snprintf(part, sizeof part, "%.*s", (int)(n < 255 ? n : 255), p);
-      if (strstr(name, part)) return 1;
-    }
-    p += n + (p[n] == ',');
-  }
-  return 0;
-}
+static int accelListed(const char *var, const char *name) { return nameListed(getenv(var), name); }
 
 // NVGPU_LEAN_ACCEL_SPILL=1: every launch run from its memory spilled to files (global.bin, module.bin),
 // which a failed launch's directory keeps; else comma-separated substrings naming the kernels run so,

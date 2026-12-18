@@ -73,6 +73,10 @@ extern lean_object *nvgpu_launch(lean_obj_arg d, uint32_t k, uint32_t gx, uint32
                                  uint32_t cz, uint32_t smem, lean_obj_arg params,
                                  uint8_t flags, lean_object *w);
 extern lean_object *nvgpu_set_textures(lean_obj_arg d, lean_obj_arg table);
+extern lean_object *nvgpu_launch_capture(lean_obj_arg d, uint32_t k, uint32_t gx, uint32_t gy, uint32_t gz,
+                                         uint32_t bx, uint32_t by, uint32_t bz, uint32_t cx, uint32_t cy,
+                                         uint32_t cz, uint32_t smem, lean_obj_arg params, lean_obj_arg path,
+                                         lean_object *w);
 extern lean_object *nvgpu_launch_mesh(lean_obj_arg ds, uint32_t g, uint32_t k, uint32_t gx, uint32_t gy,
                                       uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz, uint32_t cx,
                                       uint32_t cy, uint32_t cz, uint32_t smem, lean_obj_arg params,
@@ -141,18 +145,19 @@ static _Atomic(CUresult) sticky;      // a failed launch or copy: the device is 
 static int functional = 1;
 static char timedOnly[256];          // NVGPU_LEAN_TIMED=NAME[,NAME…]: the kernels timed (the rest functional)
 // Whether a launch of kernel `name` runs functionally (untimed).
-// Whether a kernel runs functional: under NVGPU_LEAN_TIMED=NAME[,NAME…], unless its name holds one of the names.
-static int functionalFor(const char *name) {
-  if (!timedOnly[0]) return functional;
-  for (const char *p = timedOnly; *p;) {
+// Whether kernel `name` holds one of `list`'s comma-separated names (none when `list` is null).
+static int nameListed(const char *list, const char *name) {
+  for (const char *p = list; p && *p;) {
     const size_t n = strcspn(p, ",");
     char part[256];
-    snprintf(part, sizeof part, "%.*s", (int)n, p);
-    if (n > 0 && strstr(name, part)) return 0;
+    snprintf(part, sizeof part, "%.*s", (int)(n < 255 ? n : 255), p);
+    if (n > 0 && strstr(name, part)) return 1;
     p += n + (p[n] == ',');
   }
-  return 1;
+  return 0;
 }
+// Whether a kernel runs functional: under NVGPU_LEAN_TIMED=NAME[,NAME…], unless its name holds one of the names.
+static int functionalFor(const char *name) { return timedOnly[0] ? !nameListed(timedOnly, name) : functional; }
 static char toolkit[512] = "/usr/local/cuda";
 static char cacheDir[512];
 static char lastError[8192];  // a CUTLASS kernel's mangled name alone passes 1500 bytes

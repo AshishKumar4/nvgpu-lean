@@ -32,6 +32,8 @@ namespace NV.Device
 open NV NV.Core
 
 structure Device where
+  /-- The part's name in `NV.Arch.parts`, as the device was made (`create`). -/
+  part : String := ""
   p : Params
   machine : Machine
   global : Store
@@ -41,6 +43,9 @@ structure Device where
   kernelModule : Array Nat := #[]
   /-- Each module's listings and placement, digested (`Cache`'s key). -/
   moduleDigests : Array Cache.Digest := #[]
+  /-- Each module's ELF listing and data base, as `moduleOpen` took them: what a capture writes for its
+  module to be opened again (`launchCapture`). -/
+  moduleSources : Array (String × UInt64) := #[]
   /-- Cycles the device has run, over every launch. -/
   cycles : Nat := 0
   /-- `reprStr p`, the part's whole configuration as the launch cache's key takes it, made once. -/
@@ -71,7 +76,7 @@ def create (name : String) (base bytes : UInt64) : IO Device := do
         (acc.1 ++ [min k acc.2], acc.2 - min k acc.2)) ([], n)).1.filter (· > 0)
       { p with sms := { p.sms with value := min n p.sms.value }, gpcSMs := { p.gpcSMs with value := g } }
     | none => p
-  return { p, machine := Machine.fresh p, global := Store.empty base bytes.toNat, paramsKey := reprStr p,
+  return { part := name, p, machine := Machine.fresh p, global := Store.empty base bytes.toNat, paramsKey := reprStr p,
            paramAt := ((base.toNat + bytes.toNat + 4095) / 4096 * 4096).toUInt64 }
 
 /-- Numbers about the part the driver reports (`cuDeviceGetAttribute`): 0 SMs, 1 the clock in
@@ -147,7 +152,8 @@ def moduleOpen (d : Device) (sass elf : String) (base : UInt64) : Device × Stri
   match writeModuleData d m with
   | (d, "") =>
     let md := (({} : Cache.Digest).str sass |>.str elf).nat base.toNat
-    ({ d with modules := d.modules.push m, moduleDigests := d.moduleDigests.push md }, "")
+    ({ d with modules := d.modules.push m, moduleDigests := d.moduleDigests.push md,
+              moduleSources := d.moduleSources.push (elf, base) }, "")
   | failed => failed
 
 /-- Module `m`'s data written again as its cubin holds them, where `moduleOpen` placed them: a module the
@@ -254,7 +260,8 @@ def moduleUnload (d : Device) (m : UInt32) : Device := Id.run do
     if g.contains a.toUInt64 bytes.size then g := g.release (a - g.base.toNat) bytes.size
   for k in [0:ks.size] do
     if d.kernelModule[k]? == some m.toNat then ks := ks.set! k default
-  return { d with global := g, kernels := ks, modules := d.modules.set! m.toNat default }
+  return { d with global := g, kernels := ks, modules := d.modules.set! m.toNat default,
+                  moduleSources := d.moduleSources.set! m.toNat default }
 
 /-- What the device holds, for `NVGPU_LEAN_MEMSTAT`: `what` 0 the pages of its memory written (each
 `NV.pageSize` bytes), 1 its modules' listing bytes, 2 its kernels. -/
@@ -475,6 +482,112 @@ def launchExport (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (par
   let some l := launchOf d k gx gy gz bx by_ bz cx cy cz smem params true | return s!"no kernel {k}"
   NV.Launch.exportLaunchFiles d.p dir l (extra.splitOn "\n" |>.filter (· != "")) (withKernel != 0)
   return ""
+
+/-! ## Captures
+
+A launch written whole to a file, to be timed alone elsewhere (`lake exe replay`): a program's one kernel
+simulated without the program, its other launches or its framework, on any machine. -/
+
+def captureMagic : ByteArray := "nvgpu-lean capture 1\n".toUTF8
+
+/-- What `launchCapture` writes. -/
+structure Capture where
+  part : String
+  clockMHz : Nat
+  /-- The kernel's module: its listing, ELF listing, data base and hash (`Kernel.module`, where its code
+  sits, `Launch.codeBase`). -/
+  sass : String
+  elf : String
+  dataBase : Nat
+  hash : UInt64
+  kernel : String
+  grid : Nat × Nat × Nat
+  block : Nat × Nat × Nat
+  cluster : Nat × Nat × Nat
+  dynShared : Nat
+  params : ByteArray
+  paramAt : Nat
+  /-- The device memory: its range and written pages. -/
+  base : Nat
+  size : Nat
+  pages : Array (Nat × ByteArray)
+
+/-- The launch `launch` would run, written to `path` (`Capture`): the part and its clock, the kernel's
+module, the launch, and the device memory's written pages; the device is unchanged. An error message,
+empty on success: a launch with texture or surface objects is not captured. -/
+@[export nvgpu_launch_capture]
+def launchCapture (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params : ByteArray)
+    (path : String) : IO String := do
+  if !d.textures.isEmpty then return "a capture holds no texture or surface objects"
+  let some kn := d.kernels[k.toNat]? | return s!"no kernel {k}"
+  let some m := d.kernelModule[k.toNat]? | return s!"no module of kernel {k}"
+  let (some md, some (elf, dataBase)) := (d.modules[m]?, d.moduleSources[m]?) | return s!"no module {m}"
+  let mut head := Cache.putBytes .empty captureMagic
+  head := Cache.putBytes head d.part.toUTF8
+  head := Cache.putNat head d.p.clockMHz.value
+  head := Cache.putBytes (Cache.putBytes head md.sass.toUTF8) elf.toUTF8
+  head := Cache.putNat (Cache.putNat head dataBase.toNat) md.hash.toNat
+  head := Cache.putBytes head kn.name.toUTF8
+  head := [gx, gy, gz, bx, by_, bz, cx, cy, cz, smem].foldl (fun b x => Cache.putNat b x.toNat) head
+  head := Cache.putBytes head params
+  let g := d.global
+  head := Cache.putNat (Cache.putNat (Cache.putNat head d.paramAt.toNat) g.base.toNat) g.size
+  let written := (Array.range g.npages).filter (g.page · |>.isSome)
+  head := Cache.putNat head written.size
+  IO.FS.withFile path .write fun h => do
+    h.write head
+    for i in written do
+      h.write (Cache.putBytes (Cache.putNat .empty i) ((g.page i).getD .empty))
+  return ""
+
+/-- A capture read back. -/
+def Capture.read (buf : ByteArray) : Except String Capture := do
+  let go : Cache.Dec Capture := do
+    if (← Cache.getBytes) != captureMagic then throw "not an nvgpu-lean capture"
+    let str : Cache.Dec String := do
+      let b ← Cache.getBytes
+      match String.fromUTF8? b with | some s => pure s | none => throw "a capture's text is not UTF-8"
+    let part ← str
+    let clockMHz ← Cache.getNat
+    let sass ← str
+    let elf ← str
+    let dataBase ← Cache.getNat
+    let hash := (← Cache.getNat).toUInt64
+    let kernel ← str
+    let n3 : Cache.Dec (Nat × Nat × Nat) := do return (← Cache.getNat, ← Cache.getNat, ← Cache.getNat)
+    let grid ← n3
+    let block ← n3
+    let cluster ← n3
+    let dynShared ← Cache.getNat
+    let params ← Cache.getBytes
+    let paramAt ← Cache.getNat
+    let base ← Cache.getNat
+    let size ← Cache.getNat
+    let n ← Cache.getNat
+    let mut pages := #[]
+    for _ in [0:n] do
+      let i ← Cache.getNat
+      pages := pages.push (i, ← Cache.getBytes)
+    return { part, clockMHz, sass, elf, dataBase, hash, kernel, grid, block, cluster, dynShared, params,
+             paramAt, base, size, pages }
+  (go.run 0).run buf |>.map (·.1)
+
+/-- The device a capture's launch runs on, its kernel kernel 0: the part (at the captured clock unless
+`NVGPU_LEAN_CLOCK` names another), the module opened as it was, and the device memory as it was. -/
+def Capture.device (c : Capture) : IO Device := do
+  let d ← create c.part c.base.toUInt64 c.size.toUInt64
+  let d := if (← IO.getEnv "NVGPU_LEAN_CLOCK").isSome then d
+    else { d with p := { d.p with clockMHz := { d.p.clockMHz with value := c.clockMHz } } }
+  let d := { d with paramsKey := reprStr d.p }
+  let (d, e) := moduleOpen d c.sass c.elf c.dataBase.toUInt64
+  if e != "" then throw (IO.userError e)
+  let d := { d with modules := d.modules.modify 0 ({ · with hash := c.hash }) }
+  let (d, e) := moduleKernel d 0 c.kernel
+  if e != "" then throw (IO.userError e)
+  let mut g := Store.empty c.base.toUInt64 c.size
+  for (i, p) in c.pages do
+    g := g.setPage i (some p)
+  return { d with global := g, paramAt := c.paramAt.toUInt64 }
 
 /-- The texture and surface objects, as the driver records them (`tools/cudadev/tex.h`): per
 object 24 little-endian 64-bit words: texel (0, 0, 0)'s address, the dimensions addressed, width,

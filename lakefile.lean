@@ -110,5 +110,8 @@ lean_exe «sass-conditional» where
 lean_exe «sass-ctrl» where
   root := `Tools.SassCtrl
 
+lean_exe replay where
+  root := `Tools.Replay
+
 lean_exe calibrate where
   root := `Tools.Calibrate
