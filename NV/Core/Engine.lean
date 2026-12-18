@@ -2296,8 +2296,11 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                      asyncU := AsyncUnit.init nSms smsps (if l.trace then l.traceSm else none),
                      outs := #[], doneCtas := 0, c := {}, t := 0,
                      hazards := #[], phases := Array.replicate clusterBars.size 0 }
-  -- The SMs move to `nW` workers for the whole launch, SM `i` to worker `i % nW`; timed results do
-  -- not depend on how they are grouped (`Launch.workers`). Each quantum a worker runs its SMs'
+  -- The SMs move to `nW` workers for the whole launch, a TPC's two SMs together, TPC `i / 2` to worker
+  -- `i / 2 % nW`; timed results do not depend on how they are grouped (`Launch.workers`). A CTA pair's
+  -- MMAs are its even SM's (`cta_group::2`'s issuer): dealt SM by SM over an even count of workers,
+  -- every even SM went to an even worker, which did all of a pair GEMM's tensor work as half the workers
+  -- idled. Each quantum a worker runs its SMs'
   -- phase A; the master keeps the L2 side, dispatches CTAs, counts the cluster barriers and runs
   -- phase B, and keeps per SM its resident CTAs and the earliest cycle it has something to do.
   -- Functionally a CTA reaches its cluster peers' shared memory at once, so with clusters the SMs
@@ -2308,7 +2311,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let gpcOf (i : Nat) : Nat :=
     ((List.range gpcSize.size).find? fun g => gpcStart[g]! ≤ i && i < gpcStart[g]! + gpcSize[g]!).getD i
   let nW := min (if byGpc then gpcSize.size else nSms) (if l.workers == 0 then 8 else l.workers)
-  let wOf (i : Nat) : Nat := (if byGpc then gpcOf i else i) % nW
+  let wOf (i : Nat) : Nat := (if byGpc then gpcOf i else i / 2) % nW
   let ws := (Array.range nW).map fun w =>
     let ids := (Array.range nSms).filter (wOf · == w)
     ({ ids, sms := ids.foldl (fun a i => a.set! i { sm0 with code := warm (machine.code[i]?.getD #[]) })
