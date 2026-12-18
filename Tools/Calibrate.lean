@@ -452,6 +452,11 @@ def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
   -- The same across a CTA pair (`cta_group::2`, M 256, the 128-byte swizzle), 64 back to back (lines 13-16).
   ([(0, "f8"), (1, "mx")].flatMap fun (mx, tag) => ([128, 256].zipIdx).map fun (n, i) =>
     bwWord part "b200/bench/tcmx" (13 + 2 * mx + i) s!"p{tag}_rate_{n}" s!"_Z5pair8ILi{n}ELi{mx}EEvPm" 2 128 [r] 0 "tcmx") ++
+  -- Scale-factor copies (`tcgen05.cp.32x128b.warpx4`) back to back, and groups of three of them then four
+  -- block-scaled MMAs, one CTA and a pair (lines 18-21): an MXFP8 GEMM's main-loop step.
+  ([("cp_rate", 0, 0, 18), ("pcp_rate", 1, 0, 19), ("mxg_rate", 0, 1, 20), ("pmxg_rate", 1, 1, 21)].map
+    fun (key, pair, kind, l) =>
+      bwWord part "b200/bench/tcmx" l key s!"_Z4cpmxILi{pair}ELi{kind}EEvPm" (pair + 1) 128 [r] 0 "tcmx") ++
   -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing; its progress
   -- words (`post`) in the flag page.
   -- Lines 10-15: the same in the 128-byte swizzle (after the three status lines).
