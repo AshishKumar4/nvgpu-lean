@@ -390,6 +390,30 @@ def bwStreamCase (part : String) : Case :=
       let ns := (Array.range ctas).map fun i => r[2 * i]!
       return (ctas * perCta).toFloat / (ns.foldl max 0).toFloat / 1000 }
 
+/-- `b200/bench/loadlat.cu` on a Blackwell part (`measurements/<part>/out/loadlat.txt`): two CTAs an SM, each one
+probe chain of 32 dependent 16-byte loads scattered over 1 GiB while 0, 3 or 7 warps stream scattered 512-byte warp
+loads (64 each) over it (lines 1-3): the probe's cycles a load, the median over the CTAs, and the streams' bytes a
+cycle over the chip. A DRAM load's latency as the chip's load rises. -/
+def bwLoadlatCases (part : String) (sms : Nat) : List Case :=
+  let grid := 2 * sms
+  let buf := resultBase.toNat + 65536
+  [(0, 1), (3, 2), (7, 3)].flatMap fun (w, line) =>
+    (["probe_cycles"] ++ (if w == 0 then [] else ["bytes_per_cycle"])).map fun key =>
+    { out := s!"measurements/{part}/out/loadlat.txt:{line}", key, bench := "b200/bench/loadlat", part,
+      tolerance := 0.1
+      run := fun p ks => do
+        -- Each CTA's start word at the most a 64-bit word holds (its atomicMin's), as the host writes it.
+        let init := (Array.range grid).flatMap fun i => #[(32 * i + 8, (0xffffffff : UInt32)), (32 * i + 12, 0xffffffff)]
+        let r ← launch p (← kernel ks s!"_Z6loadedILi{w}EEvPK5uint4PyPS0_") grid 256
+          [buf, resultBase.toNat, resultBase.toNat + 16384] (4 * grid) (bytes := 65536 + (1 <<< 30)) (init := init)
+        if key == "probe_cycles" then
+          let lat := ((Array.range grid).map fun i => r[4 * i]!).qsort (· < ·)
+          return Float.ofNat lat[grid / 2]!
+        let lo := (List.range grid).foldl (fun a i => min a r[4 * i + 1]!) r[1]!
+        let hi := (List.range grid).foldl (fun a i => max a r[4 * i + 2]!) 0
+        let bytes := grid * w * 32 * 64 * 16
+        return bytes.toFloat / ((hi - lo).toFloat * p.clockMHz.value.toFloat / 1000) }
+
 /-- A Blackwell part's runs of the same benches (`measurements/<part>/out/`, one file per bench; the B200's
 at an SM clock of 1965 MHz, `mhz`), and of the B200's own `tcgen05.cu` and `tcgen05_pair.cu`, built for the
 part's target. -/
@@ -398,7 +422,7 @@ def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
   let pf := out "pipes"
   -- sync.cu's five wake_after lines (after trywait_limit), which it gained after the B200's run.
   let wake := if part == "b200" then 0 else 5
-  [bwStreamCase part] ++ bwL2tmaCases part ++ bwGpcsCases part ++ l2bwOn part part 148 mhz ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf part ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf part ++
+  [bwStreamCase part] ++ bwLoadlatCases part 148 ++ bwL2tmaCases part ++ bwGpcsCases part ++ l2bwOn part part 148 mhz ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf part ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf part ++
   opbench "k_OP_IMAD" "j" 3 7 pf part ++ opbench "k_OP_IADD" "j" 3 10 pf part ++
   opbench "k_OP_LOP3" "j" 0x12345678 13 pf part ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf part ++
   opbench "k_OP_PRMT" "j" 0x12345678 19 pf part ++ opbench "k_OP_HFMA2" "j" 0x3c003c00 22 pf part ++
