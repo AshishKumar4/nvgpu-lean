@@ -310,6 +310,12 @@ structure TensorParams where
   network's, or on a part without CTA pairs. -/
   pairRoundTrip : Fact Nat :=
     { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
+  /-- `tcgen05.cp` and `tcgen05.shift` (no multiply-adds): the cycles one holds the tensor core, and
+  from its start to its tensor-memory write; 0 for an MMA's (`tcgen05MinCycles`, `tcgen05Latency`). -/
+  tcgen05CopyCycles : Fact Nat :=
+    { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
+  tcgen05CopyLatency : Fact Nat :=
+    { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
   deriving Repr, Inhabited
 
 /-- Synchronization costs on an idle machine, in cycles unless the name says otherwise. -/

@@ -217,7 +217,14 @@ def b200 : Params := {
     -- against one CTA's 303 (tcgen05.cu), its peer's operand half and D half over the pair's own path. The
     -- cluster network's round trip (`dsmemLatency`) put it at 503.
     pairRoundTrip := measOn 38 "measurements/b200/out/tcgen05_pair.txt:1"
-      "" }
+      ""
+    -- `tcmx.cu` on a B300 (calibration-2e744dc3bc9b, lines 18-21): 32x128b.warpx4 copies back to back 48
+    -- cycles apart, one CTA and a pair alike; three of them then four block-scaled MMAs a step, 541 cycles
+    -- for a pair's N 256 (its MMAs' own 524) and 325 for one CTA's N 128 (268): the copies run beside the
+    -- multiply-adds, each one's tensor memory written 48 cycles after it starts. The B200's own copies are
+    -- unmeasured (its tensor core the B300's per cycle elsewhere: tcgen05.txt, tcmx lines 1-16).
+    tcgen05CopyCycles := { measOn 48 "measurements/b300/out/tcmx.txt:18" with measuredOn := some "B300" }
+    tcgen05CopyLatency := { measOn 48 "measurements/b300/out/tcmx.txt:18-21" with measuredOn := some "B300" } }
   sync := {
     mbarrierLatency := measOn 57 ""
     clusterMbarrierLatency := measOn 380 ""
