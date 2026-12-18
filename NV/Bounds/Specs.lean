@@ -174,7 +174,7 @@ def attention (p : Params) (a : Attn) : Bound :=
         through that SM's GPC's link",
       (Part.macs p a.name a.tensor).term (2 * scores * a.dim) "classical attention (scores and P·V as dot products)"
         "each score is a dot product of dim multiply-adds, and each output a sum of dim-wide products",
-      (Part.pipeOf p "MUFU").term (cdiv scores 32) "classical attention, exponentials on MUFU"
+      (Part.pipeOf p "MUFU" #["EX2"]).term (cdiv scores 32) "classical attention, exponentials on MUFU"
         "each score is exponentiated once, 32 lanes per MUFU warp instruction"] }
 
 end NV.Bounds.Specs

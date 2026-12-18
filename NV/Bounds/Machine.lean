@@ -162,9 +162,12 @@ def issue : PipeResource where
   facts := [smsFact p, .of "smsps" p.smsps]
   note := ""
 
-/-- The pipe an opcode runs on, with its interval, from the part's opcode table. -/
-def pipeOf (op : String) : PipeResource :=
-  let rule := p.ops.find? (·.opcode == op)
+/-- The pipe an opcode runs on, with its interval, from the part's opcode table: the rule of the opcode with
+exactly modifiers `mods` (none by default: `IMAD`'s, not `IMAD.HI`'s, which the table lists first as the more
+specific), else its first. -/
+def pipeOf (op : String) (mods : Array String := #[]) : PipeResource :=
+  let rule := (p.ops.find? fun r => r.opcode == op && r.mods == mods && !r.indexed) <|> p.ops.find? (·.opcode == op)
+  let op := if mods.isEmpty then op else s!"{op}.{".".intercalate mods.toList}"
   { name := s!"{op} pipe"
     unit := s!"{op} warp instructions"
     instances := p.sms.value * p.smsps.value
