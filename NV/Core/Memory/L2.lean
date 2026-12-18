@@ -229,10 +229,12 @@ private def deliver (m : L2Mem) (key : Key) (lane : Nat) : Except String (L2Mem 
   -- Forget the part once its last lane has performed.
   return (if (flat.find slot id).isNone then { m with keys := m.keys.erase key } else m, read)
 
-/-- Replay one record of an SM's phase A. -/
+/-- Replay one record of an SM's phase A. Without the request machine's checks of shared-memory requests
+(`Config.checked`), such a request's issue is not replayed, nor any perform of a request not issued here. -/
 private def replay (m : L2Mem) (e : Log) : Except String L2Mem := do
   match e with
   | .issue key a cta r =>
+    if !m.cfg.checked && (r.space == .shared || r.space == .sharedCluster) then return m
     let (m, slot) := m.slotOf a
     let some own := m.ctas.get? (ownCta a) | throw s!"{repr a}: its CTA is unknown"
     let some ci := m.ctas.get? cta | throw s!"{repr key}: CTA {cta} is unknown"
@@ -240,7 +242,8 @@ private def replay (m : L2Mem) (e : Log) : Except String L2Mem := do
     let (flat, id) ← f.issue { slot, tid := slot * 32, cta := own } r (cta := ci)
     return { m with flat, keys := m.keys.insert key (slot, id) }
   | .perform key lane read =>
-    let some (slot, id) := m.keys.get? key | throw s!"request {repr key} is not in flight"
+    let some (slot, id) := m.keys.get? key
+      | if m.cfg.checked then throw s!"request {repr key} is not in flight" else return m
     -- A shared-memory lane: its SM performed it on its CTA's shared memory, which the SM holds
     -- (the request machine keeps none); its checks and retirement here, the SM's bytes its reads
     -- (`Flat.deliverShared_spec`).

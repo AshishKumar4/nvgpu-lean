@@ -41,11 +41,11 @@ namespace Memory
 structure Config where
   /-- Whether the SMs check their CTAs' threads for data races (`RaceCheck`). -/
   races : Bool := false
-  /-- Whether the request machine (`NV.Memory.Flat`) checks the SMs' shared-memory requests: their
-  issues and each lane's perform recorded, and replayed in the L2's phase B (`L2Mem.replay`), where
-  each is checked against the issuer's earlier requests and retired. Nothing the machine delivers
-  depends on them (an SM performs its own shared memory), so a run without them takes the same cycles
-  and reads the same values, but is not shown a sequence of request-machine steps (`Mem.sound`). -/
+  /-- Whether the request machine (`NV.Memory.Flat`) checks the SMs' shared-memory requests: each one's
+  issue and lanes' performs replayed in the L2's phase B (`L2Mem.replay`), each lane checked against
+  its issuer's earlier requests and retired. Nothing the machine delivers depends on them (an SM
+  performs its own shared memory), so a run without them takes the same cycles and reads the same
+  values, but is not shown a sequence of request-machine steps (`Mem.sound`). -/
   checked : Bool := true
   smsps : Nat
   /-- Per SM, the L2 partition it reaches without crossing the partition link. -/
