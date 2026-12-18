@@ -442,6 +442,16 @@ def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
       let k := s!"_Z5groupILi{m}ELi{n}ELi{sw}EEvPmPj"
       [bwWord part "b200/bench/tcgen05" (l + 6 * sw) s!"group_lat_{tag}{m}_{n}" k 1 128 [r, g] 0 "tcgen05",
        bwWord part "b200/bench/tcgen05" (l + 6 * sw + 1) s!"group_rate_{tag}{m}_{n}" k 1 128 [r, g] 1 "tcgen05"]) ++
+  -- tcmx.cu: the 8-bit MMAs (M 128, N 64/128/256, K 32, E4M3), plain (`kind::f8f6f4`) and block-scaled
+  -- (`kind::mxf8f6f4.block_scale`, UE8M0 scales in tensor memory: an MXFP8 GEMM's), issue to commit and 64
+  -- back to back.
+  ([(0, "f8"), (1, "mx")].flatMap fun (mx, tag) => ([64, 128, 256].zipIdx).flatMap fun (n, i) =>
+    let l := 1 + 6 * mx + 2 * i
+    [bwWord part "b200/bench/tcmx" l s!"{tag}_lat_{n}" s!"_Z4mma8ILi{n}ELi{mx}EEvPm" 1 128 [r] 0 "tcmx",
+     bwWord part "b200/bench/tcmx" (l + 1) s!"{tag}_rate_{n}" s!"_Z4mma8ILi{n}ELi{mx}EEvPm" 1 128 [r] 1 "tcmx"]) ++
+  -- The same across a CTA pair (`cta_group::2`, M 256, the 128-byte swizzle), 64 back to back (lines 13-16).
+  ([(0, "f8"), (1, "mx")].flatMap fun (mx, tag) => ([128, 256].zipIdx).map fun (n, i) =>
+    bwWord part "b200/bench/tcmx" (13 + 2 * mx + i) s!"p{tag}_rate_{n}" s!"_Z5pair8ILi{n}ELi{mx}EEvPm" 2 128 [r] 0 "tcmx") ++
   -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing; its progress
   -- words (`post`) in the flag page.
   -- Lines 10-15: the same in the 128-byte swizzle (after the three status lines).
