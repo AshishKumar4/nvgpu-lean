@@ -142,9 +142,20 @@ def setStore (m : Flat) (l : Loc) (s : Store) : Flat :=
 def readBytes (s : Store) (off size : Nat) : List UInt8 :=
   (List.range size).map fun i => s.readByte (off + i)
 
+/-- Bytes `[o, o + n)` of page `p`, built from the last back onto `acc`. -/
+def pageBytes (p : ByteArray) (o : Nat) : Nat → List UInt8 → List UInt8
+  | 0, acc => acc
+  | n + 1, acc => pageBytes p o n (p.get! (o + n) :: acc)
+
 /-- `readBytes` built from its last byte back (`readBytes_eq_readBytesFast`): the spec's `List.range`
-was a list of its own for every lane's read. -/
-def readBytesFast (s : Store) (off size : Nat) : List UInt8 := go size []
+was a list of its own for every lane's read. A read inside one page finds the page once (every byte
+looked it up through the page table, a tenth of a timed launch's master). -/
+def readBytesFast (s : Store) (off size : Nat) : List UInt8 :=
+  if off % pageSize + size ≤ pageSize then
+    match s.page (off >>> pageBits) with
+    | some p => pageBytes p (off % pageSize) size []
+    | none => List.replicate size 0
+  else go size []
 where
   go : Nat → List UInt8 → List UInt8
     | 0, acc => acc
@@ -157,9 +168,40 @@ theorem readBytesFast_go (s : Store) (off : Nat) :
     rw [readBytesFast.go, readBytesFast_go s off n, List.range_succ, List.map_append]
     simp
 
+theorem pageBytes_eq (p : ByteArray) (o : Nat) :
+    ∀ n acc, pageBytes p o n acc = (List.range n).map (fun i => p.get! (o + i)) ++ acc
+  | 0, acc => by simp [pageBytes]
+  | n + 1, acc => by
+    rw [pageBytes, pageBytes_eq p o n, List.range_succ, List.map_append]
+    simp
+
+/-- A byte of the page `off` is in, from that page's offset. -/
+theorem readByte_inPage (s : Store) (off i : Nat) (h : off % pageSize + i < pageSize) :
+    s.readByte (off + i) = match s.page (off >>> pageBits) with
+      | some p => p.get! (off % pageSize + i)
+      | none => 0 := by
+  have hs : pageSize = 65536 := rfl
+  rw [hs] at h
+  have h1 : (off + i) >>> pageBits = off >>> pageBits := by
+    simp only [Nat.shiftRight_eq_div_pow, pageBits]
+    omega
+  have h2 : (off + i) % pageSize = off % pageSize + i := by rw [hs]; omega
+  simp only [Store.readByte, h1, h2]
+  rfl
+
 @[csimp] theorem readBytes_eq_readBytesFast : @readBytes = @readBytesFast := by
   funext s off size
-  simp [readBytes, readBytesFast, readBytesFast_go]
+  unfold readBytesFast
+  split
+  · rename_i h
+    have hm : ∀ i ∈ List.range size, s.readByte (off + i) = match s.page (off >>> pageBits) with
+        | some p => p.get! (off % pageSize + i)
+        | none => 0 := fun i hi => readByte_inPage s off i (by simp at hi; omega)
+    rw [readBytes, List.map_congr_left hm]
+    split
+    · simp [pageBytes_eq]
+    · simp [List.map_const']
+  · simp [readBytes, readBytesFast_go]
 
 /-- Bytes `bs` at offset `off`. -/
 def writeBytes (s : Store) (off : Nat) : List UInt8 → Store
