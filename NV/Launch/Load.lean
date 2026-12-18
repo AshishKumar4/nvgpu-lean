@@ -169,7 +169,7 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
     (trace : Bool := false) (dumpAt : Option Nat := none)
     (recordTrace : Bool := false) (functional : Bool := false) (races : Bool := false)
     (prepare : Memory → Memory := id) (exportDir : Option System.FilePath := none)
-    (workers : Nat := 0) (untilCycle : Option Nat := none) (spans : Bool := false) :
+    (workers : Nat := 0) (untilCycle : Option Nat := none) (spans : Bool := false) (checked : Bool := true) :
     IO (Except String Run) := do
   let work ← IO.FS.createTempDir
   let mut listings : Array (String × Array SASS.Kernel) := #[]
@@ -192,7 +192,7 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
       | some d => exportLaunch p (d / toString n) l
       | none => pure l
     let r ← runOnIO p (if fresh then Machine.fresh p else m)
-      { l with trace, dumpAt, recordTrace, functional, races, workers, untilCycle, spans }
+      { l with trace, dumpAt, recordTrace, functional, races, workers, untilCycle, spans, checked }
     if let (some d, .ok (_, res)) := (exportDir, r) then
       IO.FS.writeBinFile (d / toString n / "final.bin") (storeBytes res.global)
       IO.FS.writeFile (d / toString n / "final.txt") s!"finalBase {res.global.base.toNat}\nfinalSize {res.global.size}\n"

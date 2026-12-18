@@ -375,7 +375,10 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
   -- `NVGPU_LEAN_PROGRESS`: every that many seconds of a launch, the cycle it has reached and its CTAs
   -- done to standard error (`Launch.progressMs`).
   let progressMs := ((← IO.getEnv "NVGPU_LEAN_PROGRESS").bind String.toNat?).getD 0 * 1000
-  let l := { l with races := checks, workers, untilCycle, progressMs }
+  -- `NVGPU_LEAN_UNCHECKED=1`: the request machine does not check the SMs' shared-memory requests
+  -- (`Memory.Config.checked`): the same cycles and values, a long launch's L2 phase lighter.
+  let checked := !((← IO.getEnv "NVGPU_LEAN_UNCHECKED").any (· != "0"))
+  let l := { l with races := checks, workers, untilCycle, progressMs, checked }
   let kernel := l.kernel
   -- `NVGPU_LEAN_LAUNCH_CACHE`: a launch whose result is recorded is not simulated (`Cache`); not
   -- with the trace, the spans or the race check, whose output a recorded result does not hold, nor

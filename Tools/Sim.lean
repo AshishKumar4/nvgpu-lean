@@ -35,7 +35,7 @@ def offset? (v : String) : Option Nat :=
 def main (args : List String) : IO UInt32 := do
   let some path := args.find? (!·.startsWith "--") | do
     IO.eprintln ("usage: lake exe sim SPEC.json [--gpu PART] [--fresh] [--functional] [--races] " ++
-      "[--unwritten] [--trace] [--dump-at OFF] [--allow-hazards] [--workers N] [--export DIR] [--clock MHZ] [--sms N] [--until CYCLE] [--spans]"); return 2
+      "[--unwritten] [--trace] [--dump-at OFF] [--allow-hazards] [--workers N] [--export DIR] [--clock MHZ] [--sms N] [--until CYCLE] [--spans] [--unchecked]"); return 2
   let gpu := match args.dropWhile (· != "--gpu") with
     | _ :: g :: _ => g
     | _ => "h200"
@@ -67,6 +67,9 @@ def main (args : List String) : IO UInt32 := do
       (untilCycle := ((args.dropWhile (· != "--until")).drop 1).head?.bind String.toNat?)
       -- `--spans`: each CTA's span to standard error as it finishes (`Launch.spans`).
       (spans := args.contains "--spans")
+      -- `--unchecked`: the request machine does not check the SMs' shared-memory requests
+      -- (`Memory.Config.checked`).
+      (checked := !args.contains "--unchecked")
       (dumpAt := match args.dropWhile (· != "--dump-at") with
         | _ :: v :: _ => offset? v
         | _ => none) with

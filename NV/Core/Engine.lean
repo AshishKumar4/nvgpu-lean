@@ -85,6 +85,8 @@ where a run goes wrong. -/
   /-- Check the threads of each CTA for data races on shared and global memory
   (`NV.Core.Memory.RaceCheck`; `Result.races`). -/
   races : Bool := false
+  /-- The request machine's checks of the SMs' shared-memory requests (`Memory.Config.checked`). -/
+  checked : Bool := true
   /-- Stop the launch at this cycle, its counters those of the cycles run (a sample of a launch too
   long to simulate whole; its memory is then not the launch's result). -/
   untilCycle : Option Nat := none
@@ -2261,7 +2263,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   -- the network's quanta.
   let memCfg := Memory.Config.ofParams p (ctasPerSM * smemPerCta)
   let memCfg := if csize == 2 then memCfg else { memCfg with pairOut := 0, pairBack := 0 }
-  let mut mem := MemSys.init { memCfg with races := l.races }
+  let mut mem := MemSys.init { memCfg with races := l.races, checked := l.checked }
     nSms global machine.l2
   -- Without clusters each CTA is its own cluster of one (`Directory.solo`).
   mem := { mem with dir := { solo := csize == 1 } }

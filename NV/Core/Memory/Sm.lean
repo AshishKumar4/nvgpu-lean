@@ -346,6 +346,11 @@ private def setWarp (m : SmMem) (slot : Nat) (w : WarpMem) : SmMem :=
 private def record (m : SmMem) (t : Nat) (e : Log) : SmMem :=
   { m with log := m.log.push { stamp := t, sm := m.sm, seq := m.seq, body := e }, seq := m.seq + 1 }
 
+/-- `record` of a shared-memory request's issue or a lane's perform: its stamp's place taken, the record
+kept only where the request machine checks them (`Config.checked`). -/
+private def recordShared (m : SmMem) (t : Nat) (e : Log) : SmMem :=
+  if m.cfg.checked then m.record t e else { m with seq := m.seq + 1 }
+
 private def send (m : SmMem) (t : Nat) (msg : Msg) : SmMem :=
   { m with outbox := m.outbox.push { stamp := t, sm := m.sm, seq := m.seq, body := msg }, seq := m.seq + 1 }
 
@@ -459,7 +464,7 @@ private def performOn (m : SmMem) (t : Nat) (s : Store) (cta id : Nat) (key : Ke
     else
       let (_, rd) ← Flat.perform r lane l s
       read := rd
-    m := m.record t (.perform key lane read)
+    m := m.recordShared t (.perform key lane read)
     -- The race check's synchronization: an mbarrier arrive's release, an acquire read's acquire.
     if m.cfg.races && answer && r.space == .shared then
       if let some (a : UInt64) := r.addrs[lane]! then
@@ -677,7 +682,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
       let (tt, p) := m.ports[i]!.reserve t (tagCycles c g)
       m := { m with ports := m.ports.set! i p }.push tt (.tag id g)
   | .shared =>
-    if active then m := m.record t (.issue key (m.agent r) (m.sm, r.origin.cta) req)
+    if active then m := m.recordShared t (.issue key (m.agent r) (m.sm, r.origin.cta) req)
     m := m.modReq id ({ · with parts := 1, toOrder := 1 })
     let lanes := (List.range req.addrs.size).toArray.filter (req.addrs[·]!.isSome)
     m := m.push t (.bank id r.origin.cta lanes key req)
@@ -689,7 +694,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
     for i in [0:parts.size] do
       let (psm, pcta, lanes, part) := parts[i]!
       let pkey := { key with part := i }
-      m := m.record t (.issue pkey (m.agent r) (psm, pcta) part)
+      m := m.recordShared t (.issue pkey (m.agent r) (psm, pcta) part)
       -- A CTA on this SM, the issuer's own or a peer's, is reached through the SM's own data port.
       if psm == m.sm && m.cfg.races && pcta != r.origin.cta then
         m := { m with race := m.race.peerWrite pcta part lanes }
@@ -717,7 +722,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
     let part : Req := { req with space := .shared, addrs := req.sharedPart, sharedPart := #[] }
     let lanes := (List.range part.addrs.size).toArray.filter (part.addrs[·]!.isSome)
     let pkey := { key with part := 1000 }
-    if !lanes.isEmpty then m := m.record t (.issue pkey (m.agent r) (m.sm, r.origin.cta) part)
+    if !lanes.isEmpty then m := m.recordShared t (.issue pkey (m.agent r) (m.sm, r.origin.cta) part)
     -- The other space's path counted its parts (and finished the request if it had none).
     let r' := m.reqs[id]!
     m := m.modReq id ({ · with parts := r'.parts + 1, toOrder := r'.toOrder + 1 })
