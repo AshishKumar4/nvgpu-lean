@@ -188,6 +188,15 @@ def Codec.of (f : Format) : Codec :=
 private def int64 (i : Int) : Int64 :=
   if i ≥ 0 then i.toNat.toInt64 else -(-i).toNat.toInt64
 
+/-- `Codec.encode` of an element under a UE8M0 block scale `s` (`BlockFormat.value`'s product, OCP MX §5.1:
+a scale is a power of two, `2^(s - 127)`): the element's exponent field moved by `s - 127`, its zero,
+infinity or NaN kept, NaN under the NaN scale (255). The field stays in range for every MX element
+format (exponents within ±16 of 512, scales within ±127). -/
+@[inline] def Codec.encodeScaled (c : Codec) (s x : UInt32) : UInt32 :=
+  if s ≥ 255 then 0x1000000 else
+  let w := c.encode x
+  if w >>> 23 != 0 then w else w + (s <<< 12) - ((127 : UInt32) <<< 12)
+
 /-- A datapath with its input and output formats, every parameter a machine word, for the
 datapaths `TensorModel.fast` accepts. -/
 structure Datapath where

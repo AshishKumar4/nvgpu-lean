@@ -34,7 +34,7 @@ def Role.text : Role → String
 /-- Each field, by its path in `Params`, and its role. -/
 def roles : List (String × Role) := [
   ("target", .engine), ("features", .engine), ("sms", .engine), ("gpcSMs", .engine),
-  ("smsps", .engine), ("clockMHz", .engine), ("maxThreadsPerSM", .engine),
+  ("smsps", .engine), ("clockMHz", .engine), ("clockSustainedMHz", .notModelled), ("maxThreadsPerSM", .engine),
   ("maxCtasPerSM", .engine), ("maxWarpsPerSM", .engine), ("regsPerSM", .engine),
   ("regAllocUnit", .engine), ("smemPerSM", .engine), ("smemPerCtaMax", .engine),
   ("smemReservedPerCta", .engine), ("maxClusterCtas", .engine), ("issuePolicy", .engine),

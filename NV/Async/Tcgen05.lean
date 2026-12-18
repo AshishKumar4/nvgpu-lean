@@ -500,6 +500,18 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
           let fbv := quarters.map fun r => (Array.range N).map fun n => (fb r n).map sF.decode
           (Array.range (M * N)).map fun e =>
             Scaled.dot kd sF av[e / N]! bv[e % N]! fav[e / N]! fbv[e / N / 32]![e % N]! cm[e]!
+        else if sF == Format.ue8m0 && md.fast ta.format tb.format Format.f32 then
+          -- The words' datapath (`Datapath.dot`), each element encoded once under its block's scale.
+          let d := md.prepare ta.format.man tb.format.man Format.f32
+          let (ca, cb) := (TensorModel.Codec.of ta.format, TensorModel.Codec.of tb.format)
+          let aw := (Array.range M).map fun r =>
+            let f := fa r
+            (Array.range K).map fun k => ca.encodeScaled f[k / blk]!.toUInt32 aRow[r]![k]!.toUInt32
+          let bw := quarters.map fun r => (Array.range N).map fun n =>
+            let f := fb r n
+            (Array.range K).map fun k => cb.encodeScaled f[k / blk]!.toUInt32 bs[n]![k]!.toUInt32
+          (Array.range (M * N)).map fun e =>
+            (d.dot md.blockSize aw[e / N]! bw[e / N / 32]![e % N]! cm[e]!.toUInt64).toNat
         else
           let fA : BlockFormat := { elem := ta.format, scale := sF, size := blk }
           let fB : BlockFormat := { elem := tb.format, scale := sF, size := blk }

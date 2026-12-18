@@ -422,7 +422,9 @@ structure CodeLevel where
 level is full, the lowest such line on a tie (whatever order the map holds its lines in, so a
 machine restored from its lines evicts as the original). -/
 def CodeLevel.touch (lv : CodeLevel) (line t : Nat) : CodeLevel := Id.run do
-  let mut lines := lv.lines
+  -- Taken out, so the map is changed in place.
+  let (lines, lv) := takeField lv (·.lines) ({ · with lines := {} })
+  let mut lines := lines
   if !lines.contains line && lines.size ≥ lv.capacity then
     let victim := lines.fold (fun (best : Option (Nat × Nat)) l u => match best with
       | some (bl, bu) => if u < bu || (u == bu && l < bl) then some (l, u) else best
@@ -1262,9 +1264,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
                 continue
               match sm.code.findIdx? (·.lines.contains l) with
               | some j =>
-                let (code, r) := refill sm.code l j t epoch sm.codeShared
-                sm := { sm with code, codeReady := sm.codeReady.insert l r,
-                                codeRefills := sm.codeRefills + (if j + 1 == sm.code.size && j ≥ 1 then 1 else 0) }
+                let levels := sm.code.size
+                let (code, sm1) := takeField sm (·.code) ({ · with code := #[] })
+                let (code, r) := refill code l j t epoch sm1.codeShared
+                sm := { sm1 with code, codeReady := sm1.codeReady.insert l r,
+                                 codeRefills := sm1.codeRefills + (if j + 1 == levels && j ≥ 1 then 1 else 0) }
               | none =>
                 let (m', id) := mem.issueCode t { sm := si, smsp := q, cta := s.cta, slot := i } (l * lineBytes)
                 mem := m'
@@ -1275,9 +1279,10 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
               sm := { sm with slots := sm.slots.modify i fun (w : Slot) =>
                 { w with readyAt := ready, why := .fetch } }
               continue
-            sm := { sm with code := sm.code.modify 0 (·.touch line (epoch + t)),
-                            codeReady := sm.codeReady.erase line,
-                            slots := sm.slots.modify i fun (w : Slot) => { w with codeLine := some line } }
+            let (code, sm1) := takeField sm (·.code) ({ · with code := #[] })
+            sm := { sm1 with code := code.modify 0 (·.touch line (epoch + t)),
+                             codeReady := sm1.codeReady.erase line,
+                             slots := sm1.slots.modify i fun (w : Slot) => { w with codeLine := some line } }
         -- Constant operands: an instruction reading a constant line the SM's constant cache lacks
         -- waits for it (`constMissCycles`; the cache holds `constCacheBytes`, LRU).
         if let some (pc, _) := s.w.current then

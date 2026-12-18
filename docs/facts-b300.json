@@ -3799,7 +3799,7 @@
     "loc":
     "measurements/b300/out/ncu-gdn32k.csv: dew_gmm__l653bb0addf, gpc__cycles_elapsed.avg.per_second over its 778 µs"},
    "section": "Structure and clock",
-   "role": "engine",
+   "role": "not modelled yet",
    "number": 1577,
    "note": "",
    "name": "clockSustainedMHz",

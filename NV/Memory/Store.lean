@@ -86,9 +86,21 @@ def readWord (s : Store) (off : Nat) : UInt32 :=
     (s.readByte off).toUInt32 ||| ((s.readByte (off + 1)).toUInt32 <<< 8) |||
       ((s.readByte (off + 2)).toUInt32 <<< 16) ||| ((s.readByte (off + 3)).toUInt32 <<< 24)
 
+/-- The 32-bit little-endian word `w` at byte offset `off` (any alignment). A word inside one page
+is written to that page directly, taken out of its slot once. -/
 def writeWord (s : Store) (off : Nat) (w : UInt32) : Store :=
-  ((((s.writeByte off w.toUInt8).writeByte (off + 1) (w >>> 8).toUInt8).writeByte (off + 2)
-    (w >>> 16).toUInt8).writeByte (off + 3) (w >>> 24).toUInt8)
+  let i := off >>> pageBits
+  let o := off % pageSize
+  if o + 4 ≤ pageSize && i < s.npages then
+    let page := s.page i
+    let s := s.setPage i none
+    let p := page.getD zeroPage
+    let p := (((p.set! o w.toUInt8).set! (o + 1) (w >>> 8).toUInt8).set! (o + 2) (w >>> 16).toUInt8).set!
+      (o + 3) (w >>> 24).toUInt8
+    s.setPage i (some p)
+  else
+    ((((s.writeByte off w.toUInt8).writeByte (off + 1) (w >>> 8).toUInt8).writeByte (off + 2)
+      (w >>> 16).toUInt8).writeByte (off + 3) (w >>> 24).toUInt8)
 
 /-- `bytes` bytes at `addr` as words, little-endian; the last word holds a sub-word access in
 its low bits. -/

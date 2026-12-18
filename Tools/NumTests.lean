@@ -953,6 +953,42 @@ def fastTensor (scale : Nat) : Tally := Id.run do
         let got := m.tile inF inF outF as bs cs
         let want := (List.range 6).toArray.map fun ij => m.dot inF inF outF as[ij / 2]! bs[ij % 2]! cs[ij]!
         t := t.check (got == want) fun _ => s!"{repr inF} tile: {got.map hex}, dot {want.map hex}"
+  -- block-scaled (UE8M0, OCP MX) elements under their scales: the words' datapath against `dotVals` of
+  -- `BlockFormat.value`, every MX element format, random scales (the NaN one among them) over K of one,
+  -- two and four blocks of 32
+  let mx := Hopper.f8f32.value
+  for elem in [Format.e4m3, .e5m2, .e2m3, .e3m2, .e2m1] do
+    for _ in [0:300 * scale] do
+      let (kb, g1) := g.bits 2
+      g := g1
+      let k := 32 * [1, 2, 4, 1][kb]!
+      let mut a : Array Nat := #[]
+      let mut b : Array Nat := #[]
+      for _ in [0:k] do
+        let (x, g2) := operand elem g elem.one
+        let (y, g3) := operand elem g2 x
+        g := g3
+        a := a.push x
+        b := b.push y
+      let mut sa : Array Nat := #[]
+      let mut sb : Array Nat := #[]
+      for _ in [0:k / 32] do
+        let (s1, g4) := g.bits 8
+        let (s2, g5) := g4.bits 8
+        g := g5
+        -- mostly near 127, sometimes anywhere (255, the NaN scale, included)
+        sa := sa.push (if s1 % 4 == 0 then s1 else 120 + s1 % 16)
+        sb := sb.push (if s2 % 4 == 0 then s2 else 120 + s2 % 16)
+      let (c, g6) := operand .f32 g Format.f32.one
+      g := g6
+      let bf : BlockFormat := { elem, scale := .ue8m0, size := 32 }
+      let want := mx.dotVals elem.man elem.man .f32 ((Array.range k).map fun i => bf.value sa[i / 32]! a[i]!)
+        ((Array.range k).map fun i => bf.value sb[i / 32]! b[i]!) c
+      let (ca, d) := (TensorModel.Codec.of elem, mx.prepare elem.man elem.man .f32)
+      let got := (d.dot mx.blockSize ((Array.range k).map fun i => ca.encodeScaled sa[i / 32]!.toUInt32 a[i]!.toUInt32)
+        ((Array.range k).map fun i => ca.encodeScaled sb[i / 32]!.toUInt32 b[i]!.toUInt32) c.toUInt64).toNat
+      t := t.check (got == want) fun _ =>
+        s!"{repr elem} scaled block: {a.map hex} under {sa}, {b.map hex} under {sb}, c {hex c}: words {hex got}, model {hex want}"
   -- empty and unequal lengths
   let e8 := Hopper.f8f32.value
   for (as, bs) in [(#[#[0]], #[#[]]), (#[#[]], #[#[]]), (#[#[0x38, 0x38]], #[#[0x38]])] do

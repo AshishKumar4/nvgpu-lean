@@ -65,6 +65,16 @@ after an in-flight acquire), so the checks stay with the master. Loops in place 
 list prefixes, and a merge of the SMs' already-ordered records in place of the sort, measured no
 faster and were not kept.
 
+## Blackwell's block-scaled MMAs
+
+A captured B300 MXFP8 grouped GEMM (`dew_gmm`, `NVGPU_LEAN_CAPTURE`, `lake exe replay`; 148 CTA pairs)
+to cycle 24 000 on one worker spent 74% of its time in its `tcgen05.mma` results: the MX kinds' products
+were summed by `TensorModel.dotVals` over `Nat`-scaled values (`blockVals`), the unscaled kinds' by the
+words' datapath. Each element is now encoded once under its block's UE8M0 scale (a power of two:
+`Codec.encodeScaled` moves its exponent field) and summed by `Datapath.dot`; `num-tests` checks the
+two equal on random blocks of every MX element format. The window took 607 s before and 172 s after,
+the same 25 411 cycles and 693 300 warp instructions.
+
 Changes so far, each measured over the whole timed GEMM in one container (wall time; one worker,
 then the default workers):
 

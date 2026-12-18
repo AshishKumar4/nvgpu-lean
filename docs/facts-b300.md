@@ -13,7 +13,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `gpcSMs` | 10, 20, 20, 20, 20, 20, 20, 18 | measured | engine | `meas` measurements/b200/out/gpcs.txt |  |
 | `smsps` | 4 | documented | engine | `hopper-whitepaper` H100 SM key features: four SM sub-partitions (processing blocks) |  |
 | `clockMHz` | 2032 | measured | engine | `meas` measurements/b300/out/tcgen05.txt:1 |  |
-| `clockSustainedMHz` | 1577 | measured | engine | `meas` measurements/b300/out/ncu-gdn32k.csv: dew_gmm__l653bb0addf, gpc__cycles_elapsed.avg.per_second over its 778 µs |  |
+| `clockSustainedMHz` | 1577 | measured | not modelled yet | `meas` measurements/b300/out/ncu-gdn32k.csv: dew_gmm__l653bb0addf, gpc__cycles_elapsed.avg.per_second over its 778 µs |  |
 | `maxClusterCtas` | 16 | documented | engine | `blackwell-tuning` §1.4.1.2: B200 allows a nonportable cluster size of 16 |  |
 
 ## Occupancy limits
