@@ -139,9 +139,20 @@ static int gpuAt(CUdeviceptr x) {
 }
 static _Atomic(CUresult) sticky;      // a failed launch or copy: the device is lost, as a GPU's context would be
 static int functional = 1;
-static char timedOnly[256];          // NVGPU_LEAN_TIMED=NAME: the kernels timed (the rest functional)
+static char timedOnly[256];          // NVGPU_LEAN_TIMED=NAME[,NAME…]: the kernels timed (the rest functional)
 // Whether a launch of kernel `name` runs functionally (untimed).
-static int functionalFor(const char *name) { return timedOnly[0] ? !strstr(name, timedOnly) : functional; }
+// Whether a kernel runs functional: under NVGPU_LEAN_TIMED=NAME[,NAME…], unless its name holds one of the names.
+static int functionalFor(const char *name) {
+  if (!timedOnly[0]) return functional;
+  for (const char *p = timedOnly; *p;) {
+    const size_t n = strcspn(p, ",");
+    char part[256];
+    snprintf(part, sizeof part, "%.*s", (int)n, p);
+    if (n > 0 && strstr(name, part)) return 0;
+    p += n + (p[n] == ',');
+  }
+  return 1;
+}
 static char toolkit[512] = "/usr/local/cuda";
 static char cacheDir[512];
 static char lastError[8192];  // a CUTLASS kernel's mangled name alone passes 1500 bytes
