@@ -110,7 +110,7 @@ def showList (ns : List Nat) : String := ", ".intercalate (ns.map toString)
 /-- A part's facts in titled sections. Every field of `Params` appears: the patterns below name
 all of them, so a new field does not compile until it has a row. -/
 def sections (p : Params) : List (String × List Row) :=
-  let ⟨_, target, features, sms, gpcSMs, smsps, clockMHz, maxThreadsPerSM, maxCtasPerSM, maxWarpsPerSM, regsPerSM,
+  let ⟨_, target, features, sms, gpcSMs, smsps, clockMHz, clockSustainedMHz, maxThreadsPerSM, maxCtasPerSM, maxWarpsPerSM, regsPerSM,
     regAllocUnit, smemPerSM, smemPerCtaMax, smemReservedPerCta, issuePolicy, readRelease,
     barrierCycles, barrierArrivalCycles, maxClusterCtas, regFile, frontEnd, mem, tensor, sync, tma,
     launch, link, ops⟩ := p
@@ -142,8 +142,9 @@ def sections (p : Params) : List (String × List Row) :=
   let ⟨emptyGraphPs, kernelGapPs, kernelGapPdlPs, ctaDispatchCycles, gpcLaunchCycles⟩ := launch
   let ⟨peerGBps, kinds⟩ := link
   [("Structure and clock",
-    [row "target" target id, row "features" features Features.render, rowN "sms" sms, row "gpcSMs" gpcSMs showList, rowN "smsps" smsps, rowN "clockMHz" clockMHz,
-     rowN "maxClusterCtas" maxClusterCtas]),
+    [row "target" target id, row "features" features Features.render, rowN "sms" sms, row "gpcSMs" gpcSMs showList, rowN "smsps" smsps, rowN "clockMHz" clockMHz] ++
+    (clockSustainedMHz.map (rowN "clockSustainedMHz")).toList ++
+    [rowN "maxClusterCtas" maxClusterCtas]),
    ("Occupancy limits",
     [rowN "maxThreadsPerSM" maxThreadsPerSM, rowN "maxCtasPerSM" maxCtasPerSM,
      rowN "maxWarpsPerSM" maxWarpsPerSM, rowN "regsPerSM" regsPerSM,

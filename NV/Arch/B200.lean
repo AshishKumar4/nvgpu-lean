@@ -311,6 +311,11 @@ def b300 : Params := { b200 with
   -- SXM6 AC (driver 620.70.10), and its maximum: every result's header.
   clockMHz := measOn 2032 "measurements/b300/out/tcgen05.txt:1"
     ""
+  -- Nsight Compute's elapsed cycles over each kernel's duration on the same B300 (unlocked clocks): the
+  -- longest dense GEMM's; Dew's other dense GEMMs held 1602 to 1669 MHz, its attention forward 1787, its
+  -- lighter kernels (normalisation, convolution, recurrences) 1906 to 2032.
+  clockSustainedMHz := some <| measOn 1577
+    "measurements/b300/out/ncu-gdn32k.csv: dew_gmm__l653bb0addf, gpc__cycles_elapsed.avg.per_second over its 778 µs"
   sms := inferred 148 "hgx-b200" "HGX B300 and HGX B200: FP32 600 TFLOPS, FP16/BF16 36 and FP8 72 PFLOPS sparse alike"
     ""
   -- First match wins (`Params.timingOf`): MUFU.EX2's rule ahead of MUFU's.

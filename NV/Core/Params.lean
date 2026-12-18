@@ -453,6 +453,9 @@ structure Params where
   gpcSMs : Fact (List Nat)
   smsps : Fact Nat
   clockMHz : Fact Nat
+  /-- The SM clock a long dense tensor-core kernel holds, power-bound, below `clockMHz` (the clock the
+  part's lighter kernels run at): where a profile of such a kernel on the part measured it, else none. -/
+  clockSustainedMHz : Option (Fact Nat) := none
   maxThreadsPerSM : Fact Nat
   maxCtasPerSM : Fact Nat
   maxWarpsPerSM : Fact Nat
