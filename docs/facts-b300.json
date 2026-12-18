@@ -3793,6 +3793,18 @@
    "name": "clockMHz",
    "measuredOn": null,
    "kind": "measured"},
+  {"value": "1577",
+   "source":
+   {"ref": "meas",
+    "loc":
+    "measurements/b300/out/ncu-gdn32k.csv: dew_gmm__l653bb0addf, gpc__cycles_elapsed.avg.per_second over its 778 µs"},
+   "section": "Structure and clock",
+   "role": "engine",
+   "number": 1577,
+   "note": "",
+   "name": "clockSustainedMHz",
+   "measuredOn": null,
+   "kind": "measured"},
   {"value": "16",
    "source":
    {"ref": "blackwell-tuning",
