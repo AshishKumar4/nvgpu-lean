@@ -296,8 +296,8 @@ static int xlaDelayKernel(const char *name) {
 
 // NVGPU_LEAN_CAPTURE=NAME[,NAME…] with NVGPU_LEAN_CAPTURE_DIR: each launch of a kernel whose name holds one
 // of the names written there before it runs (`nvgpu_launch_capture`: DIR/<n>-<kernel>.nvcap, n counting this
-// process's captures), for `lake exe replay` to time alone; the launch itself runs in the simulator,
-// functional (untimed), and keeps no time for its shape.
+// process's captures), for `lake exe replay` to time alone; the launch itself runs functional (accelerated
+// in the accelerated mode), and keeps no time for its shape.
 static int captureOf(const char *name) { return nameListed(getenv("NVGPU_LEAN_CAPTURE"), name); }
 
 static int captures;
@@ -365,7 +365,7 @@ static CUresult runKernel(Op *o) {
   uint64_t start = G.lean && !functional && !o->programmatic ? nvgpu_device_launch_start(lend()) : 0;
   int preparing = accelPreparing();
   int timed = accelArch() && !functional && !preparing && accelTimeOf(o, &cycles);
-  int simulated = !accelArch() || preparing || capturing || (!functional && !timed);
+  int simulated = !accelArch() || preparing || (!functional && !timed);
   // NVGPU_LEAN_ACCEL_NOSIM=1: an accelerated timed run simulates nothing; a shape without a kept time
   // (`accelTimeOf`) fails its launch.
   if (r == CUDA_SUCCESS && simulated && accelArch() && !preparing && getenv("NVGPU_LEAN_ACCEL_NOSIM") &&
@@ -373,6 +373,9 @@ static CUresult runKernel(Op *o) {
     note("%s: no time kept for this launch's shape, and NVGPU_LEAN_ACCEL_NOSIM forbids simulating it", o->f->name);
     r = CUDA_ERROR_LAUNCH_FAILED;
   }
+  // A captured launch: the device's memory brought here first (the host GPU's pages pulled).
+  if (r == CUDA_SUCCESS && capturing)
+    r = accelArch() && !preparing && !accelHostAll(0) ? CUDA_ERROR_LAUNCH_FAILED : captureLaunch(o);
   if (r == CUDA_SUCCESS && !simulated) {
     accelLiftFailed = 0;
     r = accelCheckOf(o->f->name) ? accelChecked(o) : accelKernel(o);
@@ -395,7 +398,6 @@ static CUresult runKernel(Op *o) {
     if (getenv("NVGPU_LEAN_VERBOSE"))
       fprintf(stderr, "nvgpu-lean: %s: pulled the host GPU's pages in %.3f s\n", o->f->name, accelNow() - pull0);
   }
-  if (r == CUDA_SUCCESS && capturing) r = captureLaunch(o);
   if (r != CUDA_SUCCESS || !simulated)
     ;
   else if (ngpus > 1) {
