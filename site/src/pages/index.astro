@@ -1,0 +1,171 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import '../styles/landing.css';
+
+const parts = [
+	{ key: 'a100-40, a100-80', gpu: 'A100 SXM4 40 / 80 GB', target: 'sm_80', notes: 'Ampere, mma.sync, cp.async' },
+	{ key: 'h100, h100-pcie, h100-nvl', gpu: 'H100 SXM5 / PCIe / NVL', target: 'sm_90a', notes: 'Hopper, wgmma, TMA, clusters' },
+	{ key: 'h200, gh200', gpu: 'H200 SXM / GH200 480 GB', target: 'sm_90a', notes: 'HBM3e / Grace Hopper' },
+	{ key: 'rtxpro6000', gpu: 'RTX PRO 6000 Blackwell', target: 'sm_120a', notes: 'Workstation Blackwell' },
+	{ key: 'b200', gpu: 'B200', target: 'sm_100a', notes: 'Tensor memory, 1-CTA & 2-CTA tcgen05, MXFP8/NVFP4' },
+	{ key: 'b300', gpu: 'B300', target: 'sm_103a', notes: 'Blackwell Ultra' },
+];
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'nvgpu-lean',
+		description: 'Formally verified NVIDIA GPU simulator in Lean 4.',
+		template: 'splash',
+		pagefind: false,
+	}}
+	hasSidebar={false}
+>
+	<div class="nv-landing not-content">
+		<section class="nv-hero">
+			<div>
+				<div class="nv-eyebrow">Lean 4 · PTX &amp; SASS · Ampere to Blackwell</div>
+				<h1>A formally verified NVIDIA GPU simulator.</h1>
+				<p class="nv-lead">
+					Simulate PTX and compiled SASS on CPU with silicon-calibrated cycle timing, lift Blackwell
+					and Hopper kernels onto cheaper NVIDIA GPUs bit-exact with Lean, run unmodified JAX and
+					PyTorch suites on emulated GPU meshes, and prove kernel correctness against the PTX memory model.
+				</p>
+				<div class="nv-actions">
+					<a class="nv-btn nv-btn-primary" href="/tutorials/running-kernels/">Get started</a>
+					<a class="nv-btn" href="/tutorials/emulated-jax/">Emulated CUDA tutorial</a>
+					<a class="nv-btn" href="https://github.com/AshishKumar4/nvgpu-lean">GitHub</a>
+				</div>
+			</div>
+			<div class="nv-terminal" aria-label="Quickstart commands">
+				<div class="nv-terminal-bar">
+					<span>quickstart.sh</span>
+					<span>no GPU required</span>
+				</div>
+				<pre><code><span class="dim"># 1. Run a Blackwell tcgen05 kernel on CPU with race checks</span>
+<span class="cmd">tools/cuda/install.sh</span> ~/cuda &amp;&amp; export PATH=~/cuda/bin:$PATH
+<span class="cmd">lake build</span> sim
+<span class="cmd">lake exe sim</span> examples/specs/tcgen05_gemm.json --gpu b200 --races
+
+<span class="dim"># 2. Or run unmodified JAX on an emulated 8x B200 mesh</span>
+<span class="cmd">sh</span> tools/cudadev/build.sh
+<span class="cmd">LD_LIBRARY_PATH</span>=.lake/build/cudadev <span class="cmd">NVGPU_LEAN_GPU</span>=b200x8 \
+  python tools/cudadev/jax_mesh.py</code></pre>
+			</div>
+		</section>
+
+		<section class="nv-stats" aria-label="Verified codebase facts">
+			<div>
+				<div class="nv-stat-value">191</div>
+				<div class="nv-stat-label">Lean 4 source modules</div>
+			</div>
+			<div>
+				<div class="nv-stat-value">1,219</div>
+				<div class="nv-stat-label">Theorems and lemmas</div>
+			</div>
+			<div>
+				<div class="nv-stat-value">10</div>
+				<div class="nv-stat-label">NVIDIA GPUs modeled (sm_80 to sm_120a)</div>
+			</div>
+			<div>
+				<div class="nv-stat-value">0 sorry</div>
+				<div class="nv-stat-label">No axiom, partial, or unsafe in library</div>
+			</div>
+		</section>
+
+		<section class="nv-section">
+			<h2>Four workflows on one verified semantics</h2>
+			<p class="nv-section-sub">
+				Every execution mode shares the same Lean 4 PTX/SASS semantics, IEEE and tensor-core
+				numerics, and PTX memory model.
+			</p>
+			<div class="nv-grid">
+				<article class="nv-card">
+					<h3>Cycle-level CPU simulation and bug checks</h3>
+					<p>
+						Run <code>.cu</code>, <code>.ptx</code>, or <code>.cubin</code> kernels with warp
+						schedulers, scoreboards, register banks, L1/SMEM, L2, DRAM, TMA, <code>wgmma</code>,
+						and <code>tcgen05</code>. Catch data races (<code>--races</code>), unwritten output bytes
+						(<code>--unwritten</code>), writeback hazards, and roofline gaps (<code>lake exe gap</code>).
+					</p>
+					<a class="nv-link" href="/tutorials/running-kernels/">Read the simulation tutorial &rarr;</a>
+				</article>
+				<article class="nv-card">
+					<h3>Blackwell and Hopper lifted onto cheaper GPUs</h3>
+					<p>
+						<code>tools/lift</code> translates target SASS into CUDA C and splits large
+						<code>wgmma</code>, <code>tcgen05.mma</code>, and TMA instructions across helper CTAs.
+						A B200 <code>tcgen05</code> GEMM runs on an A100 in 0.12 ms, matching the Lean simulator
+						byte for byte across all 33 reference launches.
+					</p>
+					<a class="nv-link" href="/guides/emulated-cuda/">How SASS lifting works &rarr;</a>
+				</article>
+				<article class="nv-card">
+					<h3>Drop-in emulated CUDA device</h3>
+					<p>
+						<code>tools/cudadev</code> builds a standalone <code>libcuda.so.1</code>, NVML,
+						<code>nvidia-smi</code>, CUPTI, and NCCL stack. Run unmodified CUDA, JAX, and PyTorch
+						code on a single emulated GPU or up to 16 devices (<code>NVGPU_LEAN_GPU=b200x8</code>),
+						optionally accelerated by a local L4, A100, or GH200.
+					</p>
+					<a class="nv-link" href="/tutorials/emulated-jax/">Run JAX on emulated GPUs &rarr;</a>
+				</article>
+				<article class="nv-card">
+					<h3>Formal proofs over real GPU kernels</h3>
+					<p>
+						Prove synchronization and tensor-core invariants under every execution allowed by the
+						PTX memory model: split-KV atomic reduction (<code>SplitMergeProgram.lean</code>),
+						TMA mbarrier rings (<code>RingSafety.lean</code>), and full Hopper/Blackwell K-loops
+						(<code>WgmmaShare.kloop</code>, <code>Tcgen05Share.kloop</code>).
+					</p>
+					<a class="nv-link" href="/tutorials/proving-a-kernel/">Walk through a Lean proof &rarr;</a>
+				</article>
+			</div>
+		</section>
+
+		<section class="nv-section">
+			<h2>Supported NVIDIA architectures</h2>
+			<p class="nv-section-sub">
+				Every hardware parameter in <code>NV/Arch/</code> is a sourced <code>Fact</code> checked against
+				microbenchmarks in <code>measurements/</code> via <code>lake exe calibrate</code>.
+			</p>
+			<div class="nv-table-wrap">
+				<table class="nv-table">
+					<thead>
+						<tr>
+							<th>Key</th>
+							<th>GPU</th>
+							<th>Target</th>
+							<th>Capabilities</th>
+						</tr>
+					</thead>
+					<tbody>
+						{
+							parts.map((part) => (
+								<tr>
+									<td><code>{part.key}</code></td>
+									<td>{part.gpu}</td>
+									<td><code>{part.target}</code></td>
+									<td>{part.notes}</td>
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section class="nv-section">
+			<h2>Part of the Dew compiler and training stack</h2>
+			<p class="nv-section-sub">
+				nvgpu-lean validates generated Ampere, Hopper, and Blackwell kernels from Rime and Dew without
+				requiring physical target silicon in the inner loop.
+			</p>
+			<div class="nv-footer-links">
+				<a href="https://rime.dewml.dev">Rime: Formally verified GPU compiler &rarr;</a>
+				<a href="https://dewml.dev">Dew: JAX and Flax model training &rarr;</a>
+				<a href="https://github.com/AshishKumar4/nvgpu-lean">Source on GitHub &rarr;</a>
+			</div>
+		</section>
+	</div>
+</StarlightPage>

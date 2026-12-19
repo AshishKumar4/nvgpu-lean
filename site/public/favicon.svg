@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="nvgpu-lean">
+  <defs>
+    <linearGradient id="nv-fav-die" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6ee7b7"/>
+      <stop offset="0.55" stop-color="#10b981"/>
+      <stop offset="1" stop-color="#047857"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="#09130f"/>
+  <g transform="translate(128 128) scale(2.15)">
+    <g stroke="#34d399" stroke-width="3.2" stroke-linecap="round" opacity="0.85">
+      <path d="M-22,-42 V-33 M-7,-42 V-33 M7,-42 V-33 M22,-42 V-33"/>
+      <path d="M-22,33 V42 M-7,33 V42 M7,33 V42 M22,33 V42"/>
+      <path d="M-42,-22 H-33 M-42,-7 H-33 M-42,7 H-33 M-42,22 H-33"/>
+      <path d="M33,-22 H42 M33,-7 H42 M33,7 H42 M33,22 H42"/>
+    </g>
+    <rect x="-32" y="-32" width="64" height="64" rx="12" fill="url(#nv-fav-die)"/>
+    <rect x="-25" y="-25" width="50" height="50" rx="7" fill="#09130f"/>
+    <rect x="-19" y="-19" width="16" height="16" rx="3" fill="#6ee7b7"/>
+    <rect x="3" y="-19" width="16" height="16" rx="3" fill="#10b981"/>
+    <rect x="-19" y="3" width="16" height="16" rx="3" fill="#10b981"/>
+    <rect x="3" y="3" width="16" height="16" rx="3" fill="#a7f3d0"/>
+  </g>
+</svg>

@@ -1,0 +1,73 @@
+/* nvgpu-lean colors and typography: obsidian-emerald sister palette to dewml.dev. */
+
+:root {
+	--nvgpu-font: var(--font-geist);
+	--nvgpu-font-mono: var(--font-geist-mono);
+	--sl-font: var(--nvgpu-font);
+	--sl-font-mono: var(--nvgpu-font-mono);
+	--sl-line-height: 1.7;
+	--sl-content-width: 48rem;
+	--sl-sidebar-width: 17.5rem;
+
+	--sl-color-white: #eef8f4;
+	--sl-color-gray-1: #d5e6df;
+	--sl-color-gray-2: #a9c4b9;
+	--sl-color-gray-3: #759689;
+	--sl-color-gray-4: #4d6b5f;
+	--sl-color-gray-5: #20372e;
+	--sl-color-gray-6: #101d18;
+	--sl-color-black: #09130f;
+
+	--sl-color-accent: #10b981;
+	--sl-color-accent-low: #0a3325;
+	--sl-color-accent-high: #86efac;
+
+	--sl-color-bg-nav: #09130f;
+	--sl-color-bg-sidebar: #09130f;
+	--sl-color-bg-inline-code: #14261f;
+	--sl-color-hairline: #162922;
+	--sl-color-hairline-light: #1d352c;
+	--sl-color-hairline-shade: #050b08;
+
+	--nvgpu-surface: #0e1a15;
+	--nvgpu-surface-raised: #13241d;
+	--nvgpu-rule: #1c332a;
+	--nvgpu-muted: #8fb0a3;
+	--nvgpu-accent-text: #6ee7b7;
+	--nvgpu-accent-fill: #059669;
+}
+
+:root[data-theme='light'] {
+	--sl-color-white: #0b1c15;
+	--sl-color-gray-1: #162e24;
+	--sl-color-gray-2: #2b4a3d;
+	--sl-color-gray-3: #4e6e61;
+	--sl-color-gray-4: #7b998d;
+	--sl-color-gray-5: #c8ded4;
+	--sl-color-gray-6: #e6f2ec;
+	--sl-color-gray-7: #f2f8f5;
+	--sl-color-black: #fbfdfb;
+
+	--sl-color-accent: #059669;
+	--sl-color-accent-low: #d1fae5;
+	--sl-color-accent-high: #065f46;
+
+	--sl-color-bg-nav: #fbfdfb;
+	--sl-color-bg-sidebar: #fbfdfb;
+	--sl-color-bg-inline-code: #e8f3ee;
+	--sl-color-hairline: #dfece6;
+	--sl-color-hairline-light: #d5e6de;
+	--sl-color-hairline-shade: #cee1d8;
+
+	--nvgpu-surface: #f1f8f4;
+	--nvgpu-surface-raised: #ffffff;
+	--nvgpu-rule: #d6e8df;
+	--nvgpu-muted: #4b6c5f;
+	--nvgpu-accent-text: #047857;
+	--nvgpu-accent-fill: #059669;
+}
+
+body {
+	font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+	-webkit-font-smoothing: antialiased;
+}
