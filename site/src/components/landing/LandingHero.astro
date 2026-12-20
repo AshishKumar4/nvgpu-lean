@@ -1,0 +1,33 @@
+---
+import CopyCommand from './CopyCommand.astro';
+
+const cmd = 'lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --races';
+---
+
+<section class="hero" data-hero>
+	<div class="hero-stage" aria-hidden="true"></div>
+	<div class="hero-copy">
+		<h1 id="_top">NVIDIA GPU simulator from Ampere to&nbsp;Blackwell.</h1>
+		<p class="hero-lede">
+			Run PTX and SASS on a CPU with cycle-level timing, lift Hopper and Blackwell kernels onto
+			cheaper NVIDIA GPUs, or run unmodified CUDA, JAX, and PyTorch programs on an emulated CUDA
+			driver.
+		</p>
+		<CopyCommand command={cmd} />
+		<nav class="hero-links" aria-label="Start here">
+			<a class="button primary" href="/tutorials/running-kernels/">Get started</a>
+			<a class="button" href="/tutorials/emulated-jax/">Emulated CUDA</a>
+			<a class="button ghost" href="https://github.com/AshishKumar4/nvgpu-lean">GitHub</a>
+		</nav>
+	</div>
+</section>
+
+<script>
+	const hero = document.querySelector<HTMLElement>('[data-hero]');
+	if (hero) {
+		const root = document.documentElement;
+		const onScroll = () => root.toggleAttribute('data-past-hero', scrollY > hero.offsetHeight - 72);
+		addEventListener('scroll', onScroll, { passive: true });
+		onScroll();
+	}
+</script>

@@ -17,7 +17,7 @@ export default defineConfig({
 		starlight({
 			title: 'nvgpu-lean',
 			description:
-				'Formally verified NVIDIA GPU simulator in Lean 4: PTX and SASS semantics, cycle-level timing, SASS-to-CUDA lifting, an emulated CUDA device, and formal kernel proofs.',
+				'NVIDIA GPU simulator for Ampere, Hopper, and Blackwell: PTX and SASS execution, cycle-level timing, SASS-to-CUDA lifting, and an emulated CUDA driver.',
 			logo: { src: './src/assets/logo.svg' },
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/AshishKumar4/nvgpu-lean' }],
@@ -40,6 +40,9 @@ export default defineConfig({
 			components: {
 				Head: './src/components/starlight/Head.astro',
 				Header: './src/components/starlight/Header.astro',
+				Hero: './src/components/starlight/Hero.astro',
+				PageTitle: './src/components/starlight/PageTitle.astro',
+				Sidebar: './src/components/starlight/Sidebar.astro',
 			},
 			head: [
 				{ tag: 'meta', attrs: { name: 'theme-color', content: '#09130f', media: '(prefers-color-scheme: dark)' } },
@@ -59,7 +62,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Emulated CUDA & SASS lifting', slug: 'guides/emulated-cuda' },
 						{ label: 'Silicon calibration & timing', slug: 'guides/calibration' },
-						{ label: 'Formal proofs & memory model', slug: 'guides/formal-proofs' },
+						{ label: 'Memory model and kernel proofs', slug: 'guides/formal-proofs' },
 					],
 				},
 				{
