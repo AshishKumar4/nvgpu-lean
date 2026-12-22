@@ -74,6 +74,8 @@ def storeBytes : Nat := allocAddr + 4
 
 theorem storeBytes_eq : storeBytes = Space.tmemBytes := by decide
 
+theorem granules_eq : columns / granule = Space.tmemGranules := by decide
+
 /-- A `tcgen05` address's lane and column (§9.7.18.1.1). -/
 def laneOf (a : Nat) : Nat := (a >>> 16) % 2 ^ 16
 def colOf (a : Nat) : Nat := a % 2 ^ 16

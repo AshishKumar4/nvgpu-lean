@@ -146,6 +146,8 @@ __device__ __forceinline__ uint32_t shLoad(const Ctx& x, const uint8_t* p, uint3
 // where CTAs shared an SM, which no output depends on unless the kernel writes its column.
 constexpr uint64_t TMEM_BYTES = 4ull * 128 * 512 + 256;
 constexpr uint32_t TMEM_ALLOC = 4u * 128 * 512;
+// The bits of that word that stand for columns, 32 each (`Space.tmemGranules`).
+constexpr uint32_t TMEM_GRANULES = 16;
 __device__ __forceinline__ uint32_t tmemByte(uint32_t lane, uint32_t col) { return 4u * (512u * lane + col); }
 // A `.tmem` byte: this CTA's below 2^24, the cluster CTA of rank `(b >> 24) - 1`'s above
 // (`Tcgen05.peerByte`).
@@ -861,12 +863,12 @@ __device__ __forceinline__ uint32_t rowLane(uint32_t m, uint32_t l0, uint32_t i)
 // allocator word (`findSetAlign`); the first granule, or -1.
 __device__ inline int tmemAlloc(const Ctx& x, uint32_t n) {
   unsigned* w = (unsigned*)(x.tmem + TMEM_ALLOC);
-  if (n == 0 || n > 32 || (n & (n - 1))) { atomicOr(x.fault, 32u); return -1; }
+  if (n == 0 || n > TMEM_GRANULES || (n & (n - 1))) { atomicOr(x.fault, 32u); return -1; }
   unsigned old = *(volatile unsigned*)w, assumed;
   do {
     assumed = old;
     int g = -1;
-    for (uint32_t k = 0; k < 32 / n; ++k)
+    for (uint32_t k = 0; k < TMEM_GRANULES / n; ++k)
       if (((uint64_t)assumed >> (k * n)) % (1ull << n) == 0) { g = (int)(k * n); break; }
     if (g < 0) return -1;
     old = atomicCAS(w, assumed, assumed | (unsigned)((((uint64_t)1 << n) - 1) << g));

@@ -19,18 +19,18 @@ private def u64 (ws : Array UInt32) (i : Nat) : UInt64 :=
 
 private def ofU64 (v : UInt64) : Array UInt32 := #[v.toUInt32, (v >>> 32).toUInt32]
 
-/-- The lowest index, a multiple of `n`, of `n` clear bits of the 32-bit `x` (`n` a power of two
-from 1 to 32; `none` for any other `n` or when every such run has a bit set). -/
+/-- The first of the lowest `n` free granules in a row, at a multiple of `n`, that the tensor-memory
+allocator's word `x` has (`n` a power of two up to `Space.tmemGranules`; `none` for any other `n` or when
+every such run has a granule taken). -/
 def findSetAlign (x : UInt32) (n : Nat) : Option Nat :=
-  if n == 0 || n > 32 || n &&& (n - 1) != 0 then none
-  else (List.range (32 / n)).findSome? fun k =>
+  if n == 0 || n > Space.tmemGranules || n &&& (n - 1) != 0 then none
+  else (List.range (Space.tmemGranules / n)).findSome? fun k =>
     if (x.toNat >>> (k * n)) % 2 ^ n == 0 then some (k * n) else none
 
-/-- The lowest index of `n` clear bits of the 32-bit `x`, at any position (`n` from 1 to 32; `none`
-for any other `n` or when there is no such run). -/
+/-- The same at any position (`n` from 1 to `Space.tmemGranules`). -/
 def findSet (x : UInt32) (n : Nat) : Option Nat :=
-  if n == 0 || n > 32 then none
-  else (List.range (33 - n)).findSome? fun i =>
+  if n == 0 || n > Space.tmemGranules then none
+  else (List.range (Space.tmemGranules + 1 - n)).findSome? fun i =>
     if (x.toNat >>> i) % 2 ^ n == 0 then some i else none
 
 /-- The new value of an atomic on `old` with operand `b` (and, for `cas`, the swap value `c`),

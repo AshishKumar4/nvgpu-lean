@@ -314,6 +314,12 @@ def cases : List Case := [
     formTargets := ["sm_100a"],
     skipOn := [("sm_80", "tcgen05 needs sm_100a"), ("sm_90a", "tcgen05 needs sm_100a"),
       ("sm_120a", "tcgen05 needs sm_100a")] },
+  -- All 512 columns for each of 296 CTAs, two to an SM: the second waits for the first's.
+  { file := "tests/diff/tc5full.ptx", kernel := "tc5full", grid := 296, threads := 32, per := 2,
+    bufs := [Array.replicate (2 * 32 * 296) 0],
+    forms := ["UTCATOMSWS.FIND_AND_SET.ALIGN", "UTCATOMSWS.AND"], formTargets := ["sm_100a"],
+    skipOn := [("sm_80", "tcgen05 needs sm_100a"), ("sm_90a", "tcgen05 needs sm_100a"),
+      ("sm_120a", "tcgen05 needs sm_100a")] },
   -- tcgen05.cp in every shape, decompressing and from a swizzled source, and tcgen05.shift.
   -- One CTA, then a cluster of two (BROADCAST's response and complete-tx reach both CTAs).
   { file := "tests/diff/clc.ptx", kernel := "clc", grid := 2, threads := 32, per := 2,
