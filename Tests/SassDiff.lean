@@ -463,6 +463,11 @@ def cases : List Case := [
   { file := "tests/diff/fhfmah1.ptx", kernel := "fhfmah1", threads := 64, per := 4,
     bufs := [Array.replicate (4 * 64) 0, inputs edges32 (2 * 64)],
     forms := ["FHFMA.BF16"], formTargets := ["sm_100a", "sm_103a"] },
+  -- Integers that are a byte or a half of a register (`I2F.U8.RP R10, R8.B3`), and the divisions ptxas makes of them.
+  { file := "tests/diff/i2fpart.ptx", kernel := "i2fpart", threads := 64, per := 8,
+    bufs := [Array.replicate (8 * 64) 0,
+      #[190, 8] ++ (inputs edges32 (2 * 63)).map fun w => if w % 256 == 0 then w ||| 1 else w],
+    forms := ["I2F.U8.RP", "I2F.U16.RP", "I2F.S16"], formTargets := ["sm_80", "sm_100a", "sm_103a", "sm_120a"] },
   -- tex.grad (TXD): the gradients read, not used, on the launch's one-level textures.
   { file := "tests/diff/texgrad.ptx", kernel := "texgrad", threads := 64, per := 4,
     bufs := [Array.replicate (4 * 64) 0, smallFloats (8 * 6 * 4)], extra := [le 1 8],

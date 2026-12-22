@@ -233,6 +233,36 @@ def checkLop3Pred : IO (List String) := do
         | _ => failures := failures ++ ["LOP3 predicate: expected register effect"]
   return failures
 
+/-- A byte or half that an operand selects is read by the forms that have a meaning for it, and any other faults, rather
+than read the whole register or its low end: `I2F.U8.RP R10, R8.B3` read byte 0. -/
+def checkParts : IO (List String) := do
+  let env : Env :=
+    { ctx := { ntid := (32, 1, 1), nctaid := (1, 1, 1), ctaid := (0, 0, 0), warp := 0, threads := 32 },
+      const0 := Store.empty 0 0 }
+  let warp := (Warp.init 4 32).setR 1 0 0x08be92f1
+  let run (op : String) (mods : Array String) (from_ : Operand) (rest : Array Operand) : Effect Warp :=
+    let instr := ins 0 op mods (#[r 2, from_] ++ rest) (ctrl 4)
+    (decodeAt { name := "parts", regs := 4, code := #[instr] } 0).run env warp 1
+  let part (name : String) : Operand := .reg ⟨.r, 1⟩ { suffix := #[name] }
+  let mut failures := []
+  for (type, name, want) in [("U8", "B1", 0x43120000), ("S8", "B1", 0xc2dc0000), ("U8", "B2", 0x433e0000),
+      ("U8", "B3", 0x41000000), ("U16", "H1", 0x450be000)] do
+    match run "I2F" #[type] (part name) #[] with
+    | .reg s wb =>
+      let found := (wb s).getR 2 0
+      if found != UInt32.ofNat want then failures := failures ++ [s!"I2F.{type} of .{name}: {found}, expected {want}"]
+    | _ => failures := failures ++ [s!"I2F.{type} of .{name}: expected a register effect"]
+  let others : List (String × Array String × Operand × Array Operand) :=
+    [("I2F", #["U32"], part "B3", #[]), ("I2F", #["U16"], part "B2", #[]), ("I2F", #["U8"], part "H1", #[]),
+     ("I2F", #["U8"], .reg ⟨.r, 1⟩ { neg := true, suffix := #["B1"] }, #[]), ("MUFU", #["EX2"], part "H1", #[]),
+     ("F2FP", #["BF16", "F32", "PACK_AB"], part "H1", #[r 3]), ("FADD", #[], part "H1", #[r 3]),
+     ("HADD2", #[], part "B1", #[r 3]), ("MOV", #[], part "B1", #[]), ("IADD3", #[], part "H1", #[r 3, r 3])]
+  for (op, mods, from_, rest) in others do
+    match run op mods from_ rest with
+    | .fault _ => pure ()
+    | _ => failures := failures ++ [s!"{op} {mods} of a part it has no meaning for: expected a fault"]
+  return failures
+
 /-- LEA's carry out with a negated source (`LEA R2, P0, -R1, R3, 0x3`): `-a` is negated after the
 shift, so `-0` carries as `IADD3`'s does; Triton's 64-bit bounds take their high words from it. -/
 def checkLeaNeg : IO (List String) := do
@@ -693,7 +723,8 @@ def main (args : List String) : IO UInt32 := do
   let fs ← if args.isEmpty || args.contains "lop3-pred" then checkLop3Pred else pure []
   let fs := fs ++ (← if args.isEmpty || args.contains "lea-neg" then checkLeaNeg else pure [])
   let fs := fs ++ (← if args.isEmpty || args.contains "globaltab" then checkGlobalTable else pure [])
-  IO.println s!"LOP3 predicates, LEA carries, module data: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"
+  let fs := fs ++ (← if args.isEmpty || args.contains "parts" then checkParts else pure [])
+  IO.println s!"LOP3 predicates, LEA carries, module data, parts of registers: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"
   failures := failures ++ fs
   let suites := [("ints", checkInts), ("ctrl", checkCtrl), ("warp", checkWarp),
     ("atomics", checkAtomics)]

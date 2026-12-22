@@ -27,7 +27,7 @@ structure Form where
 
 namespace Form
 
-def o (f : Form) (n : Nat) : Operand := f.i.operands[n]?.getD (.name "?")
+def o (f : Form) (n : Nat) : Operand := whole f.i n
 
 /-- A run: the executing lanes (guarded; one lane for the uniform datapath) to an effect. -/
 def run (f : Form) (u : Bool) (g : Env → View → UInt32 → Warp → Out) : Run :=

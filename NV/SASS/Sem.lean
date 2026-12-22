@@ -51,7 +51,10 @@ structure Issue where
 
 namespace Issue
 
-def o (x : Issue) (n : Nat) : Operand := x.i.operands[n]?.getD (.name "?")
+def o (x : Issue) (n : Nat) : Operand := whole x.i n
+
+/-- Operand `n`, which may select a part of a register, for semantics that ask it which. -/
+def selecting (x : Issue) (n : Nat) : Operand := x.i.operands[n]?.getD (.name "?")
 
 /-- The warp with the lanes at this instruction moved past it. -/
 def fin (x : Issue) (w : Warp) : Warp := w.advance x.m x.pc
@@ -75,6 +78,8 @@ def result (x : Issue) (uniform : Bool) (f : Nat → Option (List Write)) : Out 
   return .reg (x.fin x.w) ws.toList
 
 def s (x : Issue) (l n : Nat) : Option UInt32 := src x.env x.v l (x.o n)
+/-- Source `n` of `width` bits: the part of its register that it selects, or the low one. -/
+def low (x : Issue) (l n width : Nat) : Option UInt32 := srcLow x.env x.v l width (x.selecting n)
 def sN (x : Issue) (l n : Nat) : Option Nat := srcN x.env x.v l (x.o n)
 def p (x : Issue) (l n : Nat) : Option Bool := pred x.v l (x.o n)
 
@@ -93,7 +98,7 @@ structure Dec where
 
 namespace Dec
 
-def o (d : Dec) (n : Nat) : Operand := d.i.operands[n]?.getD (.name "?")
+def o (d : Dec) (n : Nat) : Operand := whole d.i n
 
 def bad (d : Dec) : String := s!"{d.i.full} at {d.i.pc}: unsupported form"
 
@@ -646,12 +651,8 @@ def decodeInt (d : Dec) : Option Run :=
     | "R2P" =>
       -- `R2P PR, Ra, mask`: predicates P0–P6 under mask take Ra's bits; `Ra.B1`–`.B3`, those of
       -- that byte of Ra.
-      let sh : UInt32 := match d.o 1 with
-        | .reg _ m => if m.suffix.contains "B1" then 8 else if m.suffix.contains "B2" then 16
-            else if m.suffix.contains "B3" then 24 else 0
-        | _ => 0
       some (res fun x l => do
-        let a := (← x.s l 1) >>> sh; let mask ← x.s l 2
+        let a ← x.low l 1 8; let mask ← x.s l 2
         some ((List.range 7).filterMap fun b =>
           if (mask >>> b.toUInt32) &&& 1 == 1 then some (Write.p b (lane32 l) ((a >>> b.toUInt32) &&& 1 == 1))
           else none))
@@ -913,9 +914,10 @@ def decodeFloat (d : Dec) : Option Run :=
   let f64 (x : Issue) (l n : Nat) : Option Nat := (Float.src64 x.env x.v l (x.o n)).map (·.toNat)
   -- Packed pairs: the format of `HADD2`-like opcodes.
   let hf := if i.hasMod "BF16_V2" then NV.Num.Format.bf16 else NV.Num.Format.f16
-  let pair (x : Issue) (l n : Nat) : Option (Nat × Nat) :=
-    (Float.src x.env x.v l 0x80008000 (x.o n)).map fun v =>
-      let (h, lo) := Float.halves (x.o n) v; (h.toNat, lo.toNat)
+  let pair (x : Issue) (l n : Nat) : Option (Nat × Nat) := do
+    let o := x.selecting n
+    let (h, lo) ← Float.halves o (← Float.src x.env x.v l 0x80008000 o)
+    some (h.toNat, lo.toNat)
   let packed (hi lo : Nat) : UInt32 := ((hi % 2 ^ 16) * 2 ^ 16 + lo % 2 ^ 16).toUInt32
   let hsat (v : Nat) : Nat := if sat then NV.Num.satUnit hf v else v
   -- Uniform-datapath forms (`UFMUL`, `UFSETP`, `UI2F`, sm_100 on) share their vector forms'.
@@ -942,9 +944,7 @@ def decodeFloat (d : Dec) : Option Run :=
     -- Mosaic GPU row sum on sm_103a has them, which read the low half twice); the last operand binary32
     -- (tests/diff/mixadd.ptx, fhfmah1.ptx).
     let nf := if i.hasMod "BF16" then NV.Num.Format.bf16 else NV.Num.Format.f16
-    let narrow (x : Issue) (l n : Nat) : Option Nat :=
-      (Float.src x.env x.v l 0x80008000 (x.o n)).map fun v =>
-        NV.Num.cvt nf f32 .rn {} (Float.halves (x.o n) v).2.toNat
+    let narrow (x : Issue) (l n : Nat) : Option Nat := (pair x l n).map fun (_, lo) => NV.Num.cvt nf f32 .rn {} lo
     if op == "FHADD" then
       some <| d.res d.uniform fun x l => do
         wr (x.o 0) l (fin32 (NV.Num.add f32 r ftz (← narrow x l 1) (← fs x l 2)))
@@ -1132,11 +1132,13 @@ def decodeFloat (d : Dec) : Option Run :=
       let c ← if op == "HFMA2" then (pair x l 3).map some else pure none
       wr (x.o 0) l (packed (f ah bh (c.map (·.1))) (f al bl (c.map (·.2))))
   | "I2FP" | "I2F" =>
-    -- `I2FP.F32.S32`, `I2F[.F64|.F16][.S64|.U32…][.RP…] Rd, Ra`: integer to float.
+    -- `I2FP.F32.S32`, `I2F[.F64|.F16][.S64|.U32…][.RP…] Rd, Ra`: integer to float. One narrower than a
+    -- register is the byte or half of it that the operand selects (`I2F.U8.RP R10, R8.B3`, as ptxas divides
+    -- two bytes on sm_100a, which read the low byte: 190 / 8 was 2; tests/diff/i2fpart.ptx).
     let dst := (i.mods.findSome? Float.format).getD f32
     let (signed, width) := (i.mods.findSome? Float.intType).getD (true, 32)
     some <| d.res d.uniform fun x l => do
-      let a ← x.s l 1
+      let a ← x.low l 1 width
       let bits ← if width == 64 then (srcHi x.env x.v l (x.o 1)).map (fun h => toU64 a h |>.toNat)
         else pure a.toNat
       let v := NV.Num.ofInt dst r signed width bits
@@ -1215,18 +1217,13 @@ def decodeFloat (d : Dec) : Option Run :=
         -- of Ra's selected byte (`.B1`–`.B3`; byte 0 without one) widened to a binary16 pair, the
         -- high nibble the high half (tests/diff/fp4cvt.ptx).
         some <| d.res d.uniform fun x l => do
-          let v ← x.s l 1
-          let sel := match x.o 1 with
-            | .reg _ m => if m.suffix.contains "B1" then 1 else if m.suffix.contains "B2" then 2
-              else if m.suffix.contains "B3" then 3 else 0
-            | _ => 0
-          let byte := (v.toNat >>> (8 * sel)) % 256
+          let byte := (← x.low l 1 8).toNat % 256
           wr (x.o 0) l (packed (NV.Num.cvt .e2m1 .f16 .rn {} (byte / 16)) (NV.Num.cvt .e2m1 .f16 .rn {} (byte % 16)))
       else
       if src8.width != 8 then none else
       some <| d.res d.uniform fun x l => do
-        let v ← x.s l 1
-        let (_, h) := Float.halves (x.o 1) v
+        let h ← x.low l 1 16
+        let h := h &&& 0xffff
         wr (x.o 0) l (packed (NV.Num.cvt src8 .f16 .rn {} (h.toNat / 256)) (NV.Num.cvt src8 .f16 .rn {} (h.toNat % 256)))
     | _ => none
   | "MUFU" =>
@@ -1386,7 +1383,8 @@ def decodeTex (d : Dec) : Option Run :=
   if !["TEX", "TLD", "TLD4", "TXD", "TXQ", "SULD", "SUST", "SURED"].contains op then none else
   let ⟨dims, array, cube, mask, words⟩ := texForm i
   let handle (env : Env) (w : View) : Option UInt64 :=
-    (i.operands.findSome? fun | .reg ⟨.ur, u⟩ _ => some (w.getUR u).toUInt64 | _ => none) <|>
+    ((List.range i.operands.size).findSome? fun n => match d.o n with
+      | .reg ⟨.ur, u⟩ _ => some (w.getUR u).toUInt64 | _ => none) <|>
     ((i.operands.filterMap fun | .imm v => some v | _ => none)[1]? |>.map fun v =>
       (env.const0.readWord (4 * v.toNat)).toUInt64)
   let reg (n : Nat) : Option Nat := match d.o n with | .reg ⟨.r, r⟩ _ => some r | _ => none
@@ -2001,7 +1999,9 @@ def decodeGeneral (k : Kernel) (pc : Nat) : Op :=
       match decodeInt d <|> decodeCtrl d <|> decodeMem d <|> decodeFloat d <|> decodeMma d <|>
           decodeTex d <|> decodeMovm d with
       | some r => ⟨r, fp, footprint_setsB i⟩
-      | none => ⟨fun env v w m => match execAsync k env v w pc m i with
+      | none => ⟨fun env v w m =>
+          -- None of these reads a part of a register.
+          match if i.operands.any (fun o => (part? o).isSome) then none else execAsync k env v w pc m i with
           | some o => o
           | none => .fault s!"{i.full}: no semantics yet (pc {i.pc})", fp, footprint_setsB i⟩
 

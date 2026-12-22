@@ -105,6 +105,44 @@ def src (env : Env) (w : View) (lane : Nat) : Operand → Option UInt32
   | .not o => (src env w lane o).map (~~~ ·)
   | _ => none
 
+/-- A part of a register that an operand can select. -/
+inductive Part where
+  /-- `.B1`: a byte, by its number. -/
+  | byte (n : Nat)
+  /-- `.H1`: a half, by its number. -/
+  | half (n : Nat)
+  /-- `.H1_H1`: a half in both places of a packed pair. -/
+  | twice (n : Nat)
+
+/-- The part of its register that an operand selects, if it does. -/
+def part? : Operand → Option Part
+  | .reg _ m => m.suffix.findSome? fun
+    | "B0" => some (.byte 0) | "B1" => some (.byte 1) | "B2" => some (.byte 2) | "B3" => some (.byte 3)
+    | "H0" => some (.half 0) | "H1" => some (.half 1)
+    | "H0_H0" => some (.twice 0) | "H1_H1" => some (.twice 1)
+    | _ => none
+  | _ => none
+
+/-- Operand `n` of `i` for semantics that read registers whole: one that selects a part of a register is an operand they
+do not know, so an instruction whose form has no meaning for it here faults instead of computing with the whole register
+(`I2F.U8.RP R10, R8.B3` converted the low byte). Semantics that do read parts take the operand itself, and ask it which
+(`srcLow`, `Float.halves`). -/
+def whole (i : Instr) (n : Nat) : Operand :=
+  match i.operands[n]? with
+  | some o => if (part? o).isSome then .name "?" else o
+  | none => .name "?"
+
+/-- A source of `width` bits, in the low bits of the result: the byte or half its operand selects, or the low one where
+it selects none. What is above it is not cleared. A sign on a part, or a part of another width, has no meaning here. -/
+def srcLow (env : Env) (w : View) (lane width : Nat) (o : Operand) : Option UInt32 := do
+  let v ← src env w lane o
+  let signed := match o with | .reg _ m => m.neg || m.abs || m.not | _ => false
+  match part? o with
+  | none => some v
+  | some (.byte n) => if width == 8 && !signed then some (v >>> (8 * n).toUInt32) else none
+  | some (.half n) => if width == 16 && !signed then some (v >>> (16 * n).toUInt32) else none
+  | some (.twice _) => none
+
 /-- The high word of a 64-bit source pair: the next register, or the next constant word. -/
 def srcHi (env : Env) (w : View) (lane : Nat) : Operand → Option UInt32
   | .reg ⟨.r, 255⟩ _ => some 0

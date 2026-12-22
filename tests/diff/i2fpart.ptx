@@ -1,0 +1,64 @@
+// Integers narrower than a register, converted from the byte or half of it they are in (I2F.U8 Rd, Ra.B1..B3,
+// I2F.U16 Rd, Ra.H1), and the unsigned divisions ptxas makes with them, compared between the PTX interpreter and the
+// SASS simulator (Tests/SassDiff.lean). Thread t reads in[2t] and in[2t + 1] and writes out[8t + k]:
+//   0-2  cvt.rn.f32.u8 of bytes 1, 2 and 3 of a          3  cvt.rn.f32.u16 of its high half
+//   4    cvt.rn.f32.s16 of its high half                 5  cvt.rn.f32.s8 of its byte 3
+//   6    div.u32 of the low bytes of a and b, each taken by a shift up and one down. b's is not 0: with a guard against
+//        it here, ptxas would no longer know that it is a byte. Thread 0's are 190 and 8, which gave 2 for 23.
+//   7    div.u32 of their low halves, likewise
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry i2fpart(.param .u64 out, .param .u64 in)
+{
+  .reg .b16 lo, hi, h;
+  .reg .b32 t, a, b, r, x, y;
+  .reg .f32 f;
+  .reg .b64 o, p, rd;
+  ld.param.u64 o, [out];
+  ld.param.u64 p, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 p, p;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 8;
+  add.s64 p, p, rd;
+  mul.wide.u32 rd, t, 32;
+  add.s64 o, o, rd;
+  ld.global.b32 a, [p];
+  ld.global.b32 b, [p+4];
+  bfe.u32 r, a, 8, 8;
+  cvt.u16.u32 h, r;
+  cvt.rn.f32.u8 f, h;
+  st.global.f32 [o], f;
+  bfe.u32 r, a, 16, 8;
+  cvt.u16.u32 h, r;
+  cvt.rn.f32.u8 f, h;
+  st.global.f32 [o+4], f;
+  shr.u32 r, a, 24;
+  cvt.u16.u32 h, r;
+  cvt.rn.f32.u8 f, h;
+  st.global.f32 [o+8], f;
+  mov.b32 {lo, hi}, a;
+  cvt.rn.f32.u16 f, hi;
+  st.global.f32 [o+12], f;
+  cvt.rn.f32.s16 f, hi;
+  st.global.f32 [o+16], f;
+  shr.s32 r, a, 24;
+  cvt.s16.s32 h, r;
+  cvt.rn.f32.s8 f, h;
+  st.global.f32 [o+20], f;
+  shl.b32 x, a, 24;
+  shr.u32 x, x, 24;
+  shl.b32 y, b, 24;
+  shr.u32 y, y, 24;
+  div.u32 r, x, y;
+  st.global.u32 [o+24], r;
+  shl.b32 x, a, 16;
+  shr.u32 x, x, 16;
+  shl.b32 y, b, 16;
+  shr.u32 y, y, 16;
+  div.u32 r, x, y;
+  st.global.u32 [o+28], r;
+  ret;
+}
