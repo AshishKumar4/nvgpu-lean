@@ -468,6 +468,10 @@ def cases : List Case := [
     bufs := [Array.replicate (8 * 64) 0,
       #[190, 8] ++ (inputs edges32 (2 * 63)).map fun w => if w % 256 == 0 then w ||| 1 else w],
     forms := ["I2F.U8.RP", "I2F.U16.RP", "I2F.S16"], formTargets := ["sm_80", "sm_100a", "sm_103a", "sm_120a"] },
+  -- Lanes of a warp that call one function from two places, and return each to its own.
+  { file := "tests/diff/retsplit.ptx", kernel := "retsplit", threads := 64, per := 4,
+    bufs := [Array.replicate (4 * 64) 0, inputs edges32 (4 * 64)],
+    forms := ["CALL.REL.NOINC", "RET.REL.NODEC"], formTargets := ["sm_80", "sm_90a", "sm_100a", "sm_103a", "sm_120a"] },
   -- tex.grad (TXD): the gradients read, not used, on the launch's one-level textures.
   { file := "tests/diff/texgrad.ptx", kernel := "texgrad", threads := 64, per := 4,
     bufs := [Array.replicate (4 * 64) 0, smallFloats (8 * 6 * 4)], extra := [le 1 8],

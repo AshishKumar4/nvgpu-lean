@@ -668,6 +668,21 @@ def jumpTo (x : Issue) (t : Operand) (j : UInt32) : Out :=
     | none => .fault s!"{x.i.full} to {pc}: no instruction there"
   | _ => .fault x.bad
 
+/-- Move each executing lane to the instruction at the byte offset that `to` gives for it, and the other lanes here past
+this one: an indirect jump, whose lanes may go apart. `what` says in a fault what it is. -/
+def jumpEach (x : Issue) (what : String) (to : Nat → Option Nat) : Out :=
+  let start := (x.w.advance (x.m &&& ~~~x.on) x.pc, (none : Option (Nat × Nat)))
+  let moved := (lanes x.on).foldlM (fun (w, last) l => do
+    let t ← to l
+    -- Most go where the one before them went.
+    let n ← match last with
+      | some (same, n) => if same == t then some n else x.target t
+      | none => x.target t
+    some (w.jump ((1 : UInt32) <<< l.toUInt32) n, some (t, n))) start
+  match moved with
+  | some (w, _) => .next w
+  | none => .fault s!"{x.i.full} at {x.i.pc}: {what} to no instruction"
+
 /-- The lanes here reach a barrier that waits for `expect`: everyone at this instruction goes on
 when all live lanes of `expect` are here, else they wait. -/
 def barrier (x : Issue) (expect : UInt32) : Out :=
@@ -830,13 +845,8 @@ def decodeCtrl (d : Dec) : Option Run :=
   | "BRX" =>
     -- `BRX Ra off`: each lane to the byte offset next pc + Ra:Ra+1 + off.
     match d.o 0, d.o 1 with
-    | .reg ⟨.r, ra⟩ _, .imm off => some <| d.run fun x =>
-      let w := x.w.advance (x.m &&& ~~~x.on) x.pc
-      match (lanes x.on).foldlM (fun w l =>
-          let t := (x.i.pc + 16 : Nat).toUInt64 + toU64 (x.v.getR ra l) (x.v.getR (ra + 1) l) + off
-          (x.target t.toNat).map (w.jump ((1 : UInt32) <<< l.toUInt32) ·)) w with
-      | some w => .next w
-      | none => .fault s!"{x.i.full} at {x.i.pc}: branch to no instruction"
+    | .reg ⟨.r, ra⟩ _, .imm off => some <| d.run fun x => x.jumpEach "a branch" fun l =>
+      some ((x.i.pc + 16 : Nat).toUInt64 + toU64 (x.v.getR ra l) (x.v.getR (ra + 1) l) + off).toNat
     | _, _ => some d.fault
   | "CALL" =>
     match d.o 0 with
@@ -844,13 +854,8 @@ def decodeCtrl (d : Dec) : Option Run :=
       -- `CALL.REL.NOINC Rn base`: each lane to the code offset Rn:Rn+1 from `base`.
       if i.hasMod "REL" then
         match d.o 1 with
-        | .target base => some <| d.run fun x =>
-          let w := x.w.advance (x.m &&& ~~~x.on) x.pc
-          match (lanes x.on).foldlM (fun w l =>
-              let t := base.toUInt64 + toU64 (x.v.getR rn l) (x.v.getR (rn + 1) l)
-              (x.target t.toNat).map (w.jump ((1 : UInt32) <<< l.toUInt32) ·)) w with
-          | some w => .next w
-          | none => .fault s!"{x.i.full} at {x.i.pc}: call to no instruction"
+        | .target base => some <| d.run fun x => x.jumpEach "a call" fun l =>
+          some (base.toUInt64 + toU64 (x.v.getR rn l) (x.v.getR (rn + 1) l)).toNat
         | _ => some d.fault
       -- `CALL.ABS.NOINC Rn`: to the absolute address in Rn:Rn+1. The targets modelled are the
       -- module's external functions; of those, `vprintf` (device `printf`) and the device
@@ -881,18 +886,14 @@ def decodeCtrl (d : Dec) : Option Run :=
   | "RET" =>
     -- `RET.REL.NODEC Ra target`: to the address in Ra, relative to the function at `target`.
     -- `RET.ABS Ra offset`: to the code address in Ra:Ra+1 (an `LEPC`'s) plus `offset`.
+    -- Each lane to its own: lanes that called one function from two places are together in it, and all
+    -- went back to the first one's place (tests/diff/retsplit.ptx).
     some <| match d.o 1 with
-    | .target base => d.run fun x => match lanes x.on with
-      | l :: _ =>
-        if i.hasMod "ABS" then
-          let a := toU64 (x.v.getR (match x.o 0 with | .reg ⟨.r, r⟩ _ => r | _ => 0) l)
-            (x.v.getR (match x.o 0 with | .reg ⟨.r, r⟩ _ => r + 1 | _ => 0) l)
-          if a.toNat < x.k.codeOffset then .fault s!"{x.i.full} at {x.i.pc}: a return to {a}, below the kernel's code"
-          else x.jumpTo (.target (a.toNat - x.k.codeOffset + base)) x.on
-        else match src x.env x.v l (x.o 0) with
-        | some a => x.jumpTo (.target (base + a.toNat)) x.on
-        | none => .fault x.bad
-      | [] => .next (x.fin x.w)
+    | .target base => d.run fun x => x.jumpEach "a return" fun l => do
+      if i.hasMod "ABS" then
+        let a := (← src64 x.env x.v l (x.o 0)).toNat
+        if a < x.k.codeOffset then none else some (a - x.k.codeOffset + base)
+      else some (base + (← x.s l 0).toNat)
     | _ => d.fault
   -- `PMTRIG` (a performance-monitor trigger): nothing the model observes.
   | "NOP" | "DEPBAR" | "NANOSLEEP" | "YIELD" | "PMTRIG" => some <| d.run fun x => .next (x.fin x.w)

@@ -1,0 +1,40 @@
+// One function called from two places by lanes of one warp, which are in it together and return to their own callers
+// (CALL.REL.NOINC and RET.REL.NODEC to ptxas's 64-bit division), compared between the PTX interpreter and the SASS
+// simulator (Tests/SassDiff.lean). Thread t reads a = in[2t] >> 1 and b = in[2t + 1] | 1, signed 64-bit integers. Every
+// third thread writes a / b and b / a, and the others a / b * 3 and a.
+.version 9.0
+.target sm_90a
+.address_size 64
+
+.visible .entry retsplit(.param .u64 out, .param .u64 in)
+{
+  .reg .pred q;
+  .reg .b32 t, m;
+  .reg .b64 o, p, rd, a, b, r, s;
+  ld.param.u64 o, [out];
+  ld.param.u64 p, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 p, p;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 16;
+  add.s64 p, p, rd;
+  add.s64 o, o, rd;
+  ld.global.b64 a, [p];
+  ld.global.b64 b, [p+8];
+  shr.s64 a, a, 1;
+  or.b64 b, b, 1;
+  rem.u32 m, t, 3;
+  setp.eq.u32 q, m, 0;
+  @q bra both;
+  div.s64 r, a, b;
+  mul.lo.s64 r, r, 3;
+  st.global.b64 [o], r;
+  st.global.b64 [o+8], a;
+  ret;
+both:
+  div.s64 r, a, b;
+  st.global.b64 [o], r;
+  div.s64 s, b, a;
+  st.global.b64 [o+8], s;
+  ret;
+}
