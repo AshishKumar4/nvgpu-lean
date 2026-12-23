@@ -131,11 +131,11 @@ def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : E
   (launchCount prog l fuel).map (·.1.work)
 
 /-- The tensor rate fact for inputs of `bits` bits, if the part has one. -/
-def tensorFact (p : Params) (bits : Nat) : Option (String × Fact Nat) :=
+def tensorFact (p : Params) (bits : Nat) : Option (String × String × Fact Nat) :=
   match bits with
-  | 16 => some ("16-bit inputs", p.tensor.fmaPerCycle16)
-  | 32 => some ("TF32 inputs", p.tensor.fmaPerCycleTF32)
-  | 8 => some ("8-bit inputs", p.tensor.fmaPerCycle8)
+  | 16 => some ("16-bit inputs", "fmaPerCycle16", p.tensor.fmaPerCycle16)
+  | 32 => some ("TF32 inputs", "fmaPerCycleTF32", p.tensor.fmaPerCycleTF32)
+  | 8 => some ("8-bit inputs", "fmaPerCycle8", p.tensor.fmaPerCycle8)
   | _ => none
 
 /-- A per-SM resource limited to the `n` SMs a launch of `n` CTAs can occupy: each CTA runs on one SM, so its
@@ -143,14 +143,15 @@ work goes through that SM's copy. -/
 def Resource.onSms (r : Resource) (n : Nat) : Resource :=
   { r with capacity := { r.capacity with instances := min r.capacity.instances (max n 1) } }
 
-/-- A term's stable id: its first fact's name. -/
-def Term.id (t : Term) : String := (t.facts.head?.map (·.name)).getD t.resource
+/-- A term's stable id: its `key`, else its first fact's name. -/
+def Term.id (t : Term) : String :=
+  if t.key.isEmpty then (t.facts.head?.map (·.name)).getD t.resource else t.key
 
 /-- The bound of one launch with work `w` on part `p`. -/
 def launchBound (p : Params) (name : String) (w : Work) (ctas : Nat) : Bound :=
   let scope := "this launch, as the program does it"
-  let macTerms := w.macs.filterMap fun (bits, n) => (tensorFact p bits).map fun (nm, f) =>
-    ((Part.macs p nm f).onSms ctas).term n scope s!"the launch's tensor-core operations form {n} multiply-adds of {bits}-bit inputs"
+  let macTerms := w.macs.filterMap fun (bits, n) => (tensorFact p bits).map fun (nm, field, f) =>
+    ((Part.macs p nm f field).onSms ctas).term n scope s!"the launch's tensor-core operations form {n} multiply-adds of {bits}-bit inputs"
   let tmaTerms := if w.tmaBytes == 0 then [] else
     [((Part.tma p).onSms ctas).term w.tmaBytes scope "every byte a tensor copy moves is issued by its SM's TMA unit"]
   { spec := name

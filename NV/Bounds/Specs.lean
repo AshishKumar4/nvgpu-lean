@@ -112,8 +112,9 @@ structure Gemm where
   /-- Bytes per element of `A` and `B`, and of `C`. -/
   inBytes : Nat
   outBytes : Nat
-  /-- The tensor cores' dense rate for the input type. -/
+  /-- The tensor cores' dense rate for the input type, and its `TensorParams` field. -/
   tensor : Fact Nat
+  tensorField : String := "fmaPerCycle16"
 
 /-- `C = A · B`, `A` of `m × k`, `B` of `k × n`. -/
 def gemm (p : Params) (g : Gemm) : Bound :=
@@ -133,7 +134,7 @@ def gemm (p : Params) (g : Gemm) : Bound :=
       (Part.gpcIn p).term ((g.m * g.k + g.k * g.n) * g.inBytes) "every program, fresh machine"
         "compulsory_traffic for A and B: each byte reaches some SM from the L2 at least once, through \
         that SM's GPC's link",
-      (Part.macs p g.name g.tensor).term words "classical algorithms (every product formed)"
+      (Part.macs p g.name g.tensor g.tensorField).term words "classical algorithms (every product formed)"
         "each of the m·n·k products a_ik·b_kj is formed by some unit",
       { (smInbound p).term (pebbleWords g.m g.n g.k sm p.sms.value * g.inBytes)
           "classical algorithms, no partial sum discarded (NV.Bounds.Pebble)"
@@ -143,7 +144,8 @@ def gemm (p : Params) (g : Gemm) : Bound :=
       { (Part.dram p).term (pebbleWords g.m g.n g.k chip 1 * g.inBytes)
           "classical algorithms, no partial sum discarded (NV.Bounds.Pebble)"
           s!"mmm_io with the chip's {chip} words (L2 and every SM) as one fast memory against DRAM"
-        with resource := "DRAM, classical-matmul I/O", facts := (Part.dram p).facts ++ capacityFacts p }] }
+        with resource := "DRAM, classical-matmul I/O", key := "mem.dramBytesPerSec/mmm_io",
+             facts := (Part.dram p).facts ++ capacityFacts p }] }
 
 structure Attn where
   name : String
@@ -154,6 +156,7 @@ structure Attn where
   bytes : Nat
   causal : Bool
   tensor : Fact Nat
+  tensorField : String := "fmaPerCycle16"
 
 /-- Exact attention `O = softmax(Q Kᵀ) V` per head, `Q, K, V, O` of `seq × dim`. -/
 def attention (p : Params) (a : Attn) : Bound :=
@@ -172,7 +175,7 @@ def attention (p : Params) (a : Attn) : Bound :=
       (Part.gpcIn p).term (3 * io) "every program, fresh machine"
         "compulsory_traffic for Q, K and V: each byte reaches some SM from the L2 at least once, \
         through that SM's GPC's link",
-      (Part.macs p a.name a.tensor).term (2 * scores * a.dim) "classical attention (scores and P·V as dot products)"
+      (Part.macs p a.name a.tensor a.tensorField).term (2 * scores * a.dim) "classical attention (scores and P·V as dot products)"
         "each score is a dot product of dim multiply-adds, and each output a sum of dim-wide products",
       (Part.pipeOf p "MUFU" #["EX2"]).term (cdiv scores 32) "classical attention, exponentials on MUFU"
         "each score is exponentiated once, 32 lanes per MUFU warp instruction"] }

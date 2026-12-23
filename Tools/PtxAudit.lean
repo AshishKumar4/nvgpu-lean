@@ -68,6 +68,10 @@ def main (args : List String) : IO UInt32 := do
     let ptx ← IO.FS.readFile file
     IO.println (NV.Device.Bound.ptxBound ptx (entryOf ptx) (← IO.FS.readFile launch) part)
     return 0
+  -- `--op PART OP.json`: an operation's bound (`nvgpu_op_bound`).
+  if let ["--op", part, op] := args then
+    IO.println (NV.Device.Bound.opBound op part)
+    return 0
   -- `--plan PART PLAN.json`: a plan's capacity bound (`nvgpu_plan_bound`).
   if let ["--plan", part, plan] := args then
     IO.println (NV.Device.Bound.planBound (← IO.FS.readFile plan) part)

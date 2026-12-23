@@ -91,6 +91,8 @@ end Demand
 /-- One term of a bound. -/
 structure Term where
   resource : String
+  /-- A stable id for programs that read the term, when its first fact's name is not unique in its bound. -/
+  key : String := ""
   unit : String
   demand : Demand
   /-- The programs the demand holds for. -/
@@ -126,8 +128,9 @@ def Resource.term (r : Resource) (work : Nat) (scope reason : String) : Term :=
     facts := r.facts }
 
 def PipeResource.term (r : PipeResource) (work : Nat) (scope reason : String) : Term :=
+  -- Keyed by the pipe (`pipe.MUFU.EX2`, `pipe.issue`): its facts' first names are the part's, not the pipe's.
   { resource := r.name, unit := r.unit, demand := .pipe r.instances r.interval work, scope, reason,
-    facts := r.facts }
+    facts := r.facts, key := s!"pipe.{r.name.replace " pipe" ""}" }
 
 /-! ## Reports -/
 

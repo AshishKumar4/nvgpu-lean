@@ -137,11 +137,12 @@ def macsPerCycle (tensorPerSM : Nat) : Rate :=
   let h := max (interval "HFMA2") 1
   { units := tensorPerSM * f * h + smsps * 32 * h + smsps * 64 * f, cycles := f * h }
 
-def macs (name : String) (tensor : Fact Nat) : Resource where
+/-- `field`: the `TensorParams` field `tensor` is (`fmaPerCycle16`), the fact's name. -/
+def macs (name : String) (tensor : Fact Nat) (field : String := "fmaPerCycle16") : Resource where
   name := s!"multiply-adds ({name})"
   unit := "multiply-adds"
   capacity := { instances := p.sms.value, rate := macsPerCycle p tensor.value }
-  facts := [.of s!"tensor.fmaPerCycle ({name})" tensor, smsFact p, .of "smsps" p.smsps]
+  facts := [.of s!"tensor.{field}" tensor, smsFact p, .of "smsps" p.smsps]
   note := ""
 
 /-- Bulk-copy (TMA) issue, `tma.issueBytesPerSec` per SM. Only kernels that use it are bound by
