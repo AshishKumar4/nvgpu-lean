@@ -14,6 +14,9 @@ on:
       bundle:
         description: bundle release tag (empty for this commit's)
         default: ''
+      jax:
+        description: the JAX fork's release for Dew's lock's JAX packages (empty to keep the lock's)
+        default: 0.12.2.post31
 permissions:
   contents: read
 jobs:
@@ -36,11 +39,22 @@ jobs:
           path: dew
       - uses: astral-sh/setup-uv@v6
       - name: Dew's environment
+        env:
+          JAX: ${{ inputs.jax }}
         run: |
           cd dew
           uv venv --python 3.12 .venv
           . .venv/bin/activate
-          sh tools/install_environment.sh cuda13
+          if [ -n "$JAX" ]; then
+            # The fork's index keeps its recent releases only: the lock's JAX packages at release JAX instead,
+            # the rest as locked.
+            python3 ../nvgpu-lean/validation/heldout/relock.py locks/cuda13.txt "$JAX" > locks/heldout.txt
+            uv pip install --index-strategy unsafe-best-match --extra-index-url https://pypi.dewml.dev/simple \
+              "jax==$JAX" "jaxlib==$JAX" "jax-cuda13-pjrt==$JAX" "jax-cuda13-plugin==$JAX"
+            sh tools/install_environment.sh heldout
+          else
+            sh tools/install_environment.sh cuda13
+          fi
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
       - name: Bundle
