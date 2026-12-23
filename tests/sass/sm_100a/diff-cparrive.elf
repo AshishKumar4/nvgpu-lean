@@ -10,22 +10,22 @@ Index Offset   Size ES Align                      Type    Flags Link     Info Na
     6    610     20  0  4                         NOTE  1000040    5        8 .note.nv.cuinfo
     7    630     24  0  4                    CUDA_INFO        0    3        0 .nv.info
     8    654     24  0  4             CUDA_COMPAT_INFO        0    0        0 .nv.compat
-    9    678    104  0  4                    CUDA_INFO       40    3        d .nv.info.cparrive
-    a    77c     20  8  4               CUDA_CALLGRAPH        0    3        0 .nv.callgraph
-    b    7a0      0 18  8                         RELA       40    3        d .rela.text.cparrive
-    c    7a0     18 18  8                         RELA       40    3        4 .rela.debug_frame
-    d    800    480  0 80                     PROGBITS        6    3        a .text.cparrive
-    e    c80    510  0 10                       NOBITS       43    0        d .nv.shared.cparrive
-    f    c80     40  0  1                       NOBITS        3    0        0 .nv.shared.reserved.0
-   10    c80    390  0  4                     PROGBITS       42    0        d .nv.constant0.cparrive
-   11   1010    286  0 10                 CUDA_CAPMERC 10000000   18        a .nv.capmerc.text.cparrive
-   12   1296     70  0  1                     PROGBITS 10000000    0        0 .nv.merc.debug_frame
-   13   1308     24  0  4                    CUDA_INFO 10000000   18        0 .nv.merc.nv.info
-   14   132c    124  0  4                    CUDA_INFO 10000040   18       11 .nv.merc.nv.info.cparrive
-   15   1450     18 18  8                         RELA 10000040   18       11 .nv.merc.rela.text.cparrive
-   16   1468     18 18  8                         RELA 10000040   18       12 .nv.merc.rela.debug_frame
-   17   1480      0  0  1         CUDA_RESERVED_SHARED 10000003    0        0 .nv.merc.nv.shared.reserved.0
-   18   1480    108 18  8                       SYMTAB 10000000    2        a .nv.merc.symtab
+    9    678    1b0  0  4                    CUDA_INFO       40    3        d .nv.info.cparrive
+    a    828     20  8  4               CUDA_CALLGRAPH        0    3        0 .nv.callgraph
+    b    848      0 18  8                         RELA       40    3        d .rela.text.cparrive
+    c    848     18 18  8                         RELA       40    3        4 .rela.debug_frame
+    d    880    800  0 80                     PROGBITS        6    3        a .text.cparrive
+    e   1080    630  0 10                       NOBITS       43    0        d .nv.shared.cparrive
+    f   1080     40  0  1                       NOBITS        3    0        0 .nv.shared.reserved.0
+   10   1080    390  0  4                     PROGBITS       42    0        d .nv.constant0.cparrive
+   11   1410    474  0 10                 CUDA_CAPMERC 10000000   18        a .nv.capmerc.text.cparrive
+   12   1884     70  0  1                     PROGBITS 10000000    0        0 .nv.merc.debug_frame
+   13   18f4     24  0  4                    CUDA_INFO 10000000   18        0 .nv.merc.nv.info
+   14   1918    1d0  0  4                    CUDA_INFO 10000040   18       11 .nv.merc.nv.info.cparrive
+   15   1ae8     18 18  8                         RELA 10000040   18       11 .nv.merc.rela.text.cparrive
+   16   1b00     18 18  8                         RELA 10000040   18       12 .nv.merc.rela.debug_frame
+   17   1b18      0  0  1         CUDA_RESERVED_SHARED 10000003    0        0 .nv.merc.nv.shared.reserved.0
+   18   1b18    108 18  8                       SYMTAB 10000000    2        a .nv.merc.symtab
 
 .section .strtab
 
@@ -43,7 +43,7 @@ Index Offset   Size ES Align                      Type    Flags Link     Info Na
  0x7           0x400             0x4     0x21        0      0     .nv.reservedSmem.cap
  0x8               0               0      0x3        0    0x4     .debug_frame
  0x9               0               0      0x3        0    0xa     .nv.callgraph
- 0xa               0           0x480     0x12     0x10    0xd     cparrive
+ 0xa               0           0x800     0x12     0x10    0xd     cparrive
  0xb               0               0      0x3        0   0x10     .nv.constant0.cparrive
 
 
@@ -216,7 +216,7 @@ Entry: 1
 	<0x8>
 	Attribute:	EIATTR_INT_WARP_WIDE_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
-	Value:	0x100 0x110 0x180 
+	Value:	0xd0 0xe0 0xf0 0x2d0 
 	<0x9>
 	Attribute:	EIATTR_VRC_CTA_INIT_COUNT
 	Format:	EIFMT_BVAL
@@ -225,32 +225,46 @@ Entry: 1
 	Attribute:	EIATTR_MBARRIER_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
 	Value:	
-	0x190	:	Instruction Kind : MBARRIER_INIT	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
-	0x1a0	:	Instruction Kind : MBARRIER_INIT	(R255 + UR8)	Stride : MBARRIER_STRIDE_X4
-	0x200	:	Instruction Kind : MBARRIER_CP_ASYNC_ARRIVE	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
-	0x240	:	Instruction Kind : MBARRIER_ARRIVE	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
-	0x260	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
-	0x310	:	Instruction Kind : MBARRIER_CP_ASYNC_ARRIVE	(R255 + UR8)	Stride : MBARRIER_STRIDE_X4
-	0x340	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR8)	Stride : MBARRIER_STRIDE_X4
-	0x390	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
-	0x3c0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR8)	Stride : MBARRIER_STRIDE_X4
+	0x160	:	Instruction Kind : MBARRIER_INIT	(R255 + UR12)	Stride : MBARRIER_STRIDE_X4
+	0x170	:	Instruction Kind : MBARRIER_INIT	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
+	0x220	:	Instruction Kind : MBARRIER_INIT	(R255 + UR11)	Stride : MBARRIER_STRIDE_X4
+	0x230	:	Instruction Kind : MBARRIER_INIT	(R255 + UR11 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x310	:	Instruction Kind : MBARRIER_INIT	(R255 + UR11 + 16)	Stride : MBARRIER_STRIDE_X4
+	0x380	:	Instruction Kind : MBARRIER_CP_ASYNC_ARRIVE	(R255 + UR12)	Stride : MBARRIER_STRIDE_X4
+	0x3c0	:	Instruction Kind : MBARRIER_ARRIVE	(R255 + UR12)	Stride : MBARRIER_STRIDE_X4
+	0x3e0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR12)	Stride : MBARRIER_STRIDE_X4
+	0x490	:	Instruction Kind : MBARRIER_CP_ASYNC_ARRIVE	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
+	0x4c0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
+	0x540	:	Instruction Kind : MBARRIER_CP_ASYNC_ARRIVE	(R255 + UR11 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x580	:	Instruction Kind : MBARRIER_ARRIVE	(R255 + UR11 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x590	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR11 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x610	:	Instruction Kind : MBARRIER_CP_ASYNC_ARRIVE	(R255 + UR11 + 16)	Stride : MBARRIER_STRIDE_X4
+	0x640	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR11 + 16)	Stride : MBARRIER_STRIDE_X4
+	0x690	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR12)	Stride : MBARRIER_STRIDE_X4
+	0x6c0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR10)	Stride : MBARRIER_STRIDE_X4
+	0x6f0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR11 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x720	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR11 + 16)	Stride : MBARRIER_STRIDE_X4
 	<0x11>
 	Attribute:	EIATTR_NUM_MBARRIERS
 	Format:	EIFMT_HVAL
-	Value:	0x2
+	Value:	0x5
 	<0x12>
 	Attribute:	EIATTR_EXIT_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
-	Value:	0x380 
+	Value:	0x680 
 	<0x13>
+	Attribute:	EIATTR_CRS_STACK_SIZE
+	Format:	EIFMT_SVAL
+	Value:	0x0 
+	<0x14>
 	Attribute:	EIATTR_CBANK_PARAM_SIZE
 	Format:	EIFMT_HVAL
 	Value:	0x10
-	<0x14>
+	<0x15>
 	Attribute:	EIATTR_PARAM_CBANK
 	Format:	EIFMT_SVAL
 	Value:	0xb 0x100380 
-	<0x15>
+	<0x16>
 	Attribute:	EIATTR_SW_WAR
 	Format:	EIFMT_SVAL
 	Value:	0x8 
@@ -264,71 +278,127 @@ Entry: 1
 
 
 .text.cparrive
-lmem=0	smem=1296
+lmem=0	smem=1584
 0xff017b82 0x0000df00 0x00000800 0x000fe200
 0x000b7919 0x00000000 0x00002100 0x000e2e00
-0x000779c3 0x00000000 0x00008800 0x000e6200
-0x00047882 0x00000400 0x00000000 0x000fe200
-0x00097882 0x00000020 0x00000000 0x000fe200
-0x04057890 0x00000008 0x0fffe0ff 0x000fe200
-0xff067819 0x0000001f 0x000006ff 0x000fe200
-0x04067890 0x00000010 0x0fffe0ff 0x000fe200
-0xff0c77ac 0x00006b00 0x08000a00 0x000ea400
-0xff027b82 0x0000e200 0x00000a00 0x000ee200
-0x070a7291 0x00000004 0x0f8ec0ff 0x002fc400
-0x07087291 0x00000005 0x0f8ec0ff 0x000fe400
-0x07067291 0x00000006 0x0f8ec0ff 0x000fe200
-0x0b00720c 0x000000ff 0x03f05070 0x041fe200
-0x0b027825 0x00000004 0x078e0002 0x008fc800
-0x0b077c11 0x00000006 0x0f8e10ff 0x000fd000
+0x000979c3 0x00000000 0x00008800 0x000e6200
+0x00087882 0x00000400 0x00000000 0x000fe200
+0x00057882 0x00000020 0x00000000 0x000fe200
+0x08047890 0x00000008 0x0fffe0ff 0x000fe200
+0x00007945 0x000001f0 0x03800200 0x000fe200
+0x08067890 0x00000010 0x0fffe0ff 0x000fc600
+0xff027b82 0x0000e200 0x00000a00 0x000ea200
+0x090c7291 0x00000008 0x0f8ec0ff 0x002fe400
+0x090a7291 0x00000004 0x0f8ec0ff 0x000fe400
+0x090b7291 0x00000006 0x0f8ec0ff 0x000fe200
+0x0b00720c 0x000000ff 0x03f05070 0x001fda00
 0x00ff7886 0x00000000 0x00000000 0x000fe200
-0x00ff7886 0x00000000 0x00020000 0x000fc800
-0x090e8890 0x00100000 0x0fffe1ff 0x000fc800
+0x00ff7886 0x00000000 0x00020000 0x000fe200
+0x00ff7886 0x00000000 0x00040000 0x000fc600
+0x050e8890 0x00100000 0x0fffe1ff 0x000fc800
 0x0e0f8899 0x0000000b 0x080006ff 0x000fe400
 0x0e0e8899 0x00000001 0x080006ff 0x000fe400
-0x09048890 0x00100000 0x0fffe1ff 0x000fc800
+0x05048890 0x00100000 0x0fffe1ff 0x000fc800
+0x04058899 0x0000000b 0x080006ff 0x000fe400
+0x04048899 0x00000001 0x080006ff 0x000fc800
+0x0cff95b2 0x0000000e 0x08000100 0x00007000
+0x0affa5b2 0x00000004 0x08000100 0x0000e400
+0x00300947 0x00000000 0x03800000 0x005fea00
+0x00047882 0x00000001 0x00000000 0x000fe200
+0x00067882 0x00000020 0x00000000 0x000fe200
+0x04047890 0x00100000 0x0fffe1ff 0x000fc800
+0x04057899 0x0000000b 0x080006ff 0x000fe400
+0x04047899 0x00000001 0x080006ff 0x000fe400
+0x06067890 0x00100000 0x0fffe1ff 0x000fc800
+0x06077899 0x0000000b 0x080006ff 0x000fe400
+0x06067899 0x00000001 0x080006ff 0x000fe200
+0x000073c6 0x00000000 0x00000000 0x000e2600
+0x0bff75b2 0x00000004 0x08000100 0x0010b000
+0x0bff75b2 0x00000806 0x08000100 0x00012200
+0x00007918 0x00000000 0x00000000 0x000fe200
+0x00007941 0x00000000 0x03800200 0x001fea00
+0x00047882 0x00000020 0x00000000 0x000fe200
+0xff0677ac 0x00006b00 0x08000a00 0x000e2200
+0x0b027825 0x00000004 0x078e0002 0x000fe200
+0xff067819 0x0000001f 0x000006ff 0x000fe200
+0x04048890 0x00100000 0x0fffe1ff 0x000fc800
 0x04058899 0x0000000b 0x080006ff 0x000fe400
 0x04048899 0x00000001 0x080006ff 0x000fe200
-0x00ff7886 0x00000000 0x00000000 0x000fca00
-0x0aff85b2 0x0000000e 0x08000100 0x00006c00
-0x08ff95b2 0x00000004 0x08000100 0x00006400
-0x00007b1d 0x00000000 0x00010000 0x002fec00
+0x00ff7886 0x00000000 0x00000000 0x000fe200
+0x08087890 0x00000030 0x0fffe0ff 0x000fc800
+0x09087291 0x00000008 0x0f8ec0ff 0x000fe200
+0x000073c6 0x00000000 0x00000000 0x000f6a00
+0x0bff85b2 0x00001004 0x08000100 0x020a6200
+0x0b077c11 0x00000008 0x0f8e10ff 0x040fe200
+0x00007b1d 0x00000000 0x00010000 0x01efec00
 0xfffff984 0x00000000 0x00000800 0x000fe200
 0xfffff984 0x00000000 0x00000800 0x000fe200
 0xfffff984 0x00000000 0x00000800 0x000fe200
-0x02077fae 0x00000000 0x0b9a100c 0x0041e200
+0x02077fae 0x00000000 0x0b9a1006 0x001be200
 0x00007918 0x00000000 0x00000000 0x000fe200
-0xffff79a7 0x000000ff 0x0820040a 0x000fe400
-0xff0079b0 0x00000000 0x08002a0a 0x000fe200
+0xffff79a7 0x000000ff 0x0820040c 0x000fe400
+0xff0079b0 0x00000000 0x08002a0c 0x000fe200
 0x00007918 0x00000000 0x00000000 0x000fe200
-0xffff79a7 0x000000ff 0x0810000a 0x000fe200
+0xffff79a7 0x000000ff 0x0810000c 0x000fe200
 0x0b007812 0x00000001 0x078e3cff 0x000fe200
-0xff0075a7 0x00000006 0x0800110a 0x000e6400
-0x00448947 0x00000000 0x03800000 0x003fea00
-0x00007c11 0x00000006 0x0f8e10ff 0x000fe200
+0xff0075a7 0x00000006 0x0800110c 0x000e2400
+0x00a48947 0x00000000 0x03800000 0x021fea00
+0x00007c11 0x00000008 0x0f8e10ff 0x000fe200
 0xff047b82 0x0000e000 0x00000a00 0x000e2800
 0x00097984 0x00000000 0x00000800 0x000e6200
 0x0b047825 0x00000004 0x078e0004 0x001fca00
-0x04007986 0x00000009 0x0c10190c 0x0021e800
+0x04007986 0x00000009 0x0c101906 0x0021e800
 0xfffff984 0x00000000 0x00000800 0x000fe200
 0xfffff984 0x00000000 0x00000800 0x000fe200
 0xfffff984 0x00000000 0x00000800 0x000fe200
-0x02077fae 0x00080080 0x0b9a100c 0x0001e200
+0x02077fae 0x00080080 0x0b9a1006 0x0001e200
 0x00007918 0x00000000 0x00000000 0x000fc600
-0xff0079b0 0x00000000 0x08001a08 0x000fe200
+0xff0079b0 0x00000000 0x08001a0a 0x000fe200
 0x00007918 0x00000000 0x00000000 0x000fe200
-0xff0075a7 0x00000006 0x08001108 0x000e6400
-0x00188947 0x00000000 0x03800000 0x003fea00
-0x00037984 0x00008000 0x00000800 0x000e2800
-0x04007986 0x00008003 0x0c10190c 0x001fe200
+0xff0075a7 0x00000006 0x0800110a 0x000e6400
+0x00788947 0x00000000 0x03800000 0x003fea00
+0x00097984 0x00008000 0x00000800 0x000e2800
+0x04007986 0x00008009 0x0c101906 0x0011e800
+0xfffff984 0x00000000 0x00000800 0x000fe200
+0xfffff984 0x00000000 0x00000800 0x000fe200
+0xfffff984 0x00000000 0x00000800 0x000fe200
+0x02077fae 0x00100100 0x0b9a1006 0x0001e200
+0x00007918 0x00000000 0x00000000 0x000fe200
+0xffff79a7 0x000008ff 0x0820040b 0x000fe400
+0xff0079b0 0x00000800 0x08002a0b 0x000fe200
+0x00007918 0x00000000 0x00000000 0x000fe200
+0xffff79a7 0x000008ff 0x0810000b 0x000fe200
+0xff0075a7 0x00000806 0x0800110b 0x000e6400
+0x00508947 0x00000000 0x03800000 0x003fea00
+0x00097984 0x00010000 0x00000800 0x000e2800
+0x04007986 0x00010009 0x0c101906 0x0011e800
+0xfffff984 0x00000000 0x00000800 0x000fe200
+0xfffff984 0x00000000 0x00000800 0x000fe200
+0xfffff984 0x00000000 0x00000800 0x000fe200
+0x02077fae 0x00180180 0x0b9a1006 0x0001e200
+0x00007918 0x00000000 0x00000000 0x000fc600
+0xff0079b0 0x00001000 0x08001a0b 0x000fe200
+0x00007918 0x00000000 0x00000000 0x000fe200
+0xff0075a7 0x00001006 0x0800110b 0x000e6400
+0x00308947 0x00000000 0x03800000 0x003fea00
+0x00037984 0x00018000 0x00000800 0x000e2800
+0x04007986 0x00018003 0x0c101906 0x001fe200
 0x0000794d 0x00000000 0x03800000 0x000fea00
+0xff0075a7 0x00000006 0x0800110c 0x000e2400
+0x00f88947 0xfffffffc 0x0383ffff 0x001fea00
+0x00507947 0xfffffffc 0x0383ffff 0x000fea00
 0xff0075a7 0x00000006 0x0800110a 0x000e2400
 0x00f88947 0xfffffffc 0x0383ffff 0x001fea00
-0x00b07947 0xfffffffc 0x0383ffff 0x000fea00
-0xff0075a7 0x00000006 0x08001108 0x000e2400
+0x007c7947 0xfffffffc 0x0383ffff 0x000fea00
+0xff0075a7 0x00000806 0x0800110b 0x000e2400
 0x00f88947 0xfffffffc 0x0383ffff 0x001fea00
-0x00dc7947 0xfffffffc 0x0383ffff 0x000fea00
+0x00a47947 0xfffffffc 0x0383ffff 0x000fea00
+0xff0075a7 0x00001006 0x0800110b 0x000e2400
+0x00f88947 0xfffffffc 0x0383ffff 0x001fea00
+0x00c47947 0xfffffffc 0x0383ffff 0x000fea00
 0x00fc7947 0xfffffffc 0x0383ffff 0x000fc000
+0x00007918 0x00000000 0x00000000 0x000fc000
+0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
@@ -368,12 +438,12 @@ data_align_factor slen 1
   length:                 44
   CIE_pointer:            0
   initial_location:       0x0
-  address_range:          0x480
+  address_range:          0x800
   function:               cparrive
   instructions: 20 bytes
-  DW_CFA_advance_loc4 delta 144
-  DW_CFA_def_cfa register R1, offset 0
   DW_CFA_advance_loc4 delta 100
+  DW_CFA_def_cfa register R1, offset 0
+  DW_CFA_advance_loc4 delta 360
   DW_CFA_nop
   DW_CFA_nop
   DW_CFA_nop

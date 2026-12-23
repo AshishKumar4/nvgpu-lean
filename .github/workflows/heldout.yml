@@ -1,0 +1,69 @@
+# Held-out timing cells (validation/heldout) on the emulated B300, no GPU: per item, Dew's cell at a commit of
+# Dew's public repository, its named kernels simulated and timed at their clock against this commit's bundle
+# (the release bundle-<sha12>, or the one named). Each item's log is an artifact, uploaded whether it finished or not.
+name: heldout
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: 'JSON list of {"cell", "clock", "timed"}'
+        required: true
+      dew:
+        description: Dew commit
+        default: 8f18825969b652937f5ebe5688e821fe6349c7b2
+      bundle:
+        description: bundle release tag (empty for this commit's)
+        default: ''
+permissions:
+  contents: read
+jobs:
+  cell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        item: ${{ fromJSON(inputs.items) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: nvgpu-lean
+      - uses: actions/checkout@v4
+        with:
+          repository: AshishKumar4/dew
+          ref: ${{ inputs.dew }}
+          path: dew
+      - uses: astral-sh/setup-uv@v6
+      - name: Dew's environment
+        run: |
+          cd dew
+          uv venv --python 3.12 .venv
+          . .venv/bin/activate
+          sh tools/install_environment.sh cuda13
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$PWD/.venv" >> "$GITHUB_ENV"
+      - name: Bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.bundle }}
+        run: |
+          tag=${TAG:-bundle-${GITHUB_SHA::12}}
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p 'nvgpu-lean-bundle.tar.gz*' -D "$RUNNER_TEMP"
+          (cd "$RUNNER_TEMP" && sha256sum -c nvgpu-lean-bundle.tar.gz.sha256)
+          tar xzf "$RUNNER_TEMP/nvgpu-lean-bundle.tar.gz" -C "$RUNNER_TEMP"
+          echo "NVGPU_LEAN_HOME=$RUNNER_TEMP/nvgpu-lean" >> "$GITHUB_ENV"
+      - name: Cell
+        env:
+          CELL: ${{ matrix.item.cell }}
+          CLOCK: ${{ matrix.item.clock }}
+          TIMED: ${{ matrix.item.timed }}
+          DEW: ${{ github.workspace }}/dew
+        run: nproc && free -g && bash nvgpu-lean/validation/heldout/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heldout-${{ matrix.item.cell }}-${{ matrix.item.timed }}
+          path: |
+            nvgpu-lean/validation/heldout/heldout.log
+            nvgpu-lean/validation/heldout/rust.log
