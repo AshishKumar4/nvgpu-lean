@@ -1762,9 +1762,13 @@ def decodeMem (d : Dec) : Option Run :=
     -- executing lane adds one, the unit counting the lanes at an address; it has no source operand,
     -- so `.inc`'s wrap bound (`atomicInc`) is not its meaning.
     let popcInc := i.hasMod "POPC" && i.hasMod "INC"
+    -- `ATOMS.ARRIVE.64 Rd, [addr]` (sm_80's `mbarrier.arrive`): each executing lane arrives once on the
+    -- Ampere mbarrier word (`NV.arrive80`), Rd its state before.
+    let arrive := i.hasMod "ARRIVE"
     -- Another `.POPC` form (no source either) is not modelled: refused, not read as a source of 0.
     if i.hasMod "POPC" && !popcInc then some d.fault else
-    let aop ← if spin then some AtomOp.cas else if popcInc then some AtomOp.add else
+    let aop ← if spin then some AtomOp.cas else if popcInc then some AtomOp.add
+      else if arrive then some AtomOp.arrive80 else
       match i.mods.find? (["ADD", "MIN", "MAX", "INC", "DEC", "AND", "OR", "XOR", "EXCH",
       "CAS"].contains ·) with
       | some "ADD" => some AtomOp.add | some "MIN" => some .min | some "MAX" => some .max
@@ -1780,6 +1784,7 @@ def decodeMem (d : Dec) : Option Run :=
     let req (on : UInt32) (w' : View) : Req :=
       { space := sp, op := mop, bytes, sem := .relaxed, scope, addrs := addrs (sp == .shared) a on w',
         data := if popcInc then (Array.range 32).map fun l => if Warp.laneOn on l then 1 else 0
+                else if arrive then (Array.range 64).map fun j => if j % 2 == 0 && Warp.laneOn on (j / 2) then 1 else 0
                 else data ds k on w' }
     some <| d.run fun x =>
       let wb : Resp → List Write :=

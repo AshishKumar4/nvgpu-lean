@@ -72,6 +72,9 @@ inductive AtomOp where
   /-- The same at any position: the lowest run of `b` clear bits (SASS `UTCATOMSWS.FIND_AND_SET`
   without `.ALIGN`: `NV.findSet`). -/
   | findSet
+  /-- `b` arrivals on an Ampere mbarrier's 64-bit word (SASS `ATOMS.ARRIVE.64`, `ARRIVES.LDGSTSBAR.64`
+  on sm_80: `NV.arrive80`). -/
+  | arrive80
   deriving DecidableEq, Repr, Inhabited
 
 /-- Read-modify-writes of an mbarrier object (PTX ISA 9.5 §9.7.15.16), an 8-byte shared word

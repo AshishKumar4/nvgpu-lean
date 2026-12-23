@@ -1,0 +1,66 @@
+// Ampere's mbarriers, as sm_80 compiles them (STS.64 for init, ATOMS.ARRIVE.64 for arrive, ARRIVES.LDGSTSBAR.64
+// for cp.async.mbarrier.arrive.noinc, LDS of the word's high half for test_wait): 64 threads, one barrier
+// expecting 128 arrivals, each thread's cp.async completion (noinc) and its own arrive.
+// in: 256 words. Each thread t copies 16 bytes from in[4t] to buf[4t] (cp.async.cg), arrives on the barrier
+// with cp.async.mbarrier.arrive.noinc and with mbarrier.arrive, then writes
+//   out[8t + 0] = test_wait.parity 1 before its arrivals (1: the phase before 0 is complete),
+//   out[8t + 1] = test_wait.parity 0 once it has waited for phase 0 (1),
+//   out[8t + 2..5] = buf[4(t ^ 9) + 0..3], the copied words of another thread, after the wait,
+//   out[8t + 6] = test_wait.parity 1 after the wait (0: phase 1 has not completed),
+//   out[8t + 7] = 7.
+.version 8.0
+.target sm_80
+.address_size 64
+
+.visible .entry mbar80(.param .u64 out, .param .u64 in)
+{
+  .reg .pred p, q;
+  .reg .b32 t, s, d, bar, r<6>;
+  .reg .b64 o, i, a, st;
+  .shared .align 8 .b64 mb;
+  .shared .align 16 .b32 buf[256];
+  ld.param.u64 o, [out];
+  ld.param.u64 i, [in];
+  cvta.to.global.u64 o, o;
+  cvta.to.global.u64 i, i;
+  mov.u32 t, %tid.x;
+  mov.u32 bar, mb;
+  setp.ne.u32 p, t, 0;
+  @p bra INITED;
+  mbarrier.init.shared.b64 [bar], 128;
+INITED:
+  bar.sync 0;
+  mul.wide.u32 a, t, 32;
+  add.u64 o, o, a;
+  mbarrier.test_wait.parity.shared.b64 q, [bar], 1;
+  selp.u32 r0, 1, 0, q;
+  st.global.u32 [o], r0;
+  shl.b32 s, t, 4;
+  mov.u32 d, buf;
+  add.u32 d, d, s;
+  cvt.u64.u32 a, s;
+  add.u64 a, i, a;
+  cp.async.cg.shared.global [d], [a], 16;
+  cp.async.mbarrier.arrive.noinc.shared.b64 [bar];
+  mbarrier.arrive.shared.b64 st, [bar];
+WAIT:
+  mbarrier.test_wait.parity.shared.b64 q, [bar], 0;
+  @!q bra WAIT;
+  selp.u32 r0, 1, 0, q;
+  st.global.u32 [o+4], r0;
+  xor.b32 s, t, 9;
+  shl.b32 s, s, 4;
+  mov.u32 d, buf;
+  add.u32 d, d, s;
+  ld.shared.v4.u32 {r1, r2, r3, r4}, [d];
+  st.global.u32 [o+8], r1;
+  st.global.u32 [o+12], r2;
+  st.global.u32 [o+16], r3;
+  st.global.u32 [o+20], r4;
+  mbarrier.test_wait.parity.shared.b64 q, [bar], 1;
+  selp.u32 r0, 1, 0, q;
+  st.global.u32 [o+24], r0;
+  mov.u32 r5, 7;
+  st.global.u32 [o+28], r5;
+  ret;
+}

@@ -1474,6 +1474,22 @@ def f_atom(i):
         ok = f"(atomicCAS((unsigned*)(SH((uint32_t){addr(ops[a0])})), {val(ops[a0 + 1])}, {val(ops[a0 + 2])}) == {val(ops[a0 + 1])})"
         d = ops[a0 - 1]
         return wrP(d, ok) if is_pred(d) else wr(d, f"({ok} ? 1u : 0u)")
+    if i["op"] == "ATOMS" and "ARRIVE" in mods:
+        # `ATOMS.ARRIVE.64 Rd, [addr]` (sm_80's `mbarrier.arrive`): one arrival on the Ampere mbarrier word,
+        # Rd:Rd+1 its value before (`NV.arrive80`: the high word counts up to its phase bit, then re-arms
+        # from the low word), as a compare-and-swap loop.
+        if mods != ["ARRIVE", "64"]:
+            raise Lift(f"{i['op']} {mods}")
+        d = ops[a0 - 1]
+        nxt = ("(((_o >> 32) & 0x7fffffffull) + 1ull >= 0x80000000ull ? "
+               "((((_o >> 63) ^ 1ull) << 63) | ((((_o & 0xffffffffull) + 0x40000000ull) & 0x7fffffffull) << 32) | (_o & 0xffffffffull)) : "
+               "(_o + (1ull << 32)))")
+        body = (f"unsigned long long* _p = (unsigned long long*)(SH((uint32_t){addr(ops[a0])})); "
+                f"unsigned long long _o = *(volatile unsigned long long*)_p, _s; "
+                f"while ((_s = atomicCAS(_p, _o, {nxt})) != _o) _o = _s;")
+        if d["k"] == "reg" and d["r"]["i"] != 255:
+            body += f" r[{d['r']['i']}] = (uint32_t)_o; r[{d['r']['i'] + 1}] = (uint32_t)(_o >> 32);"
+        return "{ " + body + " }"
     op = next((m for m in mods if m in ("ADD", "MIN", "MAX", "INC", "DEC", "AND", "OR", "XOR", "EXCH", "CAS")), None)
     if op is None or "CAST" in mods:
         raise Lift(f"{i['op']} {mods}")

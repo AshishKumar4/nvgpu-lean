@@ -794,11 +794,16 @@ def execAsync (k : Kernel) (env : Env) (v : View) (w0 : Warp) (pc : Nat) (m : UI
     some <| orBad do
       let (r, off) ← i.operands[0]?.bind urMem
       let (space, a) := sharedAt env ((w.getUR r).toUInt64 + UInt64.ofInt off)
-      -- One arrive-on (or one transaction) per thread of the warp executing it.
+      -- One arrive-on (or one transaction) per thread of the warp executing it. Without `ARVCNT` or
+      -- `TRANSCNT` (sm_80's `cp.async.mbarrier.arrive.noinc`), arrivals on the Ampere mbarrier word
+      -- (`NV.arrive80`).
       let n := (Exec.lanes on).length
-      let op : MBarOp := if i.hasMod "ARVCNT" then .arrive n else .completeTx n
-      let sig : Req := { space, op := .mbar op, bytes := 8, sem := .release,
-                         scope := if space == .shared then .cta else .cluster, addrs := #[some a] }
+      let ampere := !i.hasMod "ARVCNT" && !i.hasMod "TRANSCNT"
+      let op : MemOp := if ampere then .atom .arrive80 .b64
+        else .mbar (if i.hasMod "ARVCNT" then .arrive n else .completeTx n)
+      let sig : Req := { space, op, bytes := 8, sem := .release,
+                         scope := if space == .shared then .cta else .cluster, addrs := #[some a],
+                         data := if ampere then #[n.toUInt32, 0] else #[] }
       if on == 0 then return .next s
       return issue (fun _ => .ok (.copy { moves := #[], signals := #[sig], group := some .cpAsync,
                                           afterGroup := true })) s

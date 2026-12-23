@@ -33,6 +33,20 @@ def findSet (x : UInt32) (n : Nat) : Option Nat :=
   else (List.range (Space.tmemGranules + 1 - n)).findSome? fun i =>
     if (x.toNat >>> i) % 2 ^ n == 0 then some i else none
 
+/-- `n` arrivals on an Ampere (sm_80) mbarrier word, as ptxas lowers `mbarrier.*` there: the low word holds
+`2³⁰ - expected`, the high word the phase in bit 31 over `2³¹ - pending` (`mbarrier.init` stores
+`2³⁰ - n` and `2³¹ - n`; `pending_count` is `2³¹ - (high & 0x7fffffff)`; `arrive_drop` adds one to the low
+word, and `test_wait` reads the high word's bit 31). An arrival adds one to the high word: the last one of
+the phase carries into bit 31, flipping the phase, and the count re-arms to `2³¹ - expected`, the low word
+plus `2³⁰` (inferred from that lowering). -/
+def arrive80 (x n : UInt64) : UInt64 :=
+  let lo := x &&& 0xffffffff
+  let hi := x >>> 32
+  let left := (hi &&& 0x7fffffff) + (n &&& 0xffffffff)
+  let hi' := if left ≥ 0x80000000 then (((hi >>> 31) ^^^ 1) <<< 31) ||| ((lo + 0x40000000) &&& 0x7fffffff)
+    else ((hi >>> 31) <<< 31) ||| left
+  (hi' <<< 32) ||| lo
+
 /-- The new value of an atomic on `old` with operand `b` (and, for `cas`, the swap value `c`),
 or `none` when the type is not yet supported. A vector acts on each element on its own. -/
 def AtomOp.apply (op : AtomOp) (ty : AtomType) (old b c : Array UInt32) : Option (Array UInt32) :=
@@ -62,6 +76,7 @@ def AtomOp.apply (op : AtomOp) (ty : AtomType) (old b c : Array UInt32) : Option
       | .cas => some (if x == y then c[0]! else x)
       | .findSetAlign => some ((_root_.NV.findSetAlign x y.toNat).elim x fun i => x ||| ((2 ^ y.toNat - 1) <<< i).toUInt32)
       | .findSet => some ((_root_.NV.findSet x y.toNat).elim x fun i => x ||| ((2 ^ y.toNat - 1) <<< i).toUInt32)
+      | .arrive80 => none
     r.map (#[·])
   | .b64 | .u64 | .s64 =>
     let x := u64 old 0; let y := u64 b 0
@@ -74,6 +89,7 @@ def AtomOp.apply (op : AtomOp) (ty : AtomType) (old b c : Array UInt32) : Option
       | .xor => some (x ^^^ y)
       | .exch => some y
       | .cas => some (if x == y then u64 c 0 else x)
+      | .arrive80 => some (_root_.NV.arrive80 x y)
       | .inc | .dec | .findSetAlign | .findSet => none
     r.map ofU64
   | .f32 | .f32ftz | .f64 | .f16 | .bf16 | .f16x2 | .bf16x2 =>
