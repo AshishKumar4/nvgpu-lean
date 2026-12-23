@@ -1,6 +1,8 @@
-# Held-out timing cells (validation/heldout) on the emulated B300, no GPU: per item, Dew's cell at a commit of
-# Dew's public repository, its named kernels simulated and timed at their clock against this commit's bundle
-# (the release bundle-<sha12>, or the one named). Each item's log is an artifact, uploaded whether it finished or not.
+# Held-out timing cells (validation/heldout) on an emulated GPU (the item's part, the B300 by default), no GPU: per
+# item, Dew's cell at a commit of Dew's public repository, its named kernels simulated and timed at their clock against
+# this commit's bundle (the release bundle-<sha12>, or the one named). Each item's log is an artifact, uploaded whether
+# it finished or not. One run at a time, three cells at once: the account's runners are shared with Dew's trains. A
+# run started while one runs waits, and a newer one replaces a waiting one, so put every cell in one run's items.
 name: heldout
 on:
   workflow_dispatch:
@@ -19,6 +21,9 @@ on:
         default: 0.12.2.post31
 permissions:
   contents: read
+concurrency:
+  group: heldout
+  cancel-in-progress: false
 jobs:
   cell:
     runs-on: ubuntu-latest
