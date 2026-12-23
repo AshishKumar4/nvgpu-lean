@@ -110,7 +110,7 @@ theorem op_spec {x : Inst} {dA : Desc} {N dc : Nat} (h : Plain x dA N dc) (addr 
         ((Array.range (128 * N)).map fun e =>
           if x.accumulate then (data[4 * (sChunks dA x.b N).size + e]?.getD 0).toNat else 0) := by
   obtain ⟨hk, hi, ha, hp, hw, hz, hs, hm, hd, hl, h1, h2, h3, h4, h5, h6⟩ := h
-  have hN : (N % 16 = 0 ∧ 8 ≤ N) ∧ N ≤ 256 := ⟨⟨h1, by omega⟩, h3⟩
+  have hN : (N % 8 = 0 ∧ 8 ≤ N) ∧ N ≤ 256 := ⟨⟨by omega, by omega⟩, h3⟩
   simp only [Inst.op, bf16Desc, hk, hi, ha, hp, hw, hz, hs, hm, hd, Kind.scaled, Kind.packed, inType, accOf,
     Tcgen05.model, laneOf_lt hl, colOf_lt hl, hN]
   simp [InType.width, InType.bits, InType.k, InType.negate, rowLane, h5, h6, hN, h4]
