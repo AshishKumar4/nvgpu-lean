@@ -36,8 +36,7 @@ held-out cell.
 - `NVGPU_LEAN_GPC_LINK`, `NVGPU_LEAN_TPC_LINK`, `NVGPU_LEAN_L2_SLICE`: `mem.gpcLinkBytesPerCycle`,
   `mem.tpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`.
 - `NVGPU_LEAN_PAIR_RT`: `tensor.pairRoundTrip`.
-- `NVGPU_LEAN_TCGEN05_COPY`, `NVGPU_LEAN_TCGEN05_COPY_LATENCY`: `tensor.tcgen05CopyCycles` and
-  `tensor.tcgen05CopyLatency`, a `tcgen05.cp`'s hold of the tensor core and its latency.
+- `NVGPU_LEAN_TCGEN05_COPY`: `tensor.tcgen05CopyCycles`, a `tcgen05.cp`'s cycles on its path into tensor memory.
 - `NVGPU_LEAN_DRAM_LATENCY`, `NVGPU_LEAN_L2_FIXED`: `mem.dramLatency` (cycles) and
   `mem.l2LatencyFixedPermille` (the share of an L2 hit's latency that is time, not cycles): what part of a
   kernel's memory latency stays fixed in nanoseconds as its SM clock moves.
@@ -67,8 +66,6 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with mem := { p.mem with l2SliceBytesPerCycle := { p.mem.l2SliceBytesPerCycle with value := b } } }
   if let some c := (← nat "NVGPU_LEAN_TCGEN05_COPY") then
     p := { p with tensor := { p.tensor with tcgen05CopyCycles := { p.tensor.tcgen05CopyCycles with value := c } } }
-  if let some c := (← nat "NVGPU_LEAN_TCGEN05_COPY_LATENCY") then
-    p := { p with tensor := { p.tensor with tcgen05CopyLatency := { p.tensor.tcgen05CopyLatency with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_PAIR_RT") then
     p := { p with tensor := { p.tensor with pairRoundTrip := { p.tensor.pairRoundTrip with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_LATENCY") then

@@ -70,7 +70,7 @@ def roles : List (String × Role) := [
   ("tensor.wgmmaQueueCycles", .engine), ("tensor.wgmmaWaitCycles", .engine),
   ("tensor.wgmmaPipeSharePermille", .engine), ("tensor.tcgen05Latency", .engine), ("tensor.tmemLatency", .engine),
   ("tensor.tcgen05MinCycles", .engine), ("tensor.pairRoundTrip", .engine),
-  ("tensor.tcgen05CopyCycles", .engine), ("tensor.tcgen05CopyLatency", .engine),
+  ("tensor.tcgen05CopyCycles", .engine),
   ("sync.mbarrierLatency", .observed), ("sync.clusterMbarrierLatency", .observed),
   ("sync.namedBarrierLatency", .observed), ("sync.barArriveCycles", .engine), ("sync.tryWaitLimit", .engine),
   ("sync.tryWaitWake", .engine), ("sync.barSync", .observed),

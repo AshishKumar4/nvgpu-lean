@@ -106,6 +106,12 @@ structure Agent where
   /-- A tensor-memory MMA's result computed (its stores sent): when the next MMA chained onto it may
   start from it, its stores still on their way. -/
   computedAt : Option Nat := none
+  /-- A `tcgen05.cp` or `.shift` on its own path into tensor memory: the cycles it holds that path
+  (`TensorParams.tcgen05CopyCycles`), from when the copy before it or the MMA before it started (the
+  MMA has read the tensor memory the copy may overwrite); 0 for other operations. -/
+  copyCycles : Nat := 0
+  /-- A tensor-memory MMA: when it took the tensor core. -/
+  portAt : Option Nat := none
   /-- Source loads still to deliver, and when the last did: the operation has read its sources
   (`cp.async.bulk.wait_group.read`, PTX ISA §9.7.9.25.5.2), though its writes may still be on their
   way. -/
@@ -213,9 +219,8 @@ structure State where
   lastMma : Std.HashMap (Nat × Nat) Nat := {}
   /-- `(sm, slot)` ↦ the warp's latest tensor-memory MMA, and per D address the latest on it. -/
   lastMmaT : Std.HashMap (Nat × Nat) Nat := {}
-  /-- Per warp, where copies take their own path (`Agent.copyPath`): its latest copy, and its latest
-  tensor-memory operation with multiply-adds; each copy follows the one before, each MMA the MMA. -/
-  lastCopyT : Std.HashMap (Nat × Nat) Nat := {}
+  /-- Per warp, where copies take their own path (`Agent.copyPath`): its latest tensor-memory MMA with
+  multiply-adds, which the next one follows. -/
   lastMacT : Std.HashMap (Nat × Nat) Nat := {}
   lastMmaTByD : Std.HashMap (Nat × Nat × Nat) Nat := {}
   /-- Per issuer and first destination register: its latest MMA writing there. -/
@@ -236,9 +241,6 @@ structure State where
   tma : Array Port
   /-- Per sub-partition, the GMMA pipe. -/
   gmma : Array Port
-  /-- Per SM: the path its `tcgen05.cp`s and `.shift`s take into tensor memory, beside the tensor core's
-  multiply-adds (`TensorParams.tcgen05CopyCycles`). -/
-  tcCopy : Array Port := #[]
   /-- Bytes of copies issued, MMA instructions, for the counters. -/
   copyBytes : Nat := 0
   mmas : Nat := 0
@@ -273,7 +275,7 @@ structure State where
   deriving Inhabited
 
 def init (sms smsps : Nat) (traceSm : Option Nat := none) : State :=
-  { tma := Array.replicate sms {}, gmma := Array.replicate (sms * smsps) {}, tcCopy := Array.replicate sms {}, traceSm }
+  { tma := Array.replicate sms {}, gmma := Array.replicate (sms * smsps) {}, traceSm }
 
 /-- `st`, with `msg` to standard error when agent `a` is on the traced SM (`State.traceSm`). -/
 @[inline] def State.note (st : State) (a : Nat) (msg : Unit → String) : State :=
@@ -544,7 +546,11 @@ def progress (st : State) (mem : MemSys) (t a : Nat) :
       -- holds the later). Waiting for the previous one's stores to deliver serialized a CTA pair's
       -- MMAs on the round trip to the peer's tensor memory (tcgen05_pair.cu's pair_rate_N: 204 cycles
       -- at every N, against mma_rate_N's 49 to 130).
-      let prevDone := g.prev.map fun p => st.agents[p]!.computedAt
+      -- A copy on its own path: its cycles after the copy before it, or after the MMA before it started.
+      let prevDone := g.prev.map fun p =>
+        let q := st.agents[p]!
+        if g.copyCycles == 0 then q.computedAt
+        else (if q.copyCycles > 0 then q.computedAt else q.portAt).map (· + g.copyCycles)
       if prevDone matches some none then return (st, mem, #[], #[])
       let at_ := max (max t g.readyAt) ((prevDone.join).getD 0)
       let data := g.resps.foldl (· ++ ·) #[]
@@ -658,21 +664,19 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
     -- rate, M-HS-1's `pair_rate_N`, is unmeasured).
     let macs := if m.paired then (m.macs + 1) / 2 else m.macs
     -- A copy or shift (no multiply-adds), where the part times them (`tcgen05CopyCycles`): its own path into
-    -- tensor memory, beside the multiply-adds (a B300 runs three 32x128b.warpx4 copies a step under four
-    -- block-scaled MMAs for 17 cycles more than the MMAs' own, its copies alone 48 cycles apart).
-    let copy := m.macs == 0 && p.tensor.tcgen05CopyCycles.value > 0
+    -- tensor memory beside the multiply-adds, its cycles after the copy or the MMA start before it
+    -- (`progress`).
     let mut s := t
     let mut latency := p.tensor.tcgen05Latency.value
-    if copy then
-      let (s1, port) := st.tcCopy[o.sm]!.reserve t p.tensor.tcgen05CopyCycles.value
-      st := { st with tcCopy := st.tcCopy.set! o.sm port }
-      s := s1
-      latency := p.tensor.tcgen05CopyLatency.value
+    if m.macs == 0 && p.tensor.tcgen05CopyCycles.value > 0 then
+      st := { st with agents := st.agents.modify a ({ · with copyCycles := p.tensor.tcgen05CopyCycles.value }) }
+      latency := p.tensor.tcgen05CopyCycles.value
     else
       let busy := max ((macs + max perSM 1 - 1) / max perSM 1) p.tensor.tcgen05MinCycles.value
       let (s1, port) := st.gmma[q]!.reserve t busy
       st := { st with gmma := st.gmma.set! q port,
-                      tensorBusy := st.tensorBusy.insert q (st.tensorBusy.getD q 0 + busy) }
+                      tensorBusy := st.tensorBusy.insert q (st.tensorBusy.getD q 0 + busy),
+                      agents := st.agents.modify a ({ · with portAt := some s1 }) }
       s := s1
     st := { st with mmas := st.mmas + 1,
                     macs := st.macs.insert m.inBits (st.macs.getD m.inBits 0 + m.macs),
@@ -699,7 +703,13 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
         (st, mem) ← send st mem s a (.mmaLoad i) m.loads[i]!
           (tensor := m.loads[i]!.space == .shared || m.loads[i]!.space == .sharedCluster)
     let (st', mem', o, ready) ← progress st mem t a
-    return (st', mem', outs ++ o, ready)
+    -- Started, an MMA lets the copy after it on its own path go on.
+    let next := match st'.lastMmaT.get? (g.origin.sm, g.origin.slot) with
+      | some l => ((List.range (l + 1 - a)).map (a + ·)).filter fun (j : Nat) =>
+          let n : Agent := st'.agents[j]!
+          n.prev == some a && n.started && n.copyCycles > 0 && !n.stored
+      | none => []
+    return (st', mem', outs ++ o, ready ++ next.toArray)
 
 /-- Start agents `as` at `t`, and those their completion frees, until none is left. -/
 def startAll (p : Params) (st : State) (mem : MemSys) (t : Nat) (as : Array Nat) :
@@ -777,29 +787,36 @@ def start (p : Params) (st : State) (mem : MemSys) (t : Nat) (o : Origin) (op : 
     | .fault msg => throw msg
   let a := st.agents.size
   let group := op.group
+  let ownPath := p.tensor.tcgen05CopyCycles.value > 0
+  let copyPath := match op with | .mmaT m => ownPath && m.macs == 0 | _ => false
   -- The issuer's operations of kind `g` not yet done, in issue order.
   let earlier (g : Group) : Array Nat :=
     (st.byGroup.getD (o.sm, o.slot, g.index) #[]).filter (st.agents[·]!.doneAt.isNone)
   let deps := match op, group with
-    | .copy c, some g => if c.afterGroup then earlier g else #[]
+    -- A commit tracks the issuer's operations before it, not the commits before it: those track no more
+    -- than it does, and their signals travel beside its own (a CTA pair's multicast arrive takes some
+    -- 200 cycles to land; waiting for the one before put each of dew_gmm's five stage commits at a
+    -- tile's end that much after the last).
+    | .copy c, some g => if c.afterGroup then (earlier g).filter fun i => match st.agents[i]!.body with
+        | .copy d => !d.afterGroup
+        | _ => true
+      else #[]
     -- A warp's tensor-memory MMAs start at once, in issue order on its tensor core (`prev`), after
     -- its earlier copies and shifts (tcgen05.cp and .shift before .mma are pipelined, §9.7.18.6.2.1;
     -- theirs are the `MmaT`s without multiply-adds, whose tensor-memory writes an MMA may read)
     -- but not its commits: a commit tracks the operations before it, and orders nothing after it.
-    | .mmaT _, some g => (earlier g).filter fun i => match st.agents[i]!.body with
-      | .mmaT m => m.macs == 0
+    -- A copy on its own path (`TensorParams.tcgen05CopyCycles`) is ordered by `prev` alone: its writes
+    -- after the copy before it, and after the operand reads of the MMA before it.
+    | .mmaT m, some g => (earlier g).filter fun i => match st.agents[i]!.body with
+      | .mmaT n => n.macs == 0 && !(copyPath && m.macs == 0)
       | .copy c => !c.afterGroup
       | _ => true
     | _, _ => #[]
-  -- A copy on its own path (`TensorParams.tcgen05CopyCycles`) follows the warp's previous copy, an MMA
-  -- the previous MMA; without that path, every tensor-memory operation the one before.
-  let ownPath := p.tensor.tcgen05CopyCycles.value > 0
-  let copyPath := match op with | .mmaT m => ownPath && m.macs == 0 | _ => false
+  -- An MMA after the warp's previous one, where copies take their own path (behind those copies, `deps`);
+  -- otherwise each tensor-memory operation after the one before.
   let prev := match op with
     | .mma _ => st.lastMma.get? (o.sm, o.slot)
-    | .mmaT _ =>
-      if !ownPath then st.lastMmaT.get? (o.sm, o.slot)
-      else if copyPath then st.lastCopyT.get? (o.sm, o.slot) else st.lastMacT.get? (o.sm, o.slot)
+    | .mmaT _ => if ownPath && !copyPath then st.lastMacT.get? (o.sm, o.slot) else st.lastMmaT.get? (o.sm, o.slot)
     | _ => none
   -- The MMA whose result it accumulates from: the latest of the issuer writing the registers it
   -- reads its accumulator from. If that result had not reached the registers when this one issued
@@ -842,7 +859,6 @@ def start (p : Params) (st : State) (mem : MemSys) (t : Nat) (o : Origin) (op : 
     if let some prev := st.lastMmaTByD.get? (o.sm, o.slot, m.dKey) then
       st := { st with agents := st.agents.modify prev Agent.letGo }
     st := { st with lastMmaT := st.lastMmaT.insert (o.sm, o.slot) a,
-                    lastCopyT := if copyPath then st.lastCopyT.insert (o.sm, o.slot) a else st.lastCopyT,
                     lastMacT := if copyPath then st.lastMacT else st.lastMacT.insert (o.sm, o.slot) a,
                     lastMmaTByD := st.lastMmaTByD.insert (o.sm, o.slot, m.dKey) a,
                     latestOf := latestSwap st.latestOf (st.lastMmaTByD.get? (o.sm, o.slot, m.dKey)) a }
