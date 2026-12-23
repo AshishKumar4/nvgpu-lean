@@ -352,7 +352,13 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
   else
     unless M == 64 || M == 128 do throw s!"tcgen05.mma.cta_group::1: M = {M}"
     if x.scales.isSome && M != 128 then throw s!"tcgen05.mma: block scaling with M = {M}"
-  unless N % (if M == 64 then 8 else 16) == 0 && 8 ≤ N && N ≤ 256 do throw s!"tcgen05.mma: N = {N} for M = {M}"
+  -- N (PTX ISA 9.4 §9.7.18.2.1, Table 48): one CTA, steps of 8 from 8 to 256 for M = 64 and 128 (`.kind::i8`: 8,
+  -- 16, 24, 32, then steps of 16); a CTA pair, steps of 16 from 16 (`.kind::i8`: of 32 from 32). `.ws` as above.
+  let nOk := if x.ws then true
+    else if x.pair.isSome then (if float then N % 16 == 0 && 16 ≤ N else N % 32 == 0 && 32 ≤ N)
+    else if float then N % 8 == 0 && 8 ≤ N
+    else (N % 8 == 0 && 8 ≤ N && N ≤ 32) || N % 16 == 0
+  unless nOk && N ≤ 256 do throw s!"tcgen05.mma: N = {N} for M = {M}"
   -- K: A's elements a row; B's rows, twice as many when A is sparse.
   let K := if x.kind.packed then 64 else ta.k
   let KB := if idc.sparse then 2 * K else K
