@@ -8,7 +8,8 @@ import Lean.Data.Json
 A launch the accelerated mode kept (`DIR`: its `kernel.jsonl`, `const0.bin`, `global.bin` and `meta.txt`, as
 `NV.Launch.exportLaunch` writes them and a failed launch's directory keeps them) run again in the simulator's
 functional mode on `PART`, stopped at `CYCLES` (100000 unless given), every issued instruction traced to
-standard error: where a launch that never finishes loops. Prints how the run ended. Functional only: `kernel.jsonl` carries no control words, which a timed run's
+standard error under `NVGPU_LEAN_ISSUE_TRACE`: where a launch that never finishes loops. Prints how the run ended
+and writes the global memory after it to `DIR/global.after.bin`, beside `global.bin`, to check what it wrote. Functional only: `kernel.jsonl` carries no control words, which a timed run's
 scoreboards need.
 -/
 
@@ -94,7 +95,11 @@ def main (args : List String) : IO UInt32 := do
   -- `shared`: the CTA's whole window, the reserved bytes and the kernel's static ones included.
   let dyn := ((m.getD "shared" []).headD 0) - ((m.getD "reserved" []).headD 0) - k.sharedBytes
   let l : Launch := { kernel := k, grid := three "grid", block := three "block", cluster := three "cluster", params,
-                      global, dynShared := dyn, functional := true, trace := true, untilCycle := some cycles, workers := 1 }
+                      global, dynShared := dyn, functional := true, trace := (← IO.getEnv "NVGPU_LEAN_ISSUE_TRACE").isSome, untilCycle := some cycles, workers := 1 }
   match run p l with
   | .error e => IO.println s!"failed: {e}"; return 1
-  | .ok r => IO.println s!"ended at cycle {r.counters.cycles} (limit {cycles})"; return 0
+  | .ok r =>
+    IO.println s!"ended at cycle {r.counters.cycles} (limit {cycles})"
+    -- The global memory after it, as `global.bin` held it before: what the launch wrote, to check.
+    IO.FS.writeBinFile s!"{dir}/global.after.bin" (ByteArray.mk ((List.range g.size).map fun i => (r.global.read (base + i.toUInt64) 1)[0]!.toUInt8).toArray)
+    return 0
