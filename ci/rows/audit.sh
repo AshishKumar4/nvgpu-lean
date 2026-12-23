@@ -19,7 +19,7 @@ EOF
 # An 8192³ bf16 GEMM on a B300 is bound by its tensor cores; a plan copying a to b, then b to c, reads only a's
 # 256 bytes from DRAM (b's come from the first launch).
 out=$(.lake/build/bin/ptx-audit --op b300 '{"op":"gemm","m":8192,"n":8192,"k":8192,"in_bytes":2,"out_bytes":2,"dtype":"bf16"}')
-echo "$out" | grep -q '"binding":"tensor.fmaPerCycle16"' || { echo "gemm bound: $out"; fail=1; }
+printf '%s\n' "$out" | grep -q '"binding":"tensor.fmaPerCycle16"' || { echo "gemm bound: $out"; fail=1; }
 python3 - > /tmp/audit-plan.json <<'PY'
 import json
 ptx = open("tests/audit/copy.ptx").read()
@@ -30,6 +30,6 @@ def launch(a, b):
 print(json.dumps({"buffers": [buf, buf, buf], "launches": [launch(0, 1), launch(1, 2)]}))
 PY
 out=$(.lake/build/bin/ptx-audit --plan b300 /tmp/audit-plan.json)
-echo "$out" | python3 -c 'import json,sys; j=json.load(sys.stdin); sys.exit(0 if j["dram"]["work"] == 256 else 1)' \
+printf '%s\n' "$out" | python3 -c 'import json,sys; j=json.load(sys.stdin); sys.exit(0 if j["dram"]["work"] == 256 else 1)' \
   || { echo "plan bound: $out"; fail=1; }
 exit $fail
