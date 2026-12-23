@@ -17,6 +17,7 @@ import NV.PTX.Progress
 import NV.PTX.Syntax
 import NV.PTX.Sem
 import NV.PTX.Async.Exec
+import NV.Audit.Run
 import NV.Formal.System
 import NV.Formal.Explore
 import NV.Formal.Count

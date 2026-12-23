@@ -1,0 +1,22 @@
+// A branch on a loaded tensor value.
+.version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry tb(.param .u64 inp, .param .u64 out)
+{
+  .reg .b32 %r<8>;
+  .reg .b64 %rd<6>;
+  .reg .pred %p;
+  ld.param.u64 %rd1, [inp];
+  ld.param.u64 %rd4, [out];
+  mov.u32 %r1, %tid.x;
+  mul.wide.u32 %rd2, %r1, 4;
+  add.u64 %rd3, %rd1, %rd2;
+  ld.global.u32 %r2, [%rd3];
+  setp.gt.u32 %p, %r2, 5;
+  @%p bra SKIP;
+  add.u64 %rd5, %rd4, %rd2;
+  st.global.u32 [%rd5], %r2;
+SKIP:
+  ret;
+}

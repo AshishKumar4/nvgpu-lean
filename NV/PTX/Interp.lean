@@ -55,6 +55,20 @@ inductive Wait where
 
 instance : Inhabited Wait := ⟨.run⟩
 
+/-- A request performed, for an observer (`Machine.logging`): the thread it was for, whether its asynchronous
+agent performed it, the request, the byte it reached as `(space, owner, address)` (owner: the CTA for shared and
+tensor memory, the thread for local memory, 0 otherwise; a cluster's shared window resolved to its CTA), and its
+response. -/
+structure Performed where
+  thread : Nat
+  async : Bool
+  req : Req
+  space : Nat
+  owner : Nat
+  addr : UInt64
+  resp : Resp
+  deriving Inhabited
+
 structure Machine where
   prog : Prog
   windows : Windows
@@ -86,6 +100,11 @@ structure Machine where
   skipMma : Bool := false
   /-- Held-back operations, oldest first, each with its issuing thread and PTX line. -/
   pending : Array (Nat × NV.Async.Op × Nat) := #[]
+  /-- Record each request performed in `log` (an observer's: `NV.Audit`), which changes nothing else. -/
+  logging : Bool := false
+  log : Array Performed := #[]
+  /-- An asynchronous operation's agent is performing (`runAsync`), not its thread. -/
+  inAsync : Bool := false
   deriving Inhabited
 
 namespace Machine
@@ -182,8 +201,24 @@ def init (prog : Prog) (l : Launch) : Except String Machine := do
       tmem := Array.replicate ctas (Store.empty 0 Space.tmemBytes),
       «local» := Array.replicate threads.size (Store.empty 0 prog.localTop) }
 
+/-- Where request `r` (one lane) of thread `k` lands: `(space, owner, address)`, as `perform` resolves it. -/
+def locate (m : Machine) (k : Nat) (r : Req) : Nat × Nat × UInt64 :=
+  let addr := (r.addrs[0]?.join).getD 0
+  match r.space with
+  | .global => (0, 0, addr)
+  | .shared => (1, m.cta k, addr)
+  | .sharedCluster =>
+    let (rank, off) := m.windows.sharedTarget addr
+    (1, (match rank with | none => m.cta k | some r => m.clusterOf k * m.clusterCtas + r), off)
+  | .local => (3, k, addr)
+  | .tmem =>
+    let a := addr.toNat
+    (4, if a < 2 ^ 24 then m.cta k else m.clusterOf k * m.clusterCtas + (a / 2 ^ 24 - 1), (a % 2 ^ 24).toUInt64)
+  | .const b => (5 + b, 0, addr)
+  | .param => (100, 0, addr)
+
 /-- Perform thread `k`'s one-lane request on the store its space names. -/
-def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) := do
+def performAt (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) := do
   -- Each store is taken out of the machine before it is written (`takeField`), so that, used
   -- linearly, it is updated in place rather than copied a page at a time.
   match r.space with
@@ -227,6 +262,13 @@ def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) 
     let (s', out) ← s.perform { r with addrs := #[some off] } 0
     return ({ m with shared := m.shared.set! c s' }, out)
 
+/-- Perform one lane of a request for thread `k`, recording it when an observer asks (`logging`). -/
+def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) := do
+  let (m', resp) ← m.performAt k r
+  if !m.logging then return (m', resp)
+  let (space, owner, addr) := m.locate k r
+  return ({ m' with log := m'.log.push { thread := k, async := m.inAsync, req := r, space, owner, addr, resp } }, resp)
+
 /-- Perform every lane of a request (an asynchronous agent's requests have up to 32), one lane at
 a time in lane order; the response is lane-major, `words bytes` per lane. -/
 def performLanes (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) := do
@@ -255,7 +297,7 @@ def runAsync (m : Machine) (k : Nat) (op : NV.Async.Op) : Except String (Machine
     | .mma _ | .mmaT _ => { m with mmaOps := m.mmaOps + 1 }
     | .copy _ | .tensor _ => { m with copyOps := m.copyOps + 1 }
     | _ => m
-  (op.run perform).run m |>.map fun (resp, m) => (m, resp)
+  (op.run perform).run { m with inAsync := true } |>.map fun (resp, m) => ({ m with inAsync := false }, resp)
 
 /-- Release every barrier and collective whose participants have all arrived. One pass groups
 the waiting threads; each group is then checked against its expected count. -/
