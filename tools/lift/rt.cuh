@@ -2659,9 +2659,10 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 // B registers (`BSSY`'s lanes): each thread's own copy, so lanes that independent thread scheduling
 // runs apart cannot overwrite each other's.
 #define BREG(b) (breg[(b)])
-// A kernel with `BREAK` (lift.py's LIFT_BREAK): its convergence barriers' state shared by the warp's
-// lanes (`bsync`), per barrier the lanes arrived at its `BSYNC` and those that broke out.
-#if defined(LIFT_BREAK) && LIFT_BREAK
+// A kernel with `BREAK` or a collective `WARPSYNC` (lift.py's LIFT_SHARED_BARS): its convergence barriers'
+// state shared by the warp's lanes (`bsync`), per barrier the lanes arrived at its `BSYNC` and those
+// that broke out.
+#if defined(LIFT_SHARED_BARS) && LIFT_SHARED_BARS
 #define LIFT_BARS __shared__ uint32_t s_bar[LIFT_WARPS][16][2];
 #else
 #define LIFT_BARS

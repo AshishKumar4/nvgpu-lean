@@ -11,7 +11,9 @@ Machine state per thread: registers `r[0..255]` (RZ reads as 0), predicates `p[0
 as true), and its own copy of the uniform registers and predicates (written by every executing
 lane with the same value). Per warp, in the host GPU's shared memory: the convergence barrier
 registers and the warp's live lanes. A real warp runs the lifted warp, so divergence is the host
-GPU's; `BSSY` records the executing lanes and `BSYNC`/`WARPSYNC` are `__syncwarp` on them.
+GPU's; `BSSY` records the executing lanes and `BSYNC`/`WARPSYNC` are `__syncwarp` on them, or, in a
+kernel with `BREAK` or a collective `WARPSYNC`, `BSYNC` waits on the lanes' arrivals in shared memory
+(`SHARED_BARS`).
 Instructions the simulator runs once per warp (`UTMALDG`, `UTMASTG`, `SYNCS.EXCH`) run on the
 lowest executing lane. Warpgroup MMAs and TMA copies complete when issued (their waits are then
 no-ops); the simulator's results do not depend on when they complete. Their work is spread over
@@ -513,7 +515,7 @@ def f_brx(i):
 @form("BSSY")
 def f_bssy(i):
     b = i["ops"][0]["r"]["i"]
-    if not HAS_BREAK:
+    if not SHARED_BARS:
         return f"BREG({b}) = act;"
     # The barrier's shared state cleared by one lane before any of them arrives or breaks out.
     return (f"{{ const uint32_t _m = act; BREG({b}) = _m; if (lane == __ffs(_m) - 1u) "
@@ -532,7 +534,7 @@ def f_break(i):
 @form("BSYNC")
 def f_bsync(i):
     b = i["ops"][0]["r"]["i"]
-    if HAS_BREAK:
+    if SHARED_BARS:
         return f"act = bsync(s_bar[warp][{b}], BREG({b}), &LIVE, lane);"
     return f"{{ __syncwarp(BREG({b}) & LIVE); act = BREG({b}) & LIVE; }}"
 
@@ -2609,8 +2611,12 @@ def uniform_registers(node):
 def main():
     lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
     meta, prog = lines[0], lines[1:]
-    global HAS_BREAK, CODE_OFFSET
-    HAS_BREAK = any(i["op"] == "BREAK" for i in prog)
+    global SHARED_BARS, CODE_OFFSET
+    # A `BSYNC` as `__syncwarp` waits for any `__syncwarp` of its lanes, not its own: a collective
+    # `WARPSYNC` of lanes still in the region (a `BRA.DIV`'s slow path) would release the lanes
+    # waiting at its end early, to run on beside them. With `BREAK` or such a `WARPSYNC`, its lanes
+    # arrive in shared memory instead (`rt.cuh`'s `bsync`).
+    SHARED_BARS = any(i["op"] == "BREAK" or (i["op"] == "WARPSYNC" and "ALL" not in i["mods"]) for i in prog)
     CODE_OFFSET = meta.get("codeOffset", 0)
     EXTERNS.update({int(a): n for a, n in meta.get("externs", {}).items()})
     BANKS.update({int(b): ws for b, ws in meta.get("banks", {}).items()})
@@ -2659,7 +2665,7 @@ def main():
     # pair's or a quad's read takes the registers above its first.
     print(f"#define LIFT_UREGS {max(64, max(uniform_registers(prog), default=0) + 4)}")
     print(f"#define LIFT_THREADS {THREADS}")
-    print(f"#define LIFT_BREAK {int(HAS_BREAK)}")
+    print(f"#define LIFT_SHARED_BARS {int(SHARED_BARS)}")
     # A kernel that reads the clock writes what no simulator's run can match (main.cu reports it).
     print(f"#define LIFT_CLOCK {int(READS_CLOCK)}")
     # `Exec.localWindowAt`: the local window's base in constant bank 0 (sm_100 on: 0x2f8).
@@ -2706,7 +2712,7 @@ if __name__ == "__main__":
         tables(sys.argv[2])
         sys.exit(0)
     THREADS = 384
-    HAS_BREAK = False
+    SHARED_BARS = False
     READS_CLOCK = False
     if sys.argv[1:2] == ["--threads"]:
         THREADS = int(sys.argv[2])
