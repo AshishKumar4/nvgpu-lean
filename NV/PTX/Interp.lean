@@ -488,6 +488,40 @@ def complete (m : Machine) (i : Nat) : Except String Machine := do
   let m := { m with pending := m.pending.eraseIdxIfInBounds i }
   return (← (m.runAsync k o).mapError fun e => s!"line {line}: {asyncName o}: {e}").1
 
+/-- An mbarrier poll a thread is at: the `try_wait` or `test_wait` at its instruction, or just before it
+(the branch of the poll's loop), polling a barrier in its CTA's shared memory. -/
+structure Poll where
+  line : Nat
+  addr : UInt64
+  /-- The barrier's word now. -/
+  word : UInt64
+  /-- `.parity`: polled for a phase parity; otherwise with the state an arrive returned. -/
+  parity : Bool
+  /-- The parity or state polled with, when the operand reads. -/
+  want : Option UInt64
+
+/-- The mbarrier poll thread `k` is at (`Poll`), if any. -/
+def pollAt (m : Machine) (k : Nat) : Option Poll := do
+  let (_, fn, pc) := m.position k
+  let f ← m.prog.funcs[fn]?
+  let pi ← [pc, pc - 1].findSome? fun i => (f.code[i]?).filter fun pi =>
+    pi.i.op == .mbarrierTryWait || pi.i.op == .mbarrierTestWait
+  let .ok (.mem .shared a) := m.threads[k]!.target m.env pi.i.space? (pi.args[1]?.getD .sink) | none
+  let ws := m.shared[m.cta k]!.read a 8
+  let parity := pi.i.has .parity
+  let want := (pi.args[2]?).bind fun x => (m.threads[k]!.read m.env x (if parity then .b32 else .b64)).toOption
+  let lo : UInt32 := ws[0]?.getD 0
+  let hi : UInt32 := ws[1]?.getD 0
+  return { line := pi.line, addr := a, parity, want, word := lo.toUInt64 ||| (hi.toUInt64 <<< (32 : UInt64)) }
+
+/-- Thread `k` polls an mbarrier whose polled phase has not completed (`pollAt`): it spins, and no
+step of its own can change that. -/
+def pollFails (m : Machine) (k : Nat) : Bool :=
+  match m.pollAt k with
+  | some { word, parity := true, want := some v, .. } => !NV.Async.MBarrierWord.parityDone word v.toNat
+  | some { word, parity := false, want := some v, .. } => !NV.Async.MBarrierWord.stateDone word v
+  | _ => false
+
 /-- Where each live warp is, for a report: its first live thread's instruction (source line and
 text) and wait, and the warps' held-back operations. -/
 def stuck (m : Machine) : List String := Id.run do
@@ -502,22 +536,13 @@ def stuck (m : Machine) : List String := Id.run do
       | some pi => s!"line {pi.line} {pi.i.op.spelling}"
       | none => s!"pc {pc}"
     -- A warp spinning on an mbarrier (at its wait or the branch after it): the barrier's state.
-    let poll := [pc, pc - 1].findSome? fun i => (f.code[i]?).filter fun pi =>
-      pi.i.op == .mbarrierTryWait || pi.i.op == .mbarrierTestWait
-    let bar := match poll with
-      | some pi =>
-        match m.threads[k]!.target m.env pi.i.space? (pi.args[1]?.getD .sink) with
-        | .ok (.mem .shared a) =>
-          let ws := m.shared[m.cta k]!.read a 8
-          let b := NV.Async.MBarrierWord.decode ((ws[0]?.getD 0).toUInt64 ||| ((ws[1]?.getD 0).toUInt64 <<< 32))
-          let parity := pi.i.has .parity
-          let want := match pi.args[2]? with
-            | some x => match m.threads[k]!.read m.env x (if parity then .b32 else .b64) with
-              | .ok v => if parity then s!", polled for parity {v}" else s!", polled with state {v}"
-              | .error _ => ""
-            | none => ""
-          s!"; line {pi.line}'s mbarrier at shared 0x{String.ofList (Nat.toDigits 16 a.toNat)}: phase parity {b.phase % 2}, {b.pending} of {b.expected} arrivals pending, tx {b.tx}{want}"
-        | _ => ""
+    let bar := match m.pollAt k with
+      | some p =>
+        let b := NV.Async.MBarrierWord.decode p.word
+        let want := match p.want with
+          | some v => if p.parity then s!", polled for parity {v}" else s!", polled with state {v}"
+          | none => ""
+        s!"; line {p.line}'s mbarrier at shared 0x{String.ofList (Nat.toDigits 16 p.addr.toNat)}: phase parity {b.phase % 2}, {b.pending} of {b.expected} arrivals pending, tx {b.tx}{want}"
       | none => ""
     let w := match m.waits[k]! with
       | .run => "running"

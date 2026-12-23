@@ -459,6 +459,18 @@ def toExec (place : Nat → Place) (init : Loc → UInt8) (rf co sc : Rel evs.le
       (place evs[a].e.thread).cluster == (place evs[b].e.thread).cluster
     | _, _ => false
 
+/-- **An instance of a barrier is one generation of one barrier**: an arrival at named barrier `i` and
+a wait at it, of one CTA, at one barrier object and one instance (`inst`: the instances of the
+barrier completed before they arrived) are related by `bar`, so they synchronize
+(`Execution.bar_causeBase`); the instances a CTA's reuse of `i` across iterations makes are kept apart. -/
+theorem toExec_bar {place : Nat → Place} {init : Loc → UInt8} {rf co sc : Rel evs.length}
+    {a b : Fin evs.length} {i : Nat} (ha : evs[a].e.kind = .barArrive i) (hb : evs[b].e.kind = .barWait i)
+    (hobj : evs[a].obj = evs[b].obj) (hinst : evs[a].inst = evs[b].inst)
+    (hcta : (place evs[a].e.thread).cta = (place evs[b].e.thread).cta) :
+    (toExec evs place init rf co sc).bar a b = true := by
+  simp only [Fin.getElem_fin] at ha hb hobj hinst hcta
+  simp [toExec, ha, hb, hobj, hinst, hcta]
+
 end
 
 end NV

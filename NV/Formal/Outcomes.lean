@@ -348,10 +348,26 @@ structure AsyncState where
   open_ : List (Option Async.Group × Nat × Nat) := []
   committed : List (Async.Group × List (Nat × Nat)) := []
 
+/-- The positions of the issuer's operations of group `g` so far, committed or not: what an operation
+that waits for them (`Copy.afterGroup`) comes after. -/
+def AsyncState.prior (st : AsyncState) (g : Async.Group) : List (Nat × Nat) :=
+  (st.open_.filter (·.1 == some g)).map (·.2) ++ ((st.committed.filter (·.1 == g)).map (·.2)).flatten
+
+/-- What an operation's events come after besides its issuer's events before it: for one that waits
+for its issuer's earlier operations of its group (`tcgen05.commit`, after every earlier `tcgen05`
+operation of its thread, §9.7.18.12.1; `cp.async.mbarrier.arrive`, after every earlier `cp.async`,
+§9.7.9.24.2), their events. -/
+def AsyncState.waitsFor (st : AsyncState) : Async.Op → List (Nat × Nat)
+  | .copy c => match c.afterGroup, c.group with
+    | true, some g => st.prior g
+    | _, _ => []
+  | _ => []
+
 /-- The events of agent `a`'s asynchronous operations and group waits: each operation's agent's
-events, after the issuer's events before it; each `wait_group`'s event, at the position the wait
-takes in the issuer, after the waited groups' events (none for `.read`, which waits for source
-reads only: ordering nothing more is the sound reading). -/
+events, after the issuer's events before it and those of the earlier operations it waits for
+(`AsyncState.waitsFor`); each `wait_group`'s event, at the position the wait takes in the issuer,
+after the waited groups' events (none for `.read`, which waits for source reads only: ordering
+nothing more is the sound reading). -/
 def Program.asyncEvents {σ : Type} (P : Program σ) (a : Agent σ) :
     (Nat → Nat) → AsyncState → List Act → List Ev
   | _, _, [] => []
@@ -370,7 +386,7 @@ def Program.asyncEvents {σ : Type} (P : Program σ) (a : Agent σ) :
                          [(.wgmma, (st'.open_.filter (·.1 == some .wgmma)).map (·.2))] }
           else st'
         | _ => st'
-      a.aactEvents t issue 0 agent ++ P.asyncEvents a ctr' st' acts
+      a.aactEvents t (issue ++ st.waitsFor op) 0 agent ++ P.asyncEvents a ctr' st' acts
     | .sync (.asyncCommit g) _ =>
       P.asyncEvents a ctr' { st with
         open_ := st.open_.filter (·.1 != some g),

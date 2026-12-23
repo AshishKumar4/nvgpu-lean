@@ -1077,7 +1077,8 @@ theorem events_copyFail (e : End) :
       (r₀ 0) = [Ri L r₀, Wi L r₀] from rmw_events L (pieces_mbar L) 0 0 (r₀ 0),
     show (arriveReq L).laneEvents 0 0 2 { space := (arriveReq L).space, owner := 0, addr := L.B.toNat }
       (r₁ 0) = [Ra L r₁, Wa L r₁] from rmw_events L (pieces_mbar L) 0 2 (r₁ 0)]
-  simp [Agent.aactEvents, Program.asyncThread, threads_eq, Req.active, srcReq, storeReq, theMove,
+  simp [AsyncState.waitsFor, copy,
+    Agent.aactEvents, Program.asyncThread, threads_eq, Req.active, srcReq, storeReq, theMove,
     dstReq, completeReq, mbarReq, asyncReq, Agent.loc, theAgent, locX, locY, locB, Move.store,
     Req.pieces, Req.granule, Req.strong, RX, WY, Fe, RcF, aft, oneEv,
     Req.laneEvents, rmwR, Req.failEvents, Req.event, Event.isWrite]

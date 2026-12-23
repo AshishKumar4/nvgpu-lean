@@ -822,6 +822,7 @@ theorem copy_async (q : Nat) (hq : q < L.N) (c : PStage) (ctr : Nat → Nat) (st
     Program.asyncThread, threads_eq]
   rw [show (pAgent.after ctr _) 0 = ctr 0 + pOff L q c + 2 by
     simp only [Agent.after]; rw [h0] at hspan; omega]
+  rw [show st.waitsFor (Op.copy (L.copy q)) = [] by simp [AsyncState.waitsFor, Layout.copy], List.append_nil]
   rw [aactEvents_copy L q hq]
 
 theorem copies_mem (cs : Nat → PStage) : ∀ (n q : Nat) (ctr : Nat → Nat) (st : AsyncState),

@@ -60,6 +60,77 @@ def arrive (b : NamedBarrier) (w n : Nat) : Except Fault Arrival :=
 /-- Whether a warp that arrived in instance `g` has been released. -/
 def released (b : NamedBarrier) (g : Nat) : Bool := g < b.generation
 
+/-- The instance in progress counts a warp's threads for each warp arrived in it, and names its count
+once a warp has arrived. -/
+def Inv (b : NamedBarrier) : Prop :=
+  b.arrived = b.arrivals.length * warpSize ∧ (b.arrivals = [] ↔ b.count = none)
+
+theorem inv_init : Inv {} := by simp [Inv]
+
+/-- An arrival names a thread count that is a positive multiple of the warp size. -/
+theorem arrive_count {b : NamedBarrier} {w n : Nat} {a : Arrival} (ha : b.arrive w n = .ok a) :
+    n ≠ 0 ∧ n % warpSize = 0 := by
+  unfold arrive at ha
+  split at ha
+  · cases ha
+  · rename_i h; exact not_or.1 h |>.imp id fun h => Classical.not_not.1 h
+
+/-- A warp arrives in the instance in progress. -/
+theorem arrive_instance {b : NamedBarrier} {w n : Nat} {a : Arrival} (ha : b.arrive w n = .ok a) :
+    a.instance_ = b.generation := by
+  unfold arrive at ha
+  split at ha
+  · cases ha
+  split at ha
+  · cases ha
+  dsimp only at ha
+  by_cases h : b.arrived + warpSize = n
+  · simp only [h, ↓reduceIte, Except.ok.injEq] at ha; subst ha; rfl
+  · simp only [h, ↓reduceIte, Except.ok.injEq] at ha; subst ha; rfl
+
+/-- **An instance completes when its warps hold its count of threads, and not before.** An arrival
+completes the instance in progress exactly when, with its own, the warps arrived in it number the
+count over the warp size; the completed instance's arrivals are those warps, the last being this one.
+The barrier then starts the next instance; otherwise it keeps counting this one. -/
+theorem arrive_completes {b : NamedBarrier} {w n : Nat} {a : Arrival} (hi : b.Inv)
+    (ha : b.arrive w n = .ok a) :
+    (a.completed.isSome ↔ (b.arrivals.length + 1) * warpSize = n) ∧
+    (∀ ws, a.completed = some ws → ws = b.arrivals ++ [w] ∧ ws.length * warpSize = n) ∧
+    a.barrier.generation = b.generation + (if a.completed.isSome then 1 else 0) ∧ a.barrier.Inv := by
+  obtain ⟨harr, -⟩ := hi
+  unfold arrive at ha
+  split at ha
+  · cases ha
+  split at ha
+  · cases ha
+  dsimp only at ha
+  by_cases h : b.arrived + warpSize = n
+  · simp only [h, ↓reduceIte, Except.ok.injEq] at ha
+    subst ha
+    simp only [warpSize] at harr h ⊢
+    refine ⟨?_, fun ws hws => ?_, by simp, by simp [Inv]⟩
+    · simp; omega
+    · simp only [Option.some.injEq] at hws; subst hws; simp; omega
+  · simp only [h, ↓reduceIte, Except.ok.injEq] at ha
+    subst ha
+    simp only [warpSize] at harr h ⊢
+    constructor
+    · simp; omega
+    constructor
+    · intro ws hws; cases hws
+    constructor
+    · simp
+    · simp [Inv, warpSize]; omega
+
+/-- A warp that arrived in instance `g` is released once the barrier has completed more than `g`
+instances: in one arrival's step, exactly when that arrival completed its instance. -/
+theorem released_after_arrive {b : NamedBarrier} {w n : Nat} {a : Arrival} (hi : b.Inv)
+    (ha : b.arrive w n = .ok a) : a.barrier.released a.instance_ = a.completed.isSome := by
+  have h := (arrive_completes hi ha).2.2.1
+  rw [arrive_instance ha]
+  simp only [released, h]
+  split <;> simp_all
+
 end NamedBarrier
 
 /-- A CTA's sixteen barriers. -/

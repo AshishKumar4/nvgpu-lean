@@ -301,6 +301,57 @@ theorem dep_forward {acts : List Act} {d e : Ev} (h : P.DepIn a acts d e) :
   have := span_take_le a e.e.thread acts (show ja + 1 ≤ jb from hab)
   omega
 
+omit P in
+/-- Every event of an asynchronous agent's actions comes after what its operation comes after. -/
+theorem aactEvents_after (t : Nat) (issue : List (Nat × Nat)) :
+    ∀ (pos : Nat) (agent : List AAct), ∀ v ∈ a.aactEvents t issue pos agent, v.after = issue
+  | _, [] => by simp [Agent.aactEvents]
+  | pos, .proxyFence :: rest => by
+    intro v hv
+    simp only [Agent.aactEvents, List.mem_cons] at hv
+    rcases hv with rfl | hv
+    · rfl
+    · exact aactEvents_after t issue _ rest v hv
+  | pos, .mem r read :: rest => by
+    intro v hv
+    simp only [Agent.aactEvents, List.mem_append, List.mem_map] at hv
+    rcases hv with ⟨u, -, rfl⟩ | hv
+    · rfl
+    · exact aactEvents_after t issue _ rest v hv
+  | pos, .fail r read :: rest => by
+    intro v hv
+    simp only [Agent.aactEvents, List.mem_append, List.mem_map] at hv
+    rcases hv with ⟨u, -, rfl⟩ | hv
+    · rfl
+    · exact aactEvents_after t issue _ rest v hv
+
+omit P in
+/-- **A commit comes after the operations it tracks.** The events of an operation that waits for its
+issuer's earlier operations of its group (`tcgen05.commit`'s arrive-on, after every earlier `tcgen05`
+operation of its thread; `cp.async.mbarrier.arrive`'s, after every earlier `cp.async`) come after
+those operations' events (`AsyncState.prior`): in a candidate, after them in issue order
+(`Candidate.order_of_issue`), so what the tracked operations wrote (tensor memory, shared memory)
+precedes, through the mbarrier's arrive, whatever follows a wait that sees it
+(`Execution.mbarrier_causeBase`). -/
+theorem asyncEvents_waitsFor (st : AsyncState) {c : Async.Copy} {g : Async.Group}
+    (hc : c.afterGroup = true) (hg : c.group = some g) (t : Nat) (issue : List (Nat × Nat))
+    (agent : List AAct) :
+    ∀ v ∈ a.aactEvents t (issue ++ st.waitsFor (.copy c)) 0 agent, ∀ p ∈ st.prior g, p ∈ v.after := by
+  intro v hv p hp
+  rw [aactEvents_after a _ _ 0 agent v hv]
+  simp only [AsyncState.waitsFor, hc, hg]
+  exact List.mem_append_right _ hp
+
+theorem asyncEvents_copy (ctr : Nat → Nat) (st : AsyncState) (c : Async.Copy) (agent : List AAct)
+    (acts : List Act) :
+    P.asyncEvents a ctr st (.async (.copy c) agent :: acts) =
+      a.aactEvents (P.asyncThread a st.k)
+          ((List.range a.lanes).map (fun l => (a.tid + l, ctr (a.tid + l))) ++ st.waitsFor (.copy c)) 0 agent ++
+        P.asyncEvents a (fun t => ctr t + (Act.async (.copy c) agent).width a t)
+          { st with k := st.k + 1, open_ := st.open_ ++ [(c.group, P.asyncThread a st.k, aactWidth agent)] }
+          acts := by
+  simp [Program.asyncEvents, Async.Op.group]
+
 /-- Every dependency of a candidate's runs is in `readPo`. -/
 theorem semDep_readPo {runs : List (List Act × End)} {evs : List Ev} {i j : Fin evs.length}
     (h : P.SemDep runs evs[i] evs[j]) : readPo evs i j = true := by
