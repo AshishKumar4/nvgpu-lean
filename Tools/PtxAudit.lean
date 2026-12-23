@@ -68,6 +68,10 @@ def main (args : List String) : IO UInt32 := do
     let ptx ← IO.FS.readFile file
     IO.println (NV.Device.Bound.ptxBound ptx (entryOf ptx) (← IO.FS.readFile launch) part)
     return 0
+  -- `--plan PART PLAN.json`: a plan's capacity bound (`nvgpu_plan_bound`).
+  if let ["--plan", part, plan] := args then
+    IO.println (NV.Device.Bound.planBound (← IO.FS.readFile plan) part)
+    return 0
   -- `--plain FILE.ptx LAUNCH.json`: the launch on the interpreter alone, timed (what the audit adds to it).
   if let ["--plain", file, launch] := args then
     let ptx ← IO.FS.readFile file

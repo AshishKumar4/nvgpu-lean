@@ -17,7 +17,7 @@ interpreter counts (`NV.Bounds.launchWork`), the launch as JSON in `nvgpu_ptx_au
           "macs": [[bits, n]]}}
 ```
 
-or `{"error": why}`. A term's `id` is its first fact's name (`mem.l2SliceBytesPerCycle`,
+or `{"error": why}`. `nvgpu_plan_bound` bounds launches one after another (`NV.Bounds.planCycles`). A term's `id` is its first fact's name (`mem.l2SliceBytesPerCycle`,
 `mem.l1BytesPerCycle`, `tma.issueBytesPerSec`, `tensor.fmaPerCycle (16-bit inputs)`, ...), stable across
 releases; `cycles` is `Bound.cycles`, the largest term's, which `Bound.cycles_le` bounds every run by.
 -/
@@ -63,6 +63,43 @@ def ptxBound (ptx entry launch part : String) : String :=
     let w ← launchWork prog inp.launch
     let (gx, gy, gz) := inp.launch.grid
     return boundJson (launchBound p entry w (gx * gy * gz)) w
+  (match out with | .ok j => j | .error e => Json.mkObj [("error", e)]).compress
+
+/-- The capacity bound of a plan: launches one after another over shared buffers, as JSON
+`{"buffers": [...], "launches": [{"ptx", "entry", "grid", "block", "cluster", "smem_bytes", "params"}]}` (buffers
+and parameters as in a launch). The answer: `{"cycles", "dram": term, "launches": [bound]}`, `cycles` the
+`NV.Bounds.planCycles` that `planCycles_le` bounds every run of the plan by: each launch at least its own bound,
+in turn, and the plan's DRAM term over their sum (the distinct bytes read before any launch wrote them). -/
+@[export nvgpu_plan_bound]
+def planBound (plan part : String) : String :=
+  let out : Except String Json := do
+    let some (_, p) := NV.Arch.parts.find? (·.1 == part) | throw s!"no part {part}"
+    let j ← Json.parse plan
+    let mut pl ← NV.Device.Audit.place (← (← j.getObjVal? "buffers").getArr?)
+    let mut ls : Array (String × NV.PTX.Sem.Prog × NV.PTX.Launch) := #[]
+    for lj in ← (← j.getObjVal? "launches").getArr? do
+      let ptx ← lj.getObjValAs? String "ptx"
+      let entry ← lj.getObjValAs? String "entry"
+      let (prog, l, pl') ← NV.Device.Audit.launchOf ptx entry lj pl
+      pl := pl'
+      ls := ls.push (entry, prog, l)
+    -- One after another over one global memory: what a launch writes, the next reads.
+    let mut global := pl.global
+    let mut written : Std.HashSet UInt64 := {}
+    let mut dram : Std.HashSet UInt64 := {}
+    let mut bounds : Array NV.Bounds.Bound := #[]
+    let mut out : Array Json := #[]
+    for (entry, prog, l) in ls do
+      let (c, g) ← launchCount prog { l with global }
+      global := g
+      dram := c.cand.fold (fun d b => if written.contains b then d else d.insert b) dram
+      written := c.written.fold (fun w b => w.insert b) written
+      let (gx, gy, gz) := l.grid
+      let b := launchBound p entry c.work (gx * gy * gz)
+      bounds := bounds.push b
+      out := out.push (boundJson b c.work)
+    let d := planDram p dram.size
+    return Json.mkObj [("cycles", planCycles bounds.toList d), ("dram", termJson d), ("launches", Json.arr out)]
   (match out with | .ok j => j | .error e => Json.mkObj [("error", e)]).compress
 
 end NV.Device.Bound

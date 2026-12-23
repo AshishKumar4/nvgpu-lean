@@ -56,30 +56,43 @@ def boxMap (rank : Nat) (at_ : UInt64) (rows rowBytes swizzle : Nat) : Async.Ten
 
 def le8 (v : UInt64) : List UInt8 := (List.range 8).map fun j => (v >>> (8 * j).toUInt64).toUInt8
 
-def input (ptx entry : String) (j : Json) : Except String (NV.PTX.Sem.Prog × NV.Audit.Input) := do
+/-- Global memory as laid out so far: where it ends, the buffers' addresses, the tensor-data ranges, and the known
+contents. -/
+structure Placed where
+  at_ : UInt64 := base
+  addrs : Array UInt64 := #[]
+  tensor : Array (UInt64 × UInt64) := #[]
+  contents : Array (UInt64 × Array UInt32) := #[]
+
+/-- Place buffers one after another, each at its recorded address's offset within a page. -/
+def place (bufs : Array Json) : Except String Placed := do
+  let mut pl : Placed := {}
+  for b in bufs do
+    let rec_ ← b.getObjValAs? Nat "address"
+    let bytes ← b.getObjValAs? Nat "bytes"
+    let a := pl.at_ + (rec_ % 4096).toUInt64
+    pl := { pl with addrs := pl.addrs.push a }
+    match b.getObjVal? "words" with
+    | .ok (.arr ws) => pl := { pl with contents := pl.contents.push (a, ← ws.mapM fun w => do pure (← w.getNat?).toUInt32) }
+    | _ => pl := { pl with tensor := pl.tensor.push (a, a + bytes.toUInt64) }
+    pl := { pl with at_ := (a + bytes.toUInt64 + 4095) / 4096 * 4096 }
+  return pl
+
+/-- Global memory holding what `pl` placed. -/
+def Placed.global (pl : Placed) : Store :=
+  pl.contents.foldl (fun g (a, ws) => g.write a (4 * ws.size) ws 0) (Store.empty base ((pl.at_ - base).toNat + 4096))
+
+/-- A launch of `entry` over the buffers `pl` placed (its global memory left empty), and `pl` with its tensor maps'
+tensors placed after. -/
+def launchOf (ptx entry : String) (j : Json) (pl : Placed) : Except String (NV.PTX.Sem.Prog × NV.PTX.Launch × Placed) := do
   let m ← NV.PTX.read ptx
   let prog ← NV.PTX.Sem.Prog.ofModule m
   let grid ← dims (← j.getObjVal? "grid")
   let block ← dims (← j.getObjVal? "block")
   let cluster ← dims (← j.getObjVal? "cluster")
   let dynShared := ((j.getObjValAs? Nat "smem_bytes").toOption).getD 0
-  let bufs ← (← j.getObjVal? "buffers").getArr?
-  -- Buffers placed one after another, each at its recorded address's offset within a page.
-  let mut at_ := base
-  let mut addrs : Array UInt64 := #[]
-  let mut tensor : Array (UInt64 × UInt64) := #[]
-  let mut contents : Array (UInt64 × Array UInt32) := #[]
-  for b in bufs do
-    let rec_ ← b.getObjValAs? Nat "address"
-    let bytes ← b.getObjValAs? Nat "bytes"
-    let a := at_ + (rec_ % 4096).toUInt64
-    addrs := addrs.push a
-    match b.getObjVal? "words" with
-    | .ok (.arr ws) => contents := contents.push (a, ← ws.mapM fun w => do pure (← w.getNat?).toUInt32)
-    | _ => tensor := tensor.push (a, a + bytes.toUInt64)
-    at_ := (a + bytes.toUInt64 + 4095) / 4096 * 4096
-  -- Parameters; a tensor map's tensor after the buffers.
   let rank := copyRank ptx
+  let mut pl := pl
   let mut vals : List (List UInt8) := []
   for p in ← (← j.getObjVal? "params").getArr? do
     let v ← (← p.getArrVal? 1).getObj?
@@ -87,7 +100,7 @@ def input (ptx entry : String) (j : Json) : Except String (NV.PTX.Sem.Prog × NV
       vals := vals ++ [le8 (← w.getNat?).toUInt64]
     else if let some i := v.get? "buffer" then
       let i ← i.getNat?
-      let some a := addrs[i]? | throw s!"parameter names buffer {i} of {addrs.size}"
+      let some a := pl.addrs[i]? | throw s!"parameter names buffer {i} of {pl.addrs.size}"
       let off ← ((v.get? "offset").getD (Json.num 0)).getNat?
       -- The recorded address is the buffer's start (its `first` byte); the parameter its address plus `offset`.
       vals := vals ++ [le8 (a + off.toUInt64)]
@@ -95,17 +108,20 @@ def input (ptx entry : String) (j : Json) : Except String (NV.PTX.Sem.Prog × NV
       let rows ← t.getObjValAs? Nat "rows"
       let rowBytes ← t.getObjValAs? Nat "row_bytes"
       let swizzle ← t.getObjValAs? Nat "swizzle"
-      let a := at_
+      let a := pl.at_
       let tm := boxMap rank a rows rowBytes swizzle
       if let some why := tm.invalid? then throw s!"tensor map {rows}x{rowBytes} B: {why}"
-      tensor := tensor.push (a, a + ((rowBytes + 15) / 16 * 16 * rows).toUInt64)
-      at_ := (a + ((rowBytes + 15) / 16 * 16 * rows).toUInt64 + 4095) / 4096 * 4096
+      let size := ((rowBytes + 15) / 16 * 16 * rows).toUInt64
+      pl := { pl with tensor := pl.tensor.push (a, a + size), at_ := (a + size + 4095) / 4096 * 4096 }
       vals := vals ++ [(Async.TensorMap.encode tm).toList]
     else throw s!"parameter value {v.toList.map (·.1)}"
-  let size := (at_ - base).toNat + 4096
-  let global := contents.foldl (fun g (a, ws) => g.write a (4 * ws.size) ws 0) (Store.empty base size)
   let params ← NV.PTX.paramBytes m entry vals
-  return (prog, { launch := { entry, grid, block, cluster, params, global, dynShared }, tensor })
+  return (prog, { entry, grid, block, cluster, params, global := default, dynShared }, pl)
+
+def input (ptx entry : String) (j : Json) : Except String (NV.PTX.Sem.Prog × NV.Audit.Input) := do
+  let pl ← place (← (← j.getObjVal? "buffers").getArr?)
+  let (prog, l, pl) ← launchOf ptx entry j pl
+  return (prog, { launch := { l with global := pl.global }, tensor := pl.tensor })
 
 /-- Audit one launch; the verdict as JSON. -/
 @[export nvgpu_ptx_audit]

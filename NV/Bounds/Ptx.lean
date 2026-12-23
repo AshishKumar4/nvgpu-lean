@@ -53,6 +53,8 @@ structure Count where
   mmaSync : Std.HashMap Nat Nat := {}
   read : Std.HashSet UInt64 := {}
   written : Std.HashSet UInt64 := {}
+  /-- The bytes read before the launch wrote them. -/
+  cand : Std.HashSet UInt64 := {}
 
 def Count.add (c : Count) (e : Performed) : Count := Id.run do
   let mut c := c
@@ -66,7 +68,8 @@ def Count.add (c : Count) (e : Performed) : Count := Id.run do
       if reads && !c.read.contains b then
         let fresh := if c.written.contains b then 0 else 1
         let w := { c.work with readBytes := c.work.readBytes + 1, dramCandidates := c.work.dramCandidates + fresh }
-        c := { c with read := c.read.insert b, work := w }
+        let cand := if fresh == 1 then c.cand.insert b else c.cand
+        c := { c with read := c.read.insert b, work := w, cand }
       if writes && !c.written.contains b then
         let w := { c.work with writeBytes := c.work.writeBytes + 1 }
         c := { c with written := c.written.insert b, work := w }
@@ -92,8 +95,8 @@ def guardHolds (t : Thread) (pi : PInstr) : Bool :=
   | none => true
   | some (neg, r) => (t.slot r.slot &&& 1 == 1) != neg
 
-/-- Run a launch, counting its work; an error if the run fails. -/
-def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : Except String Work := do
+/-- Run a launch, counting its work, and its global memory after it; an error if the run fails. -/
+def launchCount (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : Except String (Count × Store) := do
   let m ← Machine.init prog l
   let mut m := { m with logging := true }
   let mut c : Count := {}
@@ -105,7 +108,7 @@ def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : E
     | none =>
       if (List.range m.threads.size).all (m.waits[·]! matches .exited) then
         let all := c.mmaSync.fold (fun acc bits n => acc.insert bits (acc.getD bits 0 + n / 32)) m.macs
-        return { c.work with macs := all.toList }
+        return ({ c with work := { c.work with macs := all.toList } }, m.global)
       throw s!"deadlock: {String.intercalate "; " (m.stuck.take 4)}"
     | some k =>
       let g := m.together k
@@ -122,6 +125,10 @@ def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : E
         m := { m' with log := #[] }
       cur := (g.foldl max k) + 1
   throw s!"no completion within {fuel} steps"
+
+/-- A launch's work. -/
+def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : Except String Work :=
+  (launchCount prog l fuel).map (·.1.work)
 
 /-- The tensor rate fact for inputs of `bits` bits, if the part has one. -/
 def tensorFact (p : Params) (bits : Nat) : Option (String × Fact Nat) :=
@@ -154,5 +161,37 @@ def launchBound (p : Params) (name : String) (w : Work) (ctas : Nat) : Bound :=
         each distinct byte written passes its L2 slice (the L1 is write-through for global memory)",
       ((Part.l1 p).onSms ctas).term w.sharedBytes scope "every shared-memory byte moved passes its SM's data stage"
     ] ++ tmaTerms ++ macTerms }
+
+/-! ## A plan: launches one after another -/
+
+/-- The DRAM term of a plan whose launches read `bytes` distinct global bytes before any of them wrote them:
+the L2 starts empty at the plan, so each such byte comes from DRAM at least once. -/
+def planDram (p : Params) (bytes : Nat) : Term :=
+  (Part.dram p).term bytes "the plan, its launches one after another, fresh machine"
+    "an empty L2 at the plan's start sends each byte's first read, before any launch wrote it, to DRAM"
+
+/-- A plan's bound: its launches run one after another, each at least its own bound, and the plan's DRAM
+traffic at least `planDram`. -/
+def planCycles (launches : List Bound) (dram : Term) : Nat :=
+  max (launches.map Bound.cycles).sum dram.demand.cycles
+
+/-- **No run of the plan beats its bound**: launches that run one after another in `T i` cycles each, each
+doing what its terms ask, and doing the plan's DRAM traffic over their sum, take at least `planCycles`. -/
+theorem planCycles_le (launches : List Bound) (dram : Term) (T : Nat → Nat)
+    (h : ∀ i (hi : i < launches.length), ∀ t ∈ launches[i].terms, t.demand.Met (T i))
+    (hd : dram.demand.Met ((List.range launches.length).map T).sum) :
+    planCycles launches dram ≤ ((List.range launches.length).map T).sum := by
+  refine Nat.max_le.2 ⟨?_, Demand.cycles_le hd⟩
+  clear hd
+  induction launches generalizing T with
+  | nil => simp
+  | cons b bs ih =>
+    have h0 := Bound.cycles_le b (h 0 (by simp))
+    have hs := ih (fun i => T (i + 1)) (fun i hi t ht => h (i + 1) (by simp; omega) t ht)
+    rw [List.length_cons, List.range_succ_eq_map, List.map_cons, List.map_cons, List.sum_cons, List.sum_cons,
+      List.map_map]
+    have e : (T ∘ Nat.succ) = fun i => T (i + 1) := rfl
+    rw [e]
+    omega
 
 end NV.Bounds
