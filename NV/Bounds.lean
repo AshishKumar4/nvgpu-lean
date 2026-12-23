@@ -9,6 +9,7 @@ import NV.Bounds.Bound
 import NV.Bounds.Sass
 import NV.Bounds.Specs
 import NV.Bounds.Floors
+import NV.Bounds.Ptx
 
 /-!
 # L5: bounds

@@ -1,5 +1,6 @@
 import NV.Audit.Run
 import Device.Audit
+import Device.Bound
 
 /-!
 # `lake exe ptx-audit`
@@ -62,6 +63,11 @@ def corpus (dir : System.FilePath) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   if let [d] := args then
     if ← System.FilePath.isDir d then return ← corpus d
+  -- `--bound PART FILE.ptx LAUNCH.json`: the launch's capacity bound (`nvgpu_ptx_bound`).
+  if let ["--bound", part, file, launch] := args then
+    let ptx ← IO.FS.readFile file
+    IO.println (NV.Device.Bound.ptxBound ptx (entryOf ptx) (← IO.FS.readFile launch) part)
+    return 0
   -- `--plain FILE.ptx LAUNCH.json`: the launch on the interpreter alone, timed (what the audit adds to it).
   if let ["--plain", file, launch] := args then
     let ptx ← IO.FS.readFile file

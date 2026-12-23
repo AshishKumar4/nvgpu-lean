@@ -12,7 +12,7 @@ lean_lib Examples
 
 /-- The emulated device's C ABI (`tools/cudadev`): a shared library the driver shim loads. -/
 lean_lib Device where
-  roots := #[`Device.Api, `Device.Cache, `Device.Audit]
+  roots := #[`Device.Api, `Device.Cache, `Device.Audit, `Device.Bound]
   defaultFacets := #[LeanLib.sharedFacet]
 
 lean_exe audit where

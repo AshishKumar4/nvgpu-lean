@@ -1,0 +1,158 @@
+import NV.Bounds.Bound
+import NV.Bounds.Machine
+import NV.PTX.Interp
+
+/-!
+# A PTX launch's capacity bound
+
+The work one launch of a PTX kernel does, counted on the PTX interpreter (`NV.PTX.Interp`, the one
+evaluator) as it runs the launch, and the cycles a part needs for it at its capacities alone
+(`NV.Bounds.Machine`): `Bound.cycles_le` makes the bound hold for any run of `T` cycles that moves
+the work through those resources (what `NV.Bounds.Machine` states of the engine).
+
+The work is the launch's own, as the program does it: padded tiles' multiply-adds and every byte it
+moves count. Per resource:
+
+* `mem.l2SliceBytesPerCycle`: the distinct global bytes the launch reads, plus those it writes. The
+  L1s start empty at a launch, so each byte read reaches some SM from an L2 slice at least once,
+  and every global store passes its L2 slice (the L1 is write-through for global memory).
+* `mem.l1BytesPerCycle`: the shared-memory bytes the threads and the asynchronous agents move.
+
+Per-SM resources count only the SMs the launch's CTAs can occupy (`Resource.onSms`).
+* `tma.issueBytesPerSec`: the bytes tensor copies move.
+* `tensor.fmaPerCycle16` / `8` / `TF32`: the tensor cores' multiply-adds per input width, at the
+  rate of every unit that forms them (`Part.macs`). Inputs narrower than 8 bits have no rate fact
+  and give no term.
+
+DRAM is not a term: what a launch reads from DRAM depends on what the L2 holds from the launches
+before it. `Work.dramCandidates` (distinct bytes read before the launch writes them) is what a
+plan's bound counts once over all its launches (`planBound`).
+-/
+
+namespace NV.Bounds
+
+open NV NV.Core NV.PTX NV.PTX.Sem
+
+/-- What a launch did. -/
+structure Work where
+  /-- Distinct global bytes read, and written. -/
+  readBytes : Nat := 0
+  writeBytes : Nat := 0
+  /-- Distinct global bytes read before the launch wrote them: what may come from DRAM. -/
+  dramCandidates : Nat := 0
+  sharedBytes : Nat := 0
+  tmaBytes : Nat := 0
+  /-- Multiply-adds per input element width in bits. -/
+  macs : List (Nat × Nat) := []
+  deriving Repr, Inhabited
+
+/-- Counting state: the global bytes read and written so far. -/
+structure Count where
+  work : Work := {}
+  /-- `mma.sync` multiply-adds per input width, 32 times over (each lane counts its warp's). -/
+  mmaSync : Std.HashMap Nat Nat := {}
+  read : Std.HashSet UInt64 := {}
+  written : Std.HashSet UInt64 := {}
+
+def Count.add (c : Count) (e : Performed) : Count := Id.run do
+  let mut c := c
+  let r := e.req
+  match e.space with
+  | 0 =>
+    let reads := match r.op with | .ld | .atom .. => true | _ => false
+    let writes := match r.op with | .st | .atom .. | .red .. => true | _ => false
+    for i in [0:r.bytes] do
+      let b := e.addr + i.toUInt64
+      if reads && !c.read.contains b then
+        let fresh := if c.written.contains b then 0 else 1
+        let w := { c.work with readBytes := c.work.readBytes + 1, dramCandidates := c.work.dramCandidates + fresh }
+        c := { c with read := c.read.insert b, work := w }
+      if writes && !c.written.contains b then
+        let w := { c.work with writeBytes := c.work.writeBytes + 1 }
+        c := { c with written := c.written.insert b, work := w }
+    if e.tensorCopy then
+      let w := { c.work with tmaBytes := c.work.tmaBytes + r.bytes }
+      c := { c with work := w }
+  | 1 =>
+    let w := { c.work with sharedBytes := c.work.sharedBytes + r.bytes }
+    c := { c with work := w }
+  | _ => pure ()
+  return c
+
+/-- Bits of an `mma.sync` input type with a tensor rate fact. -/
+def tyBits : Ty → Option Nat
+  | .f16 | .bf16 => some 16
+  | .tf32 => some 32
+  | .e4m3 | .e5m2 | .s8 | .u8 => some 8
+  | _ => none
+
+/-- Thread `t`'s guard holds for `pi`. -/
+def guardHolds (t : Thread) (pi : PInstr) : Bool :=
+  match pi.guard with
+  | none => true
+  | some (neg, r) => (t.slot r.slot &&& 1 == 1) != neg
+
+/-- Run a launch, counting its work; an error if the run fails. -/
+def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : Except String Work := do
+  let m ← Machine.init prog l
+  let mut m := { m with logging := true }
+  let mut c : Count := {}
+  let mut cur := 0
+  for _ in [0:fuel] do
+    m ← m.release
+    let rs := m.runnable
+    match rs.find? (· ≥ cur) <|> rs.head? with
+    | none =>
+      if (List.range m.threads.size).all (m.waits[·]! matches .exited) then
+        let all := c.mmaSync.fold (fun acc bits n => acc.insert bits (acc.getD bits 0 + n / 32)) m.macs
+        return { c.work with macs := all.toList }
+      throw s!"deadlock: {String.intercalate "; " (m.stuck.take 4)}"
+    | some k =>
+      let g := m.together k
+      let msk := g.foldl (fun a j => a ||| ((1 : UInt32) <<< (m.lane j).toUInt32)) 0
+      for j in g do
+        -- `mma.sync`: each of the warp's 32 lanes forms a 32nd of its multiply-adds.
+        if let some pi := m.threads[j]!.current? m.env then
+          if pi.i.op == .mma && guardHolds m.threads[j]! pi then
+            if let some (a, b, k') := pi.i.shape? then
+              if let some bits := pi.i.types[1]?.bind tyBits then
+                c := { c with mmaSync := c.mmaSync.insert bits (c.mmaSync.getD bits 0 + a * b * k') }
+        let (m', _) ← m.stepThread j msk
+        c := m'.log.foldl Count.add c
+        m := { m' with log := #[] }
+      cur := (g.foldl max k) + 1
+  throw s!"no completion within {fuel} steps"
+
+/-- The tensor rate fact for inputs of `bits` bits, if the part has one. -/
+def tensorFact (p : Params) (bits : Nat) : Option (String × Fact Nat) :=
+  match bits with
+  | 16 => some ("16-bit inputs", p.tensor.fmaPerCycle16)
+  | 32 => some ("TF32 inputs", p.tensor.fmaPerCycleTF32)
+  | 8 => some ("8-bit inputs", p.tensor.fmaPerCycle8)
+  | _ => none
+
+/-- A per-SM resource limited to the `n` SMs a launch of `n` CTAs can occupy: each CTA runs on one SM, so its
+work goes through that SM's copy. -/
+def Resource.onSms (r : Resource) (n : Nat) : Resource :=
+  { r with capacity := { r.capacity with instances := min r.capacity.instances (max n 1) } }
+
+/-- A term's stable id: its first fact's name. -/
+def Term.id (t : Term) : String := (t.facts.head?.map (·.name)).getD t.resource
+
+/-- The bound of one launch with work `w` on part `p`. -/
+def launchBound (p : Params) (name : String) (w : Work) (ctas : Nat) : Bound :=
+  let scope := "this launch, as the program does it"
+  let macTerms := w.macs.filterMap fun (bits, n) => (tensorFact p bits).map fun (nm, f) =>
+    ((Part.macs p nm f).onSms ctas).term n scope s!"the launch's tensor-core operations form {n} multiply-adds of {bits}-bit inputs"
+  let tmaTerms := if w.tmaBytes == 0 then [] else
+    [((Part.tma p).onSms ctas).term w.tmaBytes scope "every byte a tensor copy moves is issued by its SM's TMA unit"]
+  { spec := name
+    gpu := p.name
+    terms := [
+      (Part.l2 p).term (w.readBytes + w.writeBytes) scope
+        "the L1s start empty at a launch, so each distinct byte read leaves an L2 slice at least once; \
+        each distinct byte written passes its L2 slice (the L1 is write-through for global memory)",
+      ((Part.l1 p).onSms ctas).term w.sharedBytes scope "every shared-memory byte moved passes its SM's data stage"
+    ] ++ tmaTerms ++ macTerms }
+
+end NV.Bounds

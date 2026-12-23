@@ -62,6 +62,8 @@ response. -/
 structure Performed where
   thread : Nat
   async : Bool
+  /-- Performed by a tensor copy's agent (`cp.async.bulk.tensor`). -/
+  tensorCopy : Bool := false
   req : Req
   space : Nat
   owner : Nat
@@ -103,8 +105,11 @@ structure Machine where
   /-- Record each request performed in `log` (an observer's: `NV.Audit`), which changes nothing else. -/
   logging : Bool := false
   log : Array Performed := #[]
-  /-- An asynchronous operation's agent is performing (`runAsync`), not its thread. -/
+  /-- An asynchronous operation's agent is performing (`runAsync`), not its thread; a tensor copy's. -/
   inAsync : Bool := false
+  inTensorCopy : Bool := false
+  /-- Tensor-core multiply-adds performed, per input element width in bits (`NV.Bounds.Ptx`). -/
+  macs : Std.HashMap Nat Nat := {}
   deriving Inhabited
 
 namespace Machine
@@ -267,7 +272,7 @@ def perform (m : Machine) (k : Nat) (r : Req) : Except String (Machine × Resp) 
   let (m', resp) ← m.performAt k r
   if !m.logging then return (m', resp)
   let (space, owner, addr) := m.locate k r
-  return ({ m' with log := m'.log.push { thread := k, async := m.inAsync, req := r, space, owner, addr, resp } }, resp)
+  return ({ m' with log := m'.log.push { thread := k, async := m.inAsync, tensorCopy := m.inTensorCopy, req := r, space, owner, addr, resp } }, resp)
 
 /-- Perform every lane of a request (an asynchronous agent's requests have up to 32), one lane at
 a time in lane order; the response is lane-major, `words bytes` per lane. -/
@@ -293,11 +298,16 @@ def runAsync (m : Machine) (k : Nat) (op : NV.Async.Op) : Except String (Machine
   let perform (r : Req) : StateT Machine (Except String) Resp := fun m => do
     let (m', resp) ← m.performLanes k r
     return (resp, m')
+  let addMacs (m : Machine) (bits n : Nat) : Machine :=
+    if m.logging then { m with macs := m.macs.insert bits (m.macs.getD bits 0 + n) } else m
   let m := match op with
-    | .mma _ | .mmaT _ => { m with mmaOps := m.mmaOps + 1 }
+    | .mma x => addMacs { m with mmaOps := m.mmaOps + 1 } x.inBits x.macs
+    | .mmaT x => addMacs { m with mmaOps := m.mmaOps + 1 } x.inBits x.macs
     | .copy _ | .tensor _ => { m with copyOps := m.copyOps + 1 }
     | _ => m
-  (op.run perform).run { m with inAsync := true } |>.map fun (resp, m) => ({ m with inAsync := false }, resp)
+  let tc := op matches .tensor _
+  (op.run perform).run { m with inAsync := true, inTensorCopy := tc } |>.map fun (resp, m) =>
+    ({ m with inAsync := false, inTensorCopy := false }, resp)
 
 /-- Release every barrier and collective whose participants have all arrived. One pass groups
 the waiting threads; each group is then checked against its expected count. -/
