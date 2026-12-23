@@ -37,6 +37,10 @@ inductive Space where
 allocator's word (`NV.Async.Tcgen05.storeBytes`). -/
 def Space.tmemBytes : Nat := 4 * 128 * 512 + 4
 
+/-- The granules tensor memory is allocated in, 32 columns each: the bits of its allocator's word that stand for
+columns. -/
+def Space.tmemGranules : Nat := 16
+
 /-- Memory ordering semantics (PTX ISA §8.4). `weak` is a plain `ld`/`st`. -/
 inductive Sem where
   | weak | relaxed | acquire | release | acqRel | volatile
@@ -61,9 +65,9 @@ def AtomType.words : AtomType → Nat
 /-- Atomic and reduction operations (PTX ISA §9.7.13.5). -/
 inductive AtomOp where
   | add | min | max | inc | dec | and | or | xor | exch | cas
-  /-- Set the lowest run of `b` clear bits of a 32-bit word that starts at a multiple of `b` (a
-  power of two), if there is one (SASS `UTCATOMSWS.FIND_AND_SET.ALIGN`, the tensor-memory
-  column allocator: `NV.Async.Tcgen05.findSetAlign`). -/
+  /-- On the word of the tensor-memory column allocator: set the lowest run of `b` clear bits among its
+  `Space.tmemGranules` that starts at a multiple of `b` (a power of two), if there is one (SASS
+  `UTCATOMSWS.FIND_AND_SET.ALIGN`: `NV.findSetAlign`). -/
   | findSetAlign
   /-- The same at any position: the lowest run of `b` clear bits (SASS `UTCATOMSWS.FIND_AND_SET`
   without `.ALIGN`: `NV.findSet`). -/

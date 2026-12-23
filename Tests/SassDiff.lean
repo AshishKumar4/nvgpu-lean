@@ -314,6 +314,12 @@ def cases : List Case := [
     formTargets := ["sm_100a"],
     skipOn := [("sm_80", "tcgen05 needs sm_100a"), ("sm_90a", "tcgen05 needs sm_100a"),
       ("sm_120a", "tcgen05 needs sm_100a")] },
+  -- All 512 columns for each of 296 CTAs, two to an SM: the second waits for the first's.
+  { file := "tests/diff/tc5full.ptx", kernel := "tc5full", grid := 296, threads := 32, per := 2,
+    bufs := [Array.replicate (2 * 32 * 296) 0],
+    forms := ["UTCATOMSWS.FIND_AND_SET.ALIGN", "UTCATOMSWS.AND"], formTargets := ["sm_100a"],
+    skipOn := [("sm_80", "tcgen05 needs sm_100a"), ("sm_90a", "tcgen05 needs sm_100a"),
+      ("sm_120a", "tcgen05 needs sm_100a")] },
   -- tcgen05.cp in every shape, decompressing and from a swizzled source, and tcgen05.shift.
   -- One CTA, then a cluster of two (BROADCAST's response and complete-tx reach both CTAs).
   { file := "tests/diff/clc.ptx", kernel := "clc", grid := 2, threads := 32, per := 2,
@@ -457,6 +463,15 @@ def cases : List Case := [
   { file := "tests/diff/fhfmah1.ptx", kernel := "fhfmah1", threads := 64, per := 4,
     bufs := [Array.replicate (4 * 64) 0, inputs edges32 (2 * 64)],
     forms := ["FHFMA.BF16"], formTargets := ["sm_100a", "sm_103a"] },
+  -- Integers that are a byte or a half of a register (`I2F.U8.RP R10, R8.B3`), and the divisions ptxas makes of them.
+  { file := "tests/diff/i2fpart.ptx", kernel := "i2fpart", threads := 64, per := 8,
+    bufs := [Array.replicate (8 * 64) 0,
+      #[190, 8] ++ (inputs edges32 (2 * 63)).map fun w => if w % 256 == 0 then w ||| 1 else w],
+    forms := ["I2F.U8.RP", "I2F.U16.RP", "I2F.S16"], formTargets := ["sm_80", "sm_100a", "sm_103a", "sm_120a"] },
+  -- Lanes of a warp that call one function from two places, and return each to its own.
+  { file := "tests/diff/retsplit.ptx", kernel := "retsplit", threads := 64, per := 4,
+    bufs := [Array.replicate (4 * 64) 0, inputs edges32 (4 * 64)],
+    forms := ["CALL.REL.NOINC", "RET.REL.NODEC"], formTargets := ["sm_80", "sm_90a", "sm_100a", "sm_103a", "sm_120a"] },
   -- tex.grad (TXD): the gradients read, not used, on the launch's one-level textures.
   { file := "tests/diff/texgrad.ptx", kernel := "texgrad", threads := 64, per := 4,
     bufs := [Array.replicate (4 * 64) 0, smallFloats (8 * 6 * 4)], extra := [le 1 8],

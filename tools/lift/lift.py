@@ -272,6 +272,29 @@ def addr(o):
 
 H = {}
 
+# The parts of a register that an operand can select (`Exec.part?`): a byte or a half, by how many bits it has and how
+# far up they are, or a half repeated in both places of a packed pair, which only `hpair` reads.
+PARTS = {"B0": (8, 0), "B1": (8, 8), "B2": (8, 16), "B3": (8, 24), "H0": (16, 0), "H1": (16, 16),
+         "H0_H0": None, "H1_H1": None}
+
+
+def whole(o):
+    """`Exec.whole`: an operand that selects a part of its register is of a kind that only `low` and `hpair` read, so a
+    form with no meaning for it is refused instead of computing with the whole register."""
+    return {"k": "part", "of": o} if any(x in PARTS for x in o.get("sfx") or []) else o
+
+
+def low(o, width):
+    """`Exec.srcLow`: a source of `width` bits, in the low bits: the byte or half that the operand selects, or the low
+    one where it selects none. What is above it is not cleared."""
+    if o["k"] != "part":
+        return val(o)
+    o = o["of"]
+    part = next(PARTS[x] for x in o["sfx"] if x in PARTS)
+    if part is None or part[0] != width or o["neg"] or o["abs"] or o["not"]:
+        raise Lift(f"{o['sfx']} as {width} bits")
+    return f"({val(o)} >> {part[1]})"
+
 
 def form(*names):
     def deco(f):
@@ -1248,8 +1271,7 @@ def f_f2fp(i):
         # `F2FP.F16.{E4M3|E5M2}.UNPACK_B Rd, Ra[.H1]` (Sem's F2FP; PTX `cvt.rn.f16x2.{e4m3x2|e5m2x2}`): the two
         # 8-bit values of Ra's selected half widened to a binary16 pair, high byte the high half; the host
         # GPU's own conversion (sm_89 on), the launch faulting on an older one.
-        h = f"({val(o[1])} >> 16)" if "H1" in (o[1].get("sfx") or []) else f"({val(o[1])} & 0xffffu)"
-        return (f"{{ uint32_t _d = 0; unsigned short _h = (unsigned short){h};\n"
+        return (f"{{ uint32_t _d = 0; unsigned short _h = (unsigned short){low(o[1], 16)};\n"
                 f"#if __CUDA_ARCH__ >= 890\n asm(\"cvt.rn.f16x2.{f8.lower()}x2 %0, %1;\" : \"=r\"(_d) : \"h\"(_h));\n"
                 f"#else\n atomicOr(&FAULT, 128u);\n#endif\n " + wr(o[0], "_d") + " }")
     if f8 and "SATFINITE" in mods and set(mods) <= {"SATFINITE", "RELU", f8, "F32", "PACK_AB", "PACK_AB_MERGE_C"} and \
@@ -1303,9 +1325,7 @@ def f_p2r(i):
 def f_r2p(i):
     # `R2P PR, Ra, mask`: P0-P6 under the mask take Ra's bits; `Ra.B1`-`.B3`, that byte's (`Sem`'s "R2P").
     o = i["ops"]
-    sfx = o[1].get("sfx") or []
-    sh = next((s for b, s in (("B1", 8), ("B2", 16), ("B3", 24)) if b in sfx), 0)
-    return (f"{{ uint32_t _a = {val(o[1])} >> {sh}, _m = {val(o[2])}; "
+    return (f"{{ uint32_t _a = {low(o[1], 8)}, _m = {val(o[2])}; "
             + " ".join(f"if ((_m >> {b}) & 1u) p[{b}] = ((_a >> {b}) & 1u) != 0u;" for b in range(7)) + " }")
 
 
@@ -1326,6 +1346,8 @@ def f_yield(i):
 def hpair(o):
     """`Float.src` with `0x80008000` and `Float.halves`: a packed pair's 32 bits, its signs and
     `.H0_H0`/`.H1_H1`/`.H1` selection applied."""
+    if o["k"] == "part":
+        o = o["of"]
     if o["k"] == "reg":
         x = rname(o["r"])
         if o["abs"]:
@@ -1339,6 +1361,8 @@ def hpair(o):
             return f"((({x}) >> 16) * 0x10001u)"
         if "H1" in sfx:
             return f"(({x}) >> 16)"
+        if "H0" in sfx:
+            return f"(({x}) & 0xffffu)"
         if sfx:
             raise Lift(f"half selection {sfx}")
         return x
@@ -1627,7 +1651,7 @@ def f_f2f(i):
     if srcf == "BF16" and dst in ("F32", "F64") and not [m for m in mods if m in RND_F or m == "FTZ"]:
         # Widened from bfloat16 (the low half), exactly; a NaN gives the wider format's canonical NaN
         # (`NV.Num.cvt`: a NaN crosses formats keeping its payload between binary32 and binary64 only).
-        h = f"({val(o[1])} & 0xffffu)"
+        h = f"({hpair(o[1])} & 0xffffu)"
         if dst == "F32":
             return wr(o[0], f"((({h} & 0x7fffu) > 0x7f80u) ? 0x7fffffffu : ({h} << 16))")
         return wr64(o[0], f"((({h} & 0x7fffu) > 0x7f80u) ? 0x7fffffffffffffffull : "
@@ -1645,7 +1669,7 @@ def f_f2f(i):
     elif srcf == "F32":
         src, sc = f"__uint_as_float({fsrc(x)})", "f"
     else:
-        src, sc = f"(unsigned short)({val(x)} & 0xffffu)", "h"
+        src, sc = f"(unsigned short)({hpair(x)} & 0xffffu)", "h"
     ty = {"F64": "f64", "F32": "f32", "F16": "f16", "BF16": "bf16"}
     asm = f"cvt{rnd}{ftz}.{ty[dst]}.{ty[srcf]} %0, %1;"
     if dst == "F64":
@@ -1658,31 +1682,32 @@ def f_f2f(i):
 @form("I2F")
 def f_i2f(i):
     # `I2F[.F16|.F64][.type][.RZ|.RM|.RP] Rd, Ra`: to binary32 (binary16 in the low half, binary64
-    # in the pair); a 64-bit integer from the pair Ra:Ra+1.
+    # in the pair); a 64-bit integer from the pair Ra:Ra+1, an 8- or 16-bit one from the byte or half of Ra
+    # that it selects (`Ra.B3`, `Ra.H1`), the low one where it selects none.
     mods = i["mods"]
     if any(m not in RND_F and m not in INTS and m not in ("F16", "F64", "BF16") for m in mods):
         raise Lift(f"I2F {mods}")
     ty, w = next((INTS[m] for m in mods if m in INTS), ("s32", 32))
+    o = i["ops"]
+    word = low(o[1], w)
+    if w < 32:
+        # Extended to the 32-bit integer of the same value, which is rounded the same.
+        word = f"(uint32_t)(int32_t)(int{w}_t){word}" if ty.startswith("s") else f"(uint32_t)(uint{w}_t){word}"
+        ty, w = ty[0] + "32", 32
     if "BF16" in mods:
         # In software (`i2bf16`): PTX's cvt to bf16 from an integer needs sm_90.
-        if w == 8:
-            raise Lift(f"I2F {mods}")
-        o = i["ops"]
         mode = {"RZ": 1, "RM": 2, "RP": 3}.get(next((m for m in mods if m in RND_F), ""), 0)
-        v = f"U64({val(o[1])}, {hi(o[1])})" if w == 64 else f"(uint64_t)(uint32_t){val(o[1])}"
-        if w == 16:
-            v = f"(uint64_t)(uint16_t){val(o[1])}"
+        v = f"U64({word}, {hi(o[1])})" if w == 64 else f"(uint64_t)({word})"
         if ty.startswith("s"):
             sv = f"(int64_t){v}" if w == 64 else f"(int64_t)(int{w}_t){v}"
             return wr(o[0], f"({{ const int64_t _s = {sv}; i2bf16(_s < 0 ? 0ull - (uint64_t)_s : (uint64_t)_s, _s < 0, {mode}); }})")
         return wr(o[0], f"i2bf16({v}, false, {mode})")
-    if w == 8 or ("F16" in mods and w == 64):
+    if "F16" in mods and w == 64:
         raise Lift(f"I2F {mods}")
     rnd = next((RND_F[m] for m in mods if m in RND_F), "rn")
-    o = i["ops"]
     # A 64-bit integer from the register pair.
-    src = f"(unsigned short){val(o[1])}" if w == 16 else f"U64({val(o[1])}, {hi(o[1])})" if w == 64 else val(o[1])
-    rc = "h" if w == 16 else "l" if w == 64 else "r"
+    src = f"U64({word}, {hi(o[1])})" if w == 64 else word
+    rc = "l" if w == 64 else "r"
     if "F64" in mods:
         return wr64(o[0], f"({{ double _v; asm(\"cvt.{rnd}.f64.{ty} %0, %1;\" : \"=d\"(_v) : \"{rc}\"({src})); (uint64_t)__double_as_longlong(_v); }})")
     if "F16" in mods:
@@ -2462,6 +2487,7 @@ def emit(i):
     fn = H.get(i["op"])
     if fn is None:
         raise Lift(f"opcode {i['op']}{''.join('.' + m for m in i['mods'])} at {i['pc']:#x}")
+    i = dict(i, ops=[whole(o) for o in i["ops"]])
     try:
         body = fn(i)
     except Lift as e:

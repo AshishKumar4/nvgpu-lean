@@ -1,0 +1,387 @@
+/* Landing page styles matching dewml.dev's layout and component rhythm. */
+
+html[data-has-hero] {
+	--sl-content-width: 76rem;
+	overflow-x: clip;
+}
+
+html[data-has-hero] main {
+	padding-bottom: 0;
+}
+
+html[data-has-hero] .content-panel {
+	padding-top: 0;
+}
+
+html[data-has-hero] .content-panel + .content-panel {
+	border-top: 0;
+}
+
+html[data-has-hero] header.header {
+	background-color: transparent;
+	border-bottom-color: transparent;
+	transition:
+		background-color 200ms ease,
+		border-color 200ms ease;
+}
+
+html[data-has-hero][data-past-hero] header.header {
+	background-color: var(--sl-color-bg-nav);
+	border-bottom-color: var(--sl-color-hairline-shade);
+}
+
+/* Hero */
+
+.hero {
+	position: relative;
+	isolation: isolate;
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	align-items: end;
+	min-height: 76svh;
+	margin-top: calc(-1 * var(--sl-nav-height));
+	margin-inline: calc(50% - 50vw);
+	padding: calc(var(--sl-nav-height) + 4rem) clamp(1.25rem, 5vw, 4.5rem) clamp(3rem, 8vh, 5.5rem);
+}
+
+.hero-stage {
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	overflow: hidden;
+	background:
+		radial-gradient(ellipse 75% 65% at 80% 18%, color-mix(in srgb, var(--sl-color-accent) 18%, transparent), transparent 68%),
+		radial-gradient(ellipse 60% 55% at 15% 85%, color-mix(in srgb, var(--nvgpu-accent-fill) 14%, transparent), transparent 70%),
+		var(--sl-color-black);
+}
+
+.hero-stage::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	background: linear-gradient(to bottom, transparent 70%, var(--sl-color-black));
+	pointer-events: none;
+}
+
+.hero-copy {
+	max-width: 48rem;
+}
+
+.hero-copy h1 {
+	margin: 0;
+	font-family: var(--nvgpu-font-display);
+	font-size: clamp(2.6rem, 6vw, 4.75rem);
+	line-height: 1;
+	font-weight: 620;
+	letter-spacing: -0.04em;
+	color: var(--sl-color-white);
+	text-wrap: balance;
+}
+
+.hero-lede {
+	margin: 1.15rem 0 0;
+	max-width: 39rem;
+	font-size: clamp(1.02rem, 1.3vw, 1.18rem);
+	line-height: 1.55;
+	color: var(--sl-color-gray-2);
+}
+
+.hero-links {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.55rem;
+	margin-top: 1.1rem;
+}
+
+.button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	height: 2.6rem;
+	padding: 0 1.1rem;
+	border-radius: 0.55rem;
+	border: 1px solid var(--nvgpu-rule);
+	background: color-mix(in srgb, var(--nvgpu-surface) 80%, transparent);
+	color: var(--sl-color-white);
+	font-weight: 560;
+	font-size: 0.95rem;
+	text-decoration: none;
+	transition:
+		border-color 120ms ease,
+		background 120ms ease;
+}
+
+.button:hover {
+	border-color: var(--sl-color-gray-4);
+	color: var(--sl-color-white);
+}
+
+.button.primary {
+	background: var(--sl-color-accent);
+	border-color: var(--sl-color-accent);
+	color: #051811;
+}
+
+:root[data-theme='light'] .button.primary {
+	color: #ffffff;
+}
+
+.button.primary:hover {
+	background: color-mix(in srgb, var(--sl-color-accent) 88%, var(--sl-color-white));
+}
+
+.button.ghost {
+	background: transparent;
+	border-color: transparent;
+	color: var(--sl-color-gray-2);
+}
+
+.button.ghost:hover {
+	color: var(--sl-color-white);
+	border-color: var(--nvgpu-rule);
+}
+
+.copy-command {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	margin-top: 1.6rem;
+	width: fit-content;
+	max-width: 100%;
+	padding: 0.5rem 0.5rem 0.5rem 0.9rem;
+	border: 1px solid var(--nvgpu-rule);
+	border-radius: 0.6rem;
+	background: color-mix(in srgb, var(--nvgpu-surface) 78%, transparent);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	font-family: var(--sl-font-mono);
+	font-size: 0.8rem;
+}
+
+.copy-command code {
+	flex: 1;
+	min-width: 0;
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+	padding-left: 2ch;
+	text-indent: -2ch;
+	color: var(--sl-color-white);
+}
+
+.copy-command .prompt {
+	color: var(--nvgpu-accent-text);
+	user-select: none;
+}
+
+.copy-command button {
+	position: relative;
+	display: inline-grid;
+	place-items: center;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 0.4rem;
+	border: 1px solid var(--nvgpu-rule);
+	background: var(--nvgpu-surface-raised);
+	color: var(--sl-color-gray-2);
+	cursor: pointer;
+}
+
+.copy-command button:hover {
+	color: var(--sl-color-white);
+}
+
+.copy-command .copied {
+	position: absolute;
+	right: 2.5rem;
+	font: 500 0.75rem var(--sl-font);
+	color: var(--nvgpu-accent-text);
+	white-space: nowrap;
+}
+
+/* Content bands */
+
+.landing .band {
+	padding-block: clamp(1.75rem, 4vh, 3.25rem);
+	border-top: 1px solid var(--nvgpu-rule);
+}
+
+.landing .band:first-child {
+	border-top: 0;
+}
+
+.band-title {
+	margin: 0 0 1.5rem;
+	font-family: var(--nvgpu-font-display);
+	font-size: clamp(1.75rem, 3.2vw, 2.5rem);
+	line-height: 1.08;
+	font-weight: 620;
+	letter-spacing: -0.035em;
+	color: var(--sl-color-white);
+}
+
+.band-lede {
+	max-width: 46rem;
+	margin: -0.75rem 0 1.75rem;
+	font-size: 1.02rem;
+	line-height: 1.6;
+	color: var(--sl-color-gray-2);
+}
+
+.landing .expressive-code .frame {
+	box-shadow: none;
+}
+
+.framework-note {
+	max-width: 58rem;
+	margin: 0.9rem 0 0;
+	font-size: 0.84rem;
+	line-height: 1.6;
+	color: var(--nvgpu-muted);
+}
+
+.framework-note a {
+	color: var(--nvgpu-accent-text);
+	text-decoration: none;
+}
+
+.framework-note a:hover {
+	text-decoration: underline;
+}
+
+/* Grids and cards matching dewml.dev's try-list / tutorial-list */
+
+.try-list,
+.tutorial-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+	gap: 0.75rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.try-list li,
+.tutorial-list li {
+	margin: 0;
+}
+
+.try-link,
+.tutorial-link,
+.stage-card {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 0.35rem;
+	height: 100%;
+	padding: 1.05rem 1.15rem;
+	border: 1px solid var(--nvgpu-rule);
+	border-radius: 0.6rem;
+	background: var(--nvgpu-surface);
+	color: var(--sl-color-white);
+	text-decoration: none;
+	transition: border-color 150ms ease;
+}
+
+.try-link:hover,
+.tutorial-link:hover {
+	border-color: color-mix(in srgb, var(--nvgpu-accent-fill) 60%, var(--nvgpu-rule));
+	color: var(--sl-color-white);
+}
+
+.tutorial-link {
+	grid-template-columns: auto 1fr;
+	align-items: baseline;
+	gap: 0.85rem;
+}
+
+.tutorial-number {
+	font: 600 0.78rem var(--sl-font-mono);
+	color: var(--nvgpu-accent-text);
+}
+
+.try-name,
+.tutorial-name {
+	font-weight: 560;
+	font-size: 0.98rem;
+	letter-spacing: -0.01em;
+}
+
+.try-what {
+	font-size: 0.86rem;
+	line-height: 1.55;
+	color: var(--sl-color-gray-2);
+}
+
+.stage-card code {
+	font-size: 0.82rem;
+	color: var(--nvgpu-accent-text);
+}
+
+/* Tables */
+
+.table-wrap {
+	overflow-x: auto;
+}
+
+.clean-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.9rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.clean-table th,
+.clean-table td {
+	text-align: left;
+	padding: 0.7rem 1rem 0.7rem 0;
+	border-bottom: 1px solid var(--nvgpu-rule);
+	vertical-align: top;
+}
+
+.clean-table th {
+	color: var(--sl-color-white);
+	font-weight: 600;
+	border-bottom-color: var(--sl-color-gray-4);
+}
+
+.clean-table td {
+	color: var(--sl-color-gray-2);
+}
+
+.clean-table code {
+	font-family: var(--sl-font-mono);
+	font-size: 0.82rem;
+	color: var(--sl-color-white);
+}
+
+/* Footer */
+
+.landing-footer {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.6rem 1.5rem;
+	padding: 2rem 0 3rem;
+	border-top: 1px solid var(--nvgpu-rule);
+	font-size: 0.85rem;
+	color: var(--nvgpu-muted);
+}
+
+.landing-footer span {
+	margin-right: auto;
+}
+
+.landing-footer a {
+	color: var(--sl-color-gray-2);
+	text-decoration: none;
+}
+
+.landing-footer a:hover {
+	color: var(--sl-color-white);
+}
+
+@media (max-width: 30rem) {
+	.hero-links .button {
+		height: 2.45rem;
+		padding: 0 0.85rem;
+		font-size: 0.9rem;
+	}
+}

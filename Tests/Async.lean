@@ -349,8 +349,9 @@ def allocClaims (f : Failures) : Failures := Id.run do
   let mut f := f
   f := check f (NV.findSetAlign 0b0001 2 == some 2) "findSetAlign 0b0001 2"
   f := check f (NV.findSet 0b0001 2 == some 1) "findSet 0b0001 2"
-  f := check f (NV.findSet 0 16 == some 0 && NV.findSet 0xffff 16 == some 16) "findSet 16"
-  f := check f (NV.findSet 0xfffffffe 2 == none) "findSet full"
+  f := check f (NV.findSet 0 16 == some 0 && NV.findSetAlign 0 16 == some 0) "all 16 granules"
+  f := check f (NV.findSet 0xffff 1 == none && NV.findSetAlign 0xffff 1 == none) "no granule past the last"
+  f := check f (NV.findSet 0x7fff 2 == none) "findSet full"
   f := check f (NV.AtomOp.apply .findSet .b32 #[1] #[2] #[] == some #[7]) "findSet sets its run"
   return f
 

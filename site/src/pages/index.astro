@@ -1,0 +1,174 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { Code } from '@astrojs/starlight/components';
+import '../styles/landing.css';
+
+const simSnippet = `# Install pinned NVIDIA compiler tools (no GPU or driver required)
+tools/cuda/install.sh ~/cuda && export PATH=~/cuda/bin:$PATH
+lake build sim
+
+# Run a Blackwell tcgen05 kernel on CPU with race and unwritten-byte checks
+lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --races --unwritten`;
+
+const cudadevSnippet = `# Build the drop-in emulated CUDA / NVML / NCCL driver
+sh tools/cudadev/build.sh
+
+# Run unmodified JAX on an emulated 8-GPU B200 mesh
+LD_LIBRARY_PATH=.lake/build/cudadev NVGPU_LEAN_GPU=b200x8 \\
+  python tools/cudadev/jax_mesh.py`;
+
+const capabilities = [
+	{
+		name: 'CPU simulation and race checks',
+		tag: 'lake exe sim',
+		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux with warp schedulers, scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05 timing, plus --races and --unwritten checks.',
+	},
+	{
+		name: 'Lift Blackwell onto cheaper GPUs',
+		tag: 'tools/lift',
+		what: 'Translates target SASS (Hopper wgmma/TMA, Blackwell tcgen05) into CUDA C and executes it on a local GPU like an A100 or L4, matching the simulator bit for bit.',
+	},
+	{
+		name: 'Drop-in emulated CUDA driver',
+		tag: 'tools/cudadev',
+		what: 'Provides libcuda.so.1, NVML, nvidia-smi, CUPTI, and NCCL so unmodified CUDA, JAX, and PyTorch code runs on single chips or multi-GPU meshes up to 16 devices.',
+	},
+	{
+		name: 'Kernel proofs against PTX memory',
+		tag: 'NV/Formal + Examples',
+		what: 'Uses the same Lean 4 PTX and SASS semantics to prove synchronization protocols and tensor-core K-loops over every allowed thread interleaving.',
+	},
+];
+
+const tutorials = [
+	{ num: '01', name: 'Running kernels on CPU', href: '/tutorials/running-kernels/' },
+	{ num: '02', name: 'Emulated CUDA with JAX & PyTorch', href: '/tutorials/emulated-jax/' },
+	{ num: '03', name: 'Proving a GPU kernel in Lean 4', href: '/tutorials/proving-a-kernel/' },
+	{ num: '04', name: 'Emulated CUDA & SASS lifting', href: '/guides/emulated-cuda/' },
+	{ num: '05', name: 'Silicon calibration & timing', href: '/guides/calibration/' },
+	{ num: '06', name: 'Memory model and kernel proofs', href: '/guides/formal-proofs/' },
+];
+
+const parts = [
+	{ key: 'a100-40, a100-80', gpu: 'A100 SXM4 40 / 80 GB', target: 'sm_80', notes: 'Ampere, mma.sync, cp.async' },
+	{ key: 'h100, h100-pcie, h100-nvl', gpu: 'H100 SXM5 / PCIe / NVL', target: 'sm_90a', notes: 'Hopper, wgmma, TMA, clusters' },
+	{ key: 'h200, gh200', gpu: 'H200 SXM / GH200 480 GB', target: 'sm_90a', notes: 'HBM3e / Grace Hopper' },
+	{ key: 'rtxpro6000', gpu: 'RTX PRO 6000 Blackwell', target: 'sm_120a', notes: 'Workstation Blackwell' },
+	{ key: 'b200', gpu: 'B200', target: 'sm_100a', notes: 'Tensor memory, 1-CTA & 2-CTA tcgen05, MXFP8/NVFP4' },
+	{ key: 'b300', gpu: 'B300', target: 'sm_103a', notes: 'Blackwell Ultra' },
+];
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'nvgpu-lean',
+		description: 'NVIDIA GPU simulator for Ampere, Hopper, and Blackwell.',
+		template: 'splash',
+		hero: { title: 'NVIDIA GPU simulator from Ampere to Blackwell.' },
+		pagefind: false,
+	}}
+	hasSidebar={false}
+>
+	<div class="landing not-content">
+		<section class="band">
+			<h2 class="band-title">What it does</h2>
+			<p class="band-lede">
+				nvgpu-lean is an early NVIDIA GPU simulator written in Lean 4. Every execution mode shares
+				one PTX and SASS semantics, IEEE and tensor-core numerics, and the PTX memory model.
+			</p>
+			<ul class="try-list">
+				{
+					capabilities.map((item) => (
+						<li class="stage-card">
+							<code>{item.tag}</code>
+							<span class="try-name">{item.name}</span>
+							<span class="try-what">{item.what}</span>
+						</li>
+					))
+				}
+			</ul>
+		</section>
+
+		<section class="band">
+			<h2 class="band-title">Run a kernel on CPU</h2>
+			<p class="band-lede">
+				A launch spec names the kernel source, grid, buffers, and expected outputs. <code>sim</code>
+				reports active, launch, and drain cycles, instruction and memory counters, and warp stalls.
+			</p>
+			<Code code={simSnippet} lang="bash" title="shell" />
+			<p class="framework-note">
+				<a href="/tutorials/running-kernels/">Read the CPU simulation tutorial</a> ·
+				<a href="/guides/calibration/">How timing is calibrated against silicon</a>
+			</p>
+		</section>
+
+		<section class="band">
+			<h2 class="band-title">Emulated CUDA for JAX, PyTorch, and CUDA</h2>
+			<p class="band-lede">
+				Point <code>NVGPU_LEAN_GPU</code> at a single GPU or a multi-GPU mesh and run existing
+				programs without physical target hardware. Set <code>NVGPU_LEAN_ACCEL</code> to execute lifted
+				SASS on a local host GPU.
+			</p>
+			<Code code={cudadevSnippet} lang="bash" title="shell" />
+			<p class="framework-note">
+				<a href="/tutorials/emulated-jax/">Emulated CUDA tutorial</a> ·
+				<a href="/guides/emulated-cuda/">How SASS lifting works</a>
+			</p>
+		</section>
+
+		<section class="band">
+			<h2 class="band-title">Supported GPUs</h2>
+			<p class="band-lede">
+				Hardware parameters live in <code>NV/Arch/</code> with explicit sources and are calibrated
+				against microbenchmarks in <code>measurements/</code>.
+			</p>
+			<div class="table-wrap">
+				<table class="clean-table">
+					<thead>
+						<tr>
+							<th>Key</th>
+							<th>GPU</th>
+							<th>Target</th>
+							<th>Capabilities</th>
+						</tr>
+					</thead>
+					<tbody>
+						{
+							parts.map((part) => (
+								<tr>
+									<td><code>{part.key}</code></td>
+									<td>{part.gpu}</td>
+									<td><code>{part.target}</code></td>
+									<td>{part.notes}</td>
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+		</section>
+
+		<section class="band">
+			<h2 class="band-title">Docs and tutorials</h2>
+			<ul class="tutorial-list">
+				{
+					tutorials.map((t) => (
+						<li>
+							<a class="tutorial-link" href={t.href}>
+								<span class="tutorial-number">{t.num}</span>
+								<span class="tutorial-name">{t.name}</span>
+							</a>
+						</li>
+					))
+				}
+			</ul>
+		</section>
+
+		<footer class="landing-footer">
+			<span>nvgpu-lean</span>
+			<a href="https://github.com/AshishKumar4/nvgpu-lean">GitHub</a>
+			<a href="https://rime.dewml.dev">Rime</a>
+			<a href="https://dewml.dev">Dew</a>
+		</footer>
+	</div>
+</StarlightPage>

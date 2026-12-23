@@ -41,14 +41,15 @@ def src64 (env : Env) (w : View) (lane : Nat) (o : Operand) : Option UInt64 := d
   | _ => some v
 
 /-- The two 16-bit halves of a packed source after its selector: `.H0_H0` and `.H1_H1` repeat one
-half, `.H1` (a lone half) is the high one in the low position. Returns (high, low). -/
-def halves (o : Operand) (v : UInt32) : UInt32 × UInt32 :=
+half, `.H1` (a lone half) is the high one in the low position. Returns (high, low); none for a byte. -/
+def halves (o : Operand) (v : UInt32) : Option (UInt32 × UInt32) :=
   let lo := v &&& 0xffff; let hi := v >>> 16
-  match o with
-  | .reg _ m =>
-    if m.suffix.contains "H0_H0" then (lo, lo) else if m.suffix.contains "H1_H1" then (hi, hi)
-    else if m.suffix.contains "H1" then (0, hi) else (hi, lo)
-  | _ => (hi, lo)
+  let half (n : Nat) := if n == 0 then lo else hi
+  match part? o with
+  | none => some (hi, lo)
+  | some (.twice n) => some (half n, half n)
+  | some (.half n) => some (0, half n)
+  | some (.byte _) => none
 
 /-- The rounding a modifier names; round to nearest even when none does. -/
 def rounding (mods : Array String) : Rounding :=
