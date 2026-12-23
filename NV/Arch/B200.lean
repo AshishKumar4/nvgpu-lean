@@ -252,7 +252,8 @@ def b200 : Params := {
     -- `tcline.cu` on the B200 (one cluster and every SM alike): from a thread's commit to its wake on the next
     -- stage's barrier, already complete, 207 cycles (cta_group::1, N 64/128/256), against 57 for a wait
     -- alone; the warp's next request waits behind the commit (150 gives 208 and tcline's iteration 636 against
-    -- the B200's 637-642). The commit holds no issue slot: SASS profiles of pipelined GEMMs on a B200 and a
+    -- the B200's 637-642). A B300 gives the same: 206-210 cycles for cta_group::1, 219 for ::2. The commit holds
+    -- no issue slot: SASS profiles of pipelined GEMMs on a B200 and a
     -- B300 sample back-to-back commits a few cycles each on the MIO, and the wait after them not at all.
     commitCycles := inferred 150 "meas" "tcline: commit to the next stage's wake 207 cycles"
       "" }
