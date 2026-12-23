@@ -79,7 +79,7 @@ def roles : List (String × Role) := [
   ("sync.fenceAcqRelSys", .observed), ("sync.redReleaseGpu", .observed),
   ("sync.atomAcqRelGpu", .observed), ("sync.atomRelaxedGpu", .observed),
   ("sync.ldAcquireGpu", .observed), ("sync.flagHopPs", .observed),
-  ("sync.printfPs", .engine), ("sync.printfLanePs", .engine),
+  ("sync.printfPs", .engine), ("sync.printfLanePs", .engine), ("sync.commitCycles", .engine),
   ("sync.fenceCycles", .engine), ("sync.fenceDrainCycles", .engine), ("sync.fenceAfterAccessCycles", .engine),
   ("sync.errbarCycles", .engine), ("sync.clusterBarrierCycles", .engine),
   ("tma.copyDram", .observed), ("tma.copyL2", .observed), ("tma.issueBytesPerSec", .engine),

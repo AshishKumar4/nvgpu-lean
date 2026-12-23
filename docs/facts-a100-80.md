@@ -340,6 +340,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `sync.flagHopPs` | 443000 | measured (H200) | observed: bound input, not read by the engine | `meas-h200`  |  |
 | `sync.printfPs` | 36860000 | measured | engine | `meas`  |  |
 | `sync.printfLanePs` | 4260000 | measured | engine | `meas`  |  |
+| `sync.commitCycles` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
 
 ## Bulk copies (bytes: cycles)
 

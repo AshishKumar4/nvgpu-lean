@@ -371,6 +371,11 @@ structure SyncParams where
   tryWaitLimit : Fact Nat
   /-- Cycles from the write that completes a held `try_wait`'s phase to the wait looking again. -/
   tryWaitWake : Fact Nat
+  /-- `tcgen05.commit` (`UTCBAR`): cycles from its issue before its warp's next request reaches the SM's
+  memory (its `mbarrier` wait answered behind the commit), the warp issuing on meanwhile; 0 on a part
+  without `tcgen05`. -/
+  commitCycles : Fact Nat :=
+    { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
   deriving Repr, Inhabited
 
 /-- Bulk copies (TMA, `cp.async.bulk`) from global to shared memory. -/

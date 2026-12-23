@@ -137,7 +137,7 @@ def sections (p : Params) : List (String × List Row) :=
     fenceAcqRelCta, fenceAcqRelGpu, fenceScGpu, fenceAcqRelSys, fenceCycles, fenceDrainCycles,
     fenceAfterAccessCycles, errbarCycles, redReleaseGpu,
     atomAcqRelGpu,
-    atomRelaxedGpu, ldAcquireGpu, flagHopPs, printfPs, printfLanePs, tryWaitLimit, tryWaitWake⟩ := sync
+    atomRelaxedGpu, ldAcquireGpu, flagHopPs, printfPs, printfLanePs, tryWaitLimit, tryWaitWake, commitCycles⟩ := sync
   let ⟨copyDram, copyL2, issueBytesPerSec, storeCreditBytes⟩ := tma
   let ⟨emptyGraphPs, kernelGapPs, kernelGapPdlPs, ctaDispatchCycles, gpcLaunchCycles⟩ := launch
   let ⟨peerGBps, kinds⟩ := link
@@ -247,7 +247,8 @@ def sections (p : Params) : List (String × List Row) :=
      rowN "sync.redReleaseGpu" redReleaseGpu,
      rowN "sync.atomAcqRelGpu" atomAcqRelGpu, rowN "sync.atomRelaxedGpu" atomRelaxedGpu,
      rowN "sync.ldAcquireGpu" ldAcquireGpu, rowN "sync.flagHopPs" flagHopPs,
-     rowN "sync.printfPs" printfPs, rowN "sync.printfLanePs" printfLanePs]),
+     rowN "sync.printfPs" printfPs, rowN "sync.printfLanePs" printfLanePs,
+     rowN "sync.commitCycles" commitCycles]),
    ("Bulk copies (bytes: cycles)",
     [row "tma.copyDram" copyDram showPairs, row "tma.copyL2" copyL2 showPairs,
      rowN "tma.issueBytesPerSec" issueBytesPerSec, rowN "tma.storeCreditBytes" storeCreditBytes]),

@@ -28,8 +28,7 @@ held-out cell.
 - `NVGPU_LEAN_TMEM_LATENCY`: `tensor.tmemLatency`, a tensor-memory load's cycles to its data.
 - `NVGPU_LEAN_UTCHMMA_ISSUE`: cycles a `UTCHMMA` holds its sub-partition's pipe, so one warp's MMAs issue
   that far apart.
-- `NVGPU_LEAN_UTCBAR_ISSUE`: likewise for a `UTCBAR` (`tcgen05.commit`), which holds the pipe a warp's
-  next `SYNCS` (an mbarrier wait) takes.
+- `NVGPU_LEAN_COMMIT`: `sync.commitCycles`, the cycles a `tcgen05.commit` puts before its warp's next request.
 - `NVGPU_LEAN_TCGEN05_LATENCY`: `tensor.tcgen05Latency`, an MMA's cycles from its start to its result.
 - `NVGPU_LEAN_TRYWAIT_WAKE`: `sync.tryWaitWake`, a held `try_wait`'s cycles from the barrier's change to
   its look again.
@@ -50,12 +49,14 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with tensor := { p.tensor with tcgen05MinCycles := { p.tensor.tcgen05MinCycles with value := m } } }
   if let some m := (← nat "NVGPU_LEAN_TMEM_LATENCY") then
     p := { p with tensor := { p.tensor with tmemLatency := { p.tensor.tmemLatency with value := m } } }
-  for (key, opcode) in [("NVGPU_LEAN_UTCHMMA_ISSUE", "UTCHMMA"), ("NVGPU_LEAN_UTCBAR_ISSUE", "UTCBAR")] do
+  for (key, opcode) in [("NVGPU_LEAN_UTCHMMA_ISSUE", "UTCHMMA")] do
     if let some c := (← nat key) then
       p := { p with ops := p.ops.map fun r => if r.opcode != opcode then r else
         { r with timing := { r.timing with value := { r.timing.value with interval := c } } } }
   if let some c := (← nat "NVGPU_LEAN_TCGEN05_LATENCY") then
     p := { p with tensor := { p.tensor with tcgen05Latency := { p.tensor.tcgen05Latency with value := c } } }
+  if let some c := (← nat "NVGPU_LEAN_COMMIT") then
+    p := { p with sync := { p.sync with commitCycles := { p.sync.commitCycles with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_TRYWAIT_WAKE") then
     p := { p with sync := { p.sync with tryWaitWake := { p.sync.tryWaitWake with value := c } } }
   if let some b := (← nat "NVGPU_LEAN_GPC_LINK") then

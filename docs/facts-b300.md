@@ -283,7 +283,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `UTCQMMA` | gmma, every 1 | inferred (H800 PCIe) | engine | `luo2024` Tables VIII–X |  |
 | `UTCIMMA` | gmma, every 1 | inferred (H800 PCIe) | engine | `luo2024` Tables VIII–X |  |
 | `UTCOMMA` | gmma, every 1 | inferred (H800 PCIe) | engine | `luo2024` Tables VIII–X |  |
-| `UTCBAR` | lsu, every 150 | inferred | engine | `meas` tcline (Wave 19, M-MS-264): commit to the next stage's wake 207 cycles |  |
+| `UTCBAR` | lsu, every 1 | inferred (H200) | engine | `meas-h200`  |  |
 | `LDTM` | lsu, every 1, latency 23, reads released at 9 | inferred (H200) | engine | `meas-h200`  |  |
 | `STTM` | lsu, every 1, reads released at 12 | inferred (Ampere) | engine | `huerta2025` Table 2: 32-bit shared store, WAR 12 |  |
 | `UTCATOMSWS` | lsu, every 1, latency 23, reads released at 9 | inferred (H200) | engine | `meas-h200`  |  |
@@ -398,6 +398,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `sync.flagHopPs` | 471000 | measured | observed: bound input, not read by the engine | `meas` measurements/b300/out/sync.txt:26 |  |
 | `sync.printfPs` | 23550000 | measured | engine | `meas`  |  |
 | `sync.printfLanePs` | 116000 | measured | engine | `meas`  |  |
+| `sync.commitCycles` | 150 | inferred | engine | `meas` tcline: commit to the next stage's wake 207 cycles |  |
 
 ## Bulk copies (bytes: cycles)
 

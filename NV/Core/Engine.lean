@@ -1660,6 +1660,10 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             | .copy c => (c.moves.map (·.src)).filter fun r => r.space == .shared && r.addrs.any (·.isSome)
             | _ => #[]
           mem := mem.raceAsyncReads t si s.cta pick reads
+        -- A `tcgen05.commit` issues at once; the warp's next request reaches memory behind it
+        -- (`SyncParams.commitCycles`).
+        if ins.opcode == "UTCBAR" then
+          s := { s with lastMem := max s.lastMem (t + p.sync.commitCycles.value) }
         -- An arrive-on that tracks the warp's earlier cp.async operations (`ARRIVES.LDGSTSBAR`,
         -- `Copy.afterGroup`) starts after those still to read their sources, in MIO order.
         if ins.opcode == "ARRIVES" && (s.lastMem > t || !s.held.isEmpty) then

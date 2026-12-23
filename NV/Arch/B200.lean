@@ -35,16 +35,6 @@ private def asHopper (opcode as : String) : OpRule :=
            timing := onH200 { r.timing with kind := .inferred,
                                             note := "" } }
 
-/-- `UTCBAR` (`tcgen05.commit`) holds its sub-partition's MIO issue for 150 cycles, so the warp's next
-mbarrier operation (`SYNCS`) waits that long. `tcline.cu` on the B200 (Wave 19, M-MS-264, one cluster
-and every SM alike): from the issuing thread's commit to its wake on the next stage's barrier, already
-complete, 207 cycles (cta_group::1, N = 64/128/256), against the model's 110 with Hopper's 1-cycle
-`SYNCS` interval; 150 gives 208, and tcline's iteration 636 against the B200's 637–642, its products'
-issue (391 against 392) and tclat's other rows unchanged. -/
-private def utcbar : OpRule :=
-  let r := asHopper "SYNCS" "UTCBAR"
-  let t : OpTiming := { r.timing.value with interval := 150 }
-  { r with timing := inferred t "meas" "tcline (Wave 19, M-MS-264): commit to the next stage's wake 207 cycles" "" }
 
 /-- The issue of `tcgen05`'s instructions (`NV.SASS.Async`): the MMAs are their async unit's,
 the moves and the allocator's atomic go through the MIO, as shared memory's; and sm_100a's other
@@ -52,7 +42,7 @@ new forms. -/
 def tcgen05Ops : List OpRule :=
   ["UTCHMMA", "UTCQMMA", "UTCIMMA", "UTCOMMA"].map
       (asHopper "HGMMA" ·) ++
-    [utcbar,
+    [asHopper "SYNCS" "UTCBAR",
      asHopper "LDS" "LDTM",
      asHopper "STS" "STTM",
      asHopper "ATOMS" "UTCATOMSWS",
@@ -258,6 +248,13 @@ def b200 : Params := {
       ""
     tryWaitLimit := measOn 1941 ""
     tryWaitWake := inferred 16 "meas" ""
+      ""
+    -- `tcline.cu` on the B200 (one cluster and every SM alike): from a thread's commit to its wake on the next
+    -- stage's barrier, already complete, 207 cycles (cta_group::1, N 64/128/256), against 57 for a wait
+    -- alone; the warp's next request waits behind the commit (150 gives 208 and tcline's iteration 636 against
+    -- the B200's 637-642). The commit holds no issue slot: SASS profiles of pipelined GEMMs on a B200 and a
+    -- B300 sample back-to-back commits a few cycles each on the MIO, and the wait after them not at all.
+    commitCycles := inferred 150 "meas" "tcline: commit to the next stage's wake 207 cycles"
       "" }
   tma := {
     copyDram := onH200 h200.tma.copyDram
