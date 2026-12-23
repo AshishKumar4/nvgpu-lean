@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       items:
-        description: 'JSON list of {"cell", "clock", "timed"}'
+        description: 'JSON list of {"cell", "clock", "timed", "gpu" (default b300)}'
         required: true
       dew:
         description: Dew commit
@@ -71,12 +71,13 @@ jobs:
           CELL: ${{ matrix.item.cell }}
           CLOCK: ${{ matrix.item.clock }}
           TIMED: ${{ matrix.item.timed }}
+          GPU: ${{ matrix.item.gpu || 'b300' }}
           DEW: ${{ github.workspace }}/dew
         run: nproc && free -g && bash nvgpu-lean/validation/heldout/run.sh
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: heldout-${{ matrix.item.cell }}-${{ matrix.item.timed }}
+          name: heldout-${{ matrix.item.gpu || 'b300' }}-${{ matrix.item.cell }}-${{ matrix.item.timed }}
           path: |
             nvgpu-lean/validation/heldout/heldout.log
             nvgpu-lean/validation/heldout/rust.log
