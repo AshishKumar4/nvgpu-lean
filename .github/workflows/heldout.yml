@@ -48,9 +48,8 @@ jobs:
           if [ -n "$JAX" ]; then
             # The fork's index keeps its recent releases only: the lock's JAX packages at release JAX instead,
             # the rest as locked.
-            python3 ../nvgpu-lean/validation/heldout/relock.py locks/cuda13.txt "$JAX" > locks/heldout.txt
-            uv pip install --index-strategy unsafe-best-match --extra-index-url https://pypi.dewml.dev/simple \
-              "jax==$JAX" "jaxlib==$JAX" "jax-cuda13-pjrt==$JAX" "jax-cuda13-plugin==$JAX"
+            python3 ../nvgpu-lean/validation/heldout/relock.py locks/cuda13.txt "$JAX" https://pypi.dewml.dev/simple \
+              > locks/heldout.txt
             sh tools/install_environment.sh heldout
           else
             sh tools/install_environment.sh cuda13
