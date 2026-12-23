@@ -2317,9 +2317,10 @@ def f_ldtm(i):
     base = rg["r"]["i"]
     # `.16x32bx2`'s two instructions move one half of the warp's threads each.
     who = {None: "true", "16dp32bit_t0_t15": "lane < 16u", "16dp32bit_t16_t31": "lane >= 16u"}[half]
-    regs_c = ", ".join(f"r[{base + j}]" for j in range(regs))
+    # `RZ` (255): a store's words are zeros, a load's are dropped.
+    regs_c = ", ".join("0u" if base == 255 else f"r[{base + j}]" for j in range(regs))
     if ld:
-        back = " ".join(f"r[{base + j}] = _r[{j}];" for j in range(regs))
+        back = "" if base == 255 else " ".join(f"r[{base + j}] = _r[{j}];" for j in range(regs))
         return (f"if ({who}) {{ uint32_t _r[{regs}] = {{{regs_c}}}; tmemMove(ctx, true, {shape}, {regs}u, {str(pack).lower()}, "
                 f"{tmem_op(t)}, warp, lane, _r); {back} }}")
     return (f"if ({who}) {{ uint32_t _r[{regs}] = {{{regs_c}}}; tmemMove(ctx, false, {shape}, {regs}u, {str(pack).lower()}, "

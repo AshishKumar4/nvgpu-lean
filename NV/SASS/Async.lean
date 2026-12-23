@@ -24,7 +24,7 @@ listing):
 * `cp.async` is `LDGSTS` (`ZFILL`: the source address's offset within the access size is the
   number of bytes not read, which are zero; a false predicate operand reads nothing), its
   `commit_group` `LDGDEPBAR` (whose write dependence counter the group releases) and
-  `cp.async.mbarrier.arrive[.noinc]` `ARRIVES.LDGSTSBAR.64.TRANSCNT|ARVCNT` (after
+  `cp.async.mbarrier.arrive[.noinc]` `ARRIVES.LDGSTSBAR.64.TRANSCNT|ARVCNT [URa+off]` (after
   `SYNCS.ARRIVE.TRANS64.RED.A0T1` without `.noinc`), one arrival or transaction per thread.
 * Bulk and tensor copies are uniform-datapath instructions: `UTMALDG.nD [URa], [URb]` with the
   shared destination in `URa`, the mbarrier in `URa+1`, coordinates from `URa+2`, the tensor
@@ -792,8 +792,8 @@ def execAsync (k : Kernel) (env : Env) (v : View) (w0 : Warp) (pc : Nat) (m : UI
   | "LDGDEPBAR" => some (.sync (.asyncCommit .cpAsync) s)
   | "ARRIVES" =>
     some <| orBad do
-      let (r, _) ← i.operands[0]?.bind urMem
-      let (space, a) := sharedAt env (w.getUR r).toUInt64
+      let (r, off) ← i.operands[0]?.bind urMem
+      let (space, a) := sharedAt env ((w.getUR r).toUInt64 + UInt64.ofInt off)
       -- One arrive-on (or one transaction) per thread of the warp executing it.
       let n := (Exec.lanes on).length
       let op : MBarOp := if i.hasMod "ARVCNT" then .arrive n else .completeTx n

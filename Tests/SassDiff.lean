@@ -258,7 +258,7 @@ def cases : List Case := [
         elementStrides := #v[1, 1, 1, 1, 1] }).data.toList],
     skipOn := [("sm_80", "no TMA before sm_90")] },
   { file := "tests/diff/cparrive.ptx", kernel := "cparrive", threads := 32,
-    bufs := [Array.replicate 64 0, words 17 64],
+    bufs := [Array.replicate 128 0, words 17 128],
     forms := ["ARRIVES.LDGSTSBAR.64.TRANSCNT", "ARRIVES.LDGSTSBAR.64.ARVCNT"],
     formTargets := ["sm_90a", "sm_120a"], skipOn := [("sm_80", "no mbarrier.try_wait before sm_90")] },
   { file := "tests/diff/rarrive.ptx", kernel := "bulkcp", grid := 2, cluster := 2, threads := 32,
