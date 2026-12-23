@@ -116,5 +116,8 @@ lean_exe replay where
 lean_exe «ptx-audit» where
   root := `Tools.PtxAudit
 
+lean_exe kept where
+  root := `Tools.Kept
+
 lean_exe calibrate where
   root := `Tools.Calibrate

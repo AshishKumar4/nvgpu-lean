@@ -641,14 +641,19 @@ structure ConstLayout where
   targets read `SR_SWINHI`). -/
   sharedWindow : Option Nat := none
 
-def ConstLayout.ofSm : Nat → ConstLayout
-  | 100 | 103 | 120 =>
+/-- The layout of a cubin's target. Blackwell's (sm_100 on: sm_100, sm_101, sm_103, sm_120, ...) reads the launch's
+values at 0x360 on: a library's fat binary may carry an sm_101 cubin, which a B300 runs (`tools/cudadev`'s `fits`),
+and read as Hopper's it found `%ntid` 0 (raft's warpsort `block_kernel` then strode by 0 and never ended). -/
+def ConstLayout.ofSm (sm : Nat) : ConstLayout :=
+  if sm ≥ 100 then
     { ntid := 0x360, nctaid := 0x370, stack := 0x37c, dynSmem := 0x2ac, reservedSmem := 0x16c,
       clusterTables := some (0x2a0, 0x2c0, 0x36c), paramAddr := [0x348], bankAddr := [0x110] }
-  | 80 => { ntid := 0x0, nctaid := 0xc, stack := 0x28, dynSmem := 0x2c, reservedSmem := 0x114,
-            bankAddr := [0x40], sharedWindow := some 0x18 }
-  | _ => { ntid := 0x0, nctaid := 0xc, stack := 0x28, dynSmem := 0x2c, reservedSmem := 0x114,
-           cluster := some 0x140, paramAddr := [0x198], bankAddr := [0xc0] }
+  else if sm == 80 then
+    { ntid := 0x0, nctaid := 0xc, stack := 0x28, dynSmem := 0x2c, reservedSmem := 0x114,
+      bankAddr := [0x40], sharedWindow := some 0x18 }
+  else
+    { ntid := 0x0, nctaid := 0xc, stack := 0x28, dynSmem := 0x2c, reservedSmem := 0x114,
+      cluster := some 0x140, paramAddr := [0x198], bankAddr := [0xc0] }
 
 /-- The parameter block's address in device memory: just past the launch's global memory
 (`Env.paramAddr`). -/
