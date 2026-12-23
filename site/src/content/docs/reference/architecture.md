@@ -1,6 +1,6 @@
 ---
 title: Supported GPUs & repository map
-description: Complete matrix of modeled NVIDIA GPUs, supported PTX/SASS targets, Lake executables, and directory structure.
+description: The modeled NVIDIA GPUs, supported PTX/SASS targets, Lake executables, and directory structure.
 ---
 
 ## Supported NVIDIA GPUs
@@ -42,7 +42,7 @@ description: Complete matrix of modeled NVIDIA GPUs, supported PTX/SASS targets,
 | `NV/Core/` | Cycle-level microarchitectural timing engine |
 | `NV/Arch/` | 10 GPU parameter sets, every value a sourced `Fact` |
 | `NV/Formal/` | Outcomes, DRF-SC, simulator soundness, Hopper and Blackwell tensor-core proofs |
-| `Examples/` | Verified GPU kernel proofs |
+| `Examples/` | Kernel proofs |
 | `Device/`, `tools/cudadev/` | Lean C ABI and emulated CUDA/NVML/CUPTI/NCCL driver |
 | `tools/lift/` | SASS-to-CUDA-C lifter and accelerated GPU harness |
 | `measurements/` | Silicon microbenchmarks and measurement scripts |

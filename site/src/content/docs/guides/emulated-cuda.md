@@ -3,11 +3,11 @@ title: Emulated CUDA & SASS lifting
 description: Internals of tools/cudadev (libcuda, NVML, CUPTI, NCCL) and tools/lift (SASS-to-CUDA-C translation with helper CTAs).
 ---
 
-`nvgpu-lean` supports two execution bridges above the Lean core: an offline/resident SASS-to-CUDA-C lifter (`tools/lift`) and a drop-in CUDA driver (`tools/cudadev`).
+Two tools run programs on top of the Lean simulator. `tools/cudadev` is a drop-in CUDA driver, and `tools/lift` translates a kernel's SASS to CUDA C so that a real, older GPU can run it.
 
 ## SASS-to-CUDA-C lifting (`tools/lift`)
 
-When simulating Hopper (`sm_90a`) or Blackwell (`sm_100a`) kernels on a host with an older NVIDIA GPU (such as an L4 or A100), pure CPU simulation is ideal for single launches and race checks, while full framework test suites benefit from native GPU execution.
+The CPU simulator suits single launches and race checks. A whole test suite of Hopper (`sm_90a`) or Blackwell (`sm_100a`) kernels runs much faster on a GPU you have, such as an L4 or an A100.
 
 `tools/lift/lift.py` parses target SASS and emits portable CUDA C representing the exact register state, predicate masks, shared memory, barriers, and tensor-core/TMA semantics of the target architecture:
 

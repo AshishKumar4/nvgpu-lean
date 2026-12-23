@@ -1,9 +1,9 @@
 ---
 title: Silicon calibration & timing
-description: How nvgpu-lean ties every hardware parameter to sourced facts and silicon microbenchmarks while separating calibration cases from held-out production kernels.
+description: Where nvgpu-lean's hardware numbers come from, how microbenchmarks on real GPUs calibrate them, and which kernels are held out to test the result.
 ---
 
-Cycle-level accuracy depends on separating measured hardware constants from unverified guesses.
+The simulator's timing rests on hardware numbers with a recorded source, checked against microbenchmarks run on real GPUs.
 
 ## Sourced hardware facts (`NV/Arch/`)
 
@@ -36,10 +36,10 @@ lake exe calibrate --results results --strict
 
 ## Calibration cases vs held-out kernels
 
-`nvgpu-lean` enforces a strict rule between fitting and validation:
+Kernels used to fit the timing model are kept apart from kernels used to test it:
 
 - A **calibration case** is a microbenchmark value used to fit or check a parameter in `NV/Arch/`. Passing calibration proves the simulator reproduces its inputs.
-- A **held-out cell** is a real production kernel (for example an attention or grouped GEMM kernel from a training library) timed on silicon and simulated without fitting any parameter to it. Once a parameter is fitted to a kernel, that kernel no longer counts as held out.
+- A **held-out cell** is a real production kernel (for example an attention or grouped GEMM kernel from a training library) timed on silicon and simulated without fitting any parameter to it. Once a parameter is fitted to a kernel, that kernel no longer counts as held out. The `heldout` workflow times such kernels from [Dew](https://dewml.dev) on an emulated B300, on GitHub's CPU runners.
 
 ## Performance of the simulator itself
 
