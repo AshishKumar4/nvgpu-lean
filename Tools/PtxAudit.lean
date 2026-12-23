@@ -62,6 +62,20 @@ def corpus (dir : System.FilePath) : IO UInt32 := do
 def main (args : List String) : IO UInt32 := do
   if let [d] := args then
     if ← System.FilePath.isDir d then return ← corpus d
+  -- `--plain FILE.ptx LAUNCH.json`: the launch on the interpreter alone, timed (what the audit adds to it).
+  if let ["--plain", file, launch] := args then
+    let ptx ← IO.FS.readFile file
+    let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile launch))
+    let (prog, inp) ← IO.ofExcept (NV.Device.Audit.input ptx (entryOf ptx) j)
+    let t0 ← IO.monoNanosNow
+    let r := NV.PTX.interp prog inp.launch
+    let t1 ← IO.monoNanosNow
+    IO.println s!"plain: {match r with | .ok _ => "ok" | .error e => e} {(t1 - t0) / 1000000} ms"
+    let t2 ← IO.monoNanosNow
+    let v := NV.Audit.run prog inp
+    let t3 ← IO.monoNanosNow
+    IO.println s!"audit: {v.ok} {v.why} {v.steps} steps {(t3 - t2) / 1000000} ms"
+    return 0
   let file :: kernel :: grid :: block :: clusterArg :: bufs := args
     | IO.eprintln "usage: ptx-audit FILE.ptx KERNEL GRID BLOCK CLUSTER BUFFER..."; return 2
   let some cluster := dims clusterArg | IO.eprintln s!"cluster {clusterArg}"; return 2

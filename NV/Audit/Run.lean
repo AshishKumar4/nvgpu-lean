@@ -109,10 +109,13 @@ def observe (s : St) (k : Nat) (pi : PInstr) (srcUnknown : Bool) (log : Array Pe
       let (write, atomic) := match e.req.op with
         | .ld => (false, false) | .st => (true, false) | .atom .. | .red .. => (true, true) | .mbar _ => (false, false)
       if !(e.req.op matches .mbar _) then
-        let words := (e.req.bytes + 3) / 4
-        for i in [0:words] do
-          let wd : Byte := (e.space, e.owner, (e.addr / 4) * 4 + (4 * i).toUInt64)
-          let (race, sh) := s.shadow.access wd s.view[ew]! stamp write atomic
+        let first := e.addr.toNat
+        let last := first + e.req.bytes
+        for w4 in [first / 4 : (last + 3) / 4] do
+          let wd : Byte := (e.space, e.owner, (4 * w4).toUInt64)
+          let lo := (max first (4 * w4)) - 4 * w4
+          let hi := (min last (4 * w4 + 4)) - 4 * w4
+          let (race, sh) := s.shadow.access wd lo hi s.view[ew]! stamp write atomic
           s := { s with shadow := sh }
           if let some r := race then
             throw s!"line {line}: a data race on {match e.space with | 0 => "global" | 1 => "shared" | _ => "tensor"} memory word {wd.2.2}{if e.space == 0 then "" else s!" of CTA {wd.2.1}"}: \

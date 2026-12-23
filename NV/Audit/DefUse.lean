@@ -47,19 +47,19 @@ def writesFirst : Op → Bool
   | _ => true
 
 /-- The registers operand `a` names, in order. -/
-partial def _root_.NV.PTX.Sem.Arg.regs : Arg → Array RegRef
+def _root_.NV.PTX.Sem.Arg.regs : Arg → Array RegRef
   | .reg r => #[r]
   | .addr (.reg r) _ => #[r]
-  | .vec xs => xs.foldl (fun acc x => acc ++ x.regs) #[]
+  | .vec xs => (xs.attach.map fun ⟨x, _⟩ => x.regs).flatten
   | .pair a b => a.regs ++ b.regs
   | .not a | .neg a => a.regs
   | _ => #[]
 
 /-- The registers a destination operand writes: its register, each of a vector's or a pair's; an
 address writes none (it is a source: its base is read). -/
-partial def _root_.NV.PTX.Sem.Arg.dsts : Arg → Array RegRef
+def _root_.NV.PTX.Sem.Arg.dsts : Arg → Array RegRef
   | .reg r => #[r]
-  | .vec xs => xs.foldl (fun acc x => acc ++ x.dsts) #[]
+  | .vec xs => (xs.attach.map fun ⟨x, _⟩ => x.dsts).flatten
   | .pair a b => a.dsts ++ b.dsts
   | _ => #[]
 

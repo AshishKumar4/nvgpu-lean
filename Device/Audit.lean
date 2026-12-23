@@ -50,7 +50,7 @@ def boxMap (rank : Nat) (at_ : UInt64) (rows rowBytes swizzle : Nat) : Async.Ten
   let d (i : Nat) := if i == 0 then inner else if i == 1 then rows else 1
   { dtype, rank, globalAddress := at_, swizzle := swz,
     globalDim := Vector.ofFn fun i => d i.val,
-    globalStrides := Vector.ofFn fun i => stride * (List.range (i.val + 1)).foldl (fun a k => a * d (k + 1)) 1,
+    globalStrides := Vector.ofFn fun i => stride * (List.range i.val).foldl (fun a k => a * d (k + 1)) 1,
     boxDim := Vector.ofFn fun i => d i.val,
     elementStrides := Vector.replicate 5 1 }
 
