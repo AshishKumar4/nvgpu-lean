@@ -181,20 +181,33 @@ __global__ void __cluster_dims__(2, 1, 1) pair8(uint64_t* out) {
   }
 }
 
-// Copies (KIND 0: 64 of them) or groups (KIND 1: 16 of three copies and four MMAs), on one CTA (PAIR 0) or a
-// cluster pair, rank 0 issuing; the cycles per copy or group of the second of two passes.
+// Copies (KIND 0: 64 of them), groups (KIND 1: 16 of three copies and four MMAs), commits (KIND 2: 64 of them, to
+// three barriers in turn, nothing waiting on them) or groups each ending in three such commits (KIND 3: a GEMM's
+// stage releases), on one CTA (PAIR 0) or a cluster pair, rank 0 issuing; the cycles per copy, group or commit of
+// the second of two passes.
+// tcgen05.commit of the issuer's tcgen05 operations to `bar`: a pair's multicast to both CTAs' barriers.
+template <int PAIR> __device__ __forceinline__ void commitTo(unsigned bar) {
+  if (PAIR)
+    asm volatile("tcgen05.commit.cta_group::2.mbarrier::arrive::one.shared::cluster.multicast::cluster.b64 [%0], %1;"
+                 :: "r"(bar), "h"((unsigned short)3) : "memory");
+  else
+    asm volatile("tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%0];" :: "r"(bar) : "memory");
+}
+
 template <int PAIR, int KIND>
 __global__ void __cluster_dims__(PAIR ? 2 : 1, 1, 1) cpmx(uint64_t* out) {
   __shared__ alignas(1024) unsigned char a[128 * 128];
   __shared__ alignas(1024) unsigned char b[128 * 128];
   __shared__ alignas(1024) unsigned char sf[3 * 1024];  // 32 rows a block, 256 bytes between eight-row groups
   __shared__ alignas(8) unsigned long long bar;
+  __shared__ alignas(8) unsigned long long cbar[3];
   __shared__ unsigned taddr;
   const int t = threadIdx.x, warp = t / 32;
   const unsigned r = PAIR ? rank() : 0;
   for (int e = t; e < 128 * 128; e += blockDim.x) { a[e] = 0; b[e] = 0; }
   for (int e = t; e < 3 * 1024; e += blockDim.x) sf[e] = 127;
   const unsigned barA = (unsigned)__cvta_generic_to_shared(&bar);
+  const unsigned barC = (unsigned)__cvta_generic_to_shared(&cbar[0]);
   if (warp == 0) {
     if (PAIR) {
       asm volatile("tcgen05.alloc.cta_group::2.sync.aligned.shared::cta.b32 [%0], 512;" :: "r"((unsigned)__cvta_generic_to_shared(&taddr)) : "memory");
@@ -204,7 +217,8 @@ __global__ void __cluster_dims__(PAIR ? 2 : 1, 1, 1) cpmx(uint64_t* out) {
       asm volatile("tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;" ::: "memory");
     }
   }
-  if (t == 0) asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" :: "r"(barA) : "memory");
+  if (t == 0)
+    for (int k = 0; k < 4; ++k) asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" :: "r"(k == 0 ? barA : barC + 8 * (k - 1)) : "memory");
   asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
   asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
   asm volatile("tcgen05.fence::before_thread_sync;" ::: "memory");
@@ -229,6 +243,8 @@ __global__ void __cluster_dims__(PAIR ? 2 : 1, 1, 1) cpmx(uint64_t* out) {
             if (PAIR) asm volatile("tcgen05.cp.cta_group::2.32x128b.warpx4 [%0], %1;" :: "r"(s0), "l"(c0) : "memory");
             else asm volatile("tcgen05.cp.cta_group::1.32x128b.warpx4 [%0], %1;" :: "r"(s0), "l"(c0) : "memory");
           }
+        } else if (KIND == 2) {
+          for (int i = 0; i < 64; ++i) commitTo<PAIR>(barC + 8 * (i % 3));
         } else {
           for (int i = 0; i < 16; ++i) {
             if (PAIR) {
@@ -242,6 +258,8 @@ __global__ void __cluster_dims__(PAIR ? 2 : 1, 1, 1) cpmx(uint64_t* out) {
               asm volatile("tcgen05.cp.cta_group::1.32x128b.warpx4 [%0], %1;" :: "r"(s2), "l"(c2) : "memory");
               for (int k = 0; k < 4; ++k) issue<128, 1>(d, da, db, s1, s0);
             }
+            if (KIND == 3)
+              for (int k = 0; k < 3; ++k) commitTo<PAIR>(barC + 8 * k);
           }
         }
         if (PAIR)
@@ -253,7 +271,7 @@ __global__ void __cluster_dims__(PAIR ? 2 : 1, 1, 1) cpmx(uint64_t* out) {
       missed += !waitbarFor(barA, phase);
       phase ^= 1;
     }
-    if (r == 0) out[0] = (clk() - s) / (KIND == 0 ? 64 : 16);
+    if (r == 0) out[0] = (clk() - s) / (KIND == 0 || KIND == 2 ? 64 : 16);
     out[1 + r] = missed;
   }
   asm volatile("tcgen05.fence::before_thread_sync;" ::: "memory");
@@ -303,6 +321,9 @@ int main() {
   printf("pair_missed %llu\n", pairMissed);
   runCp<0, 0>("cp_rate"); runCp<1, 0>("pcp_rate"); runCp<0, 1>("mxg_rate"); runCp<1, 1>("pmxg_rate");
   printf("cp_missed %llu\n", cpMissed);
+  cpMissed = 0;
+  runCp<0, 2>("cmt_rate"); runCp<1, 2>("pcmt_rate"); runCp<0, 3>("mxc_rate"); runCp<1, 3>("pmxc_rate");
+  printf("cmt_missed %llu\n", cpMissed);
   cudaError_t e = cudaGetLastError();
   if (e != cudaSuccess) { printf("error %s\n", cudaGetErrorString(e)); return 1; }
   return 0;

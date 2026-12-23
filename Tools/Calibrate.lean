@@ -393,7 +393,7 @@ def bwStreamCase (part : String) : Case :=
 /-- `b200/bench/loadlat.cu` on a Blackwell part (`measurements/<part>/out/loadlat.txt`): two CTAs an SM, each one
 probe chain of 32 dependent 16-byte loads scattered over 1 GiB while 0, 3 or 7 warps stream scattered 512-byte warp
 loads (64 each) over it (lines 1-3): the probe's cycles a load, the median over the CTAs, and the streams' bytes a
-cycle over the chip. A DRAM load's latency as the chip's load rises. -/
+cycle over the chip. A DRAM load's latency as the chip's load rises, each run over its own blocks (`base`, W·2^18). -/
 def bwLoadlatCases (part : String) (sms : Nat) : List Case :=
   let grid := 2 * sms
   let buf := resultBase.toNat + 65536
@@ -404,8 +404,8 @@ def bwLoadlatCases (part : String) (sms : Nat) : List Case :=
       run := fun p ks => do
         -- Each CTA's start word at the most a 64-bit word holds (its atomicMin's), as the host writes it.
         let init := (Array.range grid).flatMap fun i => #[(32 * i + 8, (0xffffffff : UInt32)), (32 * i + 12, 0xffffffff)]
-        let r ← launch p (← kernel ks s!"_Z6loadedILi{w}EEvPK5uint4PyPS0_") grid 256
-          [buf, resultBase.toNat, resultBase.toNat + 16384] (4 * grid) (bytes := 65536 + (1 <<< 30)) (init := init)
+        let r ← launch p (← kernel ks s!"_Z6loadedILi{w}EEvPK5uint4PyPS0_m") grid 256
+          [buf, resultBase.toNat, resultBase.toNat + 16384, w <<< 18] (4 * grid) (bytes := 65536 + (1 <<< 30)) (init := init)
         if key == "probe_cycles" then
           let lat := ((Array.range grid).map fun i => r[4 * i]!).qsort (· < ·)
           return Float.ofNat lat[grid / 2]!
@@ -477,8 +477,11 @@ def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
   ([(0, "f8"), (1, "mx")].flatMap fun (mx, tag) => ([128, 256].zipIdx).map fun (n, i) =>
     bwWord part "b200/bench/tcmx" (13 + 2 * mx + i) s!"p{tag}_rate_{n}" s!"_Z5pair8ILi{n}ELi{mx}EEvPm" 2 128 [r] 0 "tcmx") ++
   -- Scale-factor copies (`tcgen05.cp.32x128b.warpx4`) back to back, and groups of three of them then four
-  -- block-scaled MMAs, one CTA and a pair (lines 18-21): an MXFP8 GEMM's main-loop step.
-  ([("cp_rate", 0, 0, 18), ("pcp_rate", 1, 0, 19), ("mxg_rate", 0, 1, 20), ("pmxg_rate", 1, 1, 21)].map
+  -- block-scaled MMAs, one CTA and a pair (lines 18-21): an MXFP8 GEMM's main-loop step. Then commits back to
+  -- back (to three barriers in turn), and the groups each ending in three of them (lines 23-26): its stages'
+  -- releases.
+  ([("cp_rate", 0, 0, 18), ("pcp_rate", 1, 0, 19), ("mxg_rate", 0, 1, 20), ("pmxg_rate", 1, 1, 21),
+    ("cmt_rate", 0, 2, 23), ("pcmt_rate", 1, 2, 24), ("mxc_rate", 0, 3, 25), ("pmxc_rate", 1, 3, 26)].map
     fun (key, pair, kind, l) =>
       bwWord part "b200/bench/tcmx" l key s!"_Z4cpmxILi{pair}ELi{kind}EEvPm" (pair + 1) 128 [r] 0 "tcmx") ++
   -- tcgen05_pair.cu: the same MMA across a CTA pair (`cta_group::2`, M 256), rank 0 issuing; its progress

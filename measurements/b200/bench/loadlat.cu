@@ -5,7 +5,8 @@
 // about half and all of what the chip's warps sustain). Each line: the streamers, the probe's cycles a load (the
 // median over the CTAs), and the streams' bytes a cycle over the chip (from the first streamer's start to the
 // last's end on the global timer, at the SM clock): the loaded latency a row-at-a-time reduction (Dew's RMS norm
-// backward, two dependent DRAM trips a row) waits on, against the idle chase of mem.cu.
+// backward, two dependent DRAM trips a row) waits on, against the idle chase of mem.cu. Each run walks its own blocks
+// (`base`): the L2 holds a run's lines for the next, which then timed hits.
 #include "../../h200/bench/common.cuh"
 
 constexpr int CHAIN = 32, ITER = 64;
@@ -15,13 +16,13 @@ constexpr size_t SPAN = 1ull << 30;  // bytes
 __device__ __forceinline__ size_t blockOf(size_t i) { return (i * 40503ull) % (SPAN / 512); }
 
 template <int W>
-__global__ void loaded(const uint4* buf, u64* out, uint4* sink) {
+__global__ void loaded(const uint4* buf, u64* out, uint4* sink, size_t base) {
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const size_t cta = blockIdx.x;
   if (warp == 0) {
     if (lane) return;
     unsigned v = 0;
-    size_t at = blockOf(cta * 977 + 1);
+    size_t at = blockOf(base + 131072 + cta * 977 + 1);
     const u64 t0 = clk();
 #pragma unroll 1
     for (int k = 0; k < CHAIN; ++k) {
@@ -37,7 +38,7 @@ __global__ void loaded(const uint4* buf, u64* out, uint4* sink) {
   if (warp > W) return;
   const u64 g0 = gtime();
   uint4 s = {0, 0, 0, 0};
-  const size_t first = (cta * W + (warp - 1)) * ITER;
+  const size_t first = base + (cta * W + (warp - 1)) * ITER;
 #pragma unroll 8
   for (int it = 0; it < ITER; ++it) {
     const uint4 x = __ldcg(buf + blockOf(first + it) * 32 + lane);
@@ -57,7 +58,7 @@ template <int W> void run(const uint4* buf, int grid, int mhz) {
   std::vector<u64> h(4ull * grid);
   for (int i = 0; i < grid; ++i) { h[4 * i] = 0; h[4 * i + 1] = ~0ull; h[4 * i + 2] = 0; h[4 * i + 3] = 0; }
   CK(cudaMemcpy(o, h.data(), 32ull * grid, cudaMemcpyHostToDevice));
-  loaded<W><<<grid, 256>>>(buf, o, sink);
+  loaded<W><<<grid, 256>>>(buf, o, sink, (size_t)W << 18);
   CK(cudaDeviceSynchronize());
   CK(cudaMemcpy(h.data(), o, 32ull * grid, cudaMemcpyDeviceToHost));
   std::vector<u64> lat(grid);
