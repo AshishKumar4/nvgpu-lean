@@ -221,10 +221,13 @@ def fmnmx32 (isMin nanProp a b : Ex) : Ex :=
 def fcmp32 (un x y : Ex) : Ex :=
   let ord (r : Ex) : Ex := .and (not1 un) r
   let uno (r : Ex) : Ex := .or un r
-  let (eq, lt, gt) := (Ex.eq x y, Ex.lt x y, Ex.lt y x)
-  [("EQ", ord eq), ("NE", ord (not1 eq)), ("LT", ord lt), ("LE", ord (not1 gt)), ("GT", ord gt),
-   ("GE", ord (not1 lt)), ("EQU", uno eq), ("NEU", uno (not1 eq)), ("LTU", uno lt), ("LEU", uno (not1 gt)),
-   ("GTU", uno gt), ("GEU", uno (not1 lt)), ("NUM", not1 un), ("NAN", un), ("T", 1)].foldr
+  let same := Ex.eq x y
+  let below := Ex.lt x y
+  let above := Ex.lt y x
+  [("EQ", ord same), ("NE", ord (not1 same)), ("LT", ord below), ("LE", ord (not1 above)), ("GT", ord above),
+   ("GE", ord (not1 below)), ("EQU", uno same), ("NEU", uno (not1 same)), ("LTU", uno below),
+   ("LEU", uno (not1 above)), ("GTU", uno above), ("GEU", uno (not1 below)), ("NUM", not1 un), ("NAN", un),
+   ("T", 1)].foldr
     (fun (n, r) acc => .ite (.mod0 n) r acc) 0
 
 end Ex
