@@ -11,6 +11,9 @@ emulated device's clock counts them), and the host's wall time. The emulated dev
 from the environment as it takes them (`NVGPU_LEAN_CLOCK`, `NVGPU_LEAN_SMS`, `NVGPU_LEAN_WORKERS`,
 `NVGPU_LEAN_UNTIL`, `NVGPU_LEAN_REPORT`, `NVGPU_LEAN_PROGRESS`, a sweep's overrides); the clock the
 capture's unless `NVGPU_LEAN_CLOCK` names one.
+
+`lake exe replay --retime PART MHZ SRC DST`: a tsim recording (`NV.Core.Tsim`) rewritten for PART at MHZ, so that one
+functional run's recordings are timed by `tools/tsim` each at the clock its kernel ran at.
 -/
 
 open NV.Device
@@ -35,8 +38,17 @@ def replay (path : String) : IO Bool := do
   return true
 
 def main (args : List String) : IO UInt32 := do
+  -- `--retime PART MHZ SRC DST`: the tsim recording SRC as PART at MHZ would have timed it (`NV.Core.Tsim.retime`).
+  if let ["--retime", part, mhz, src, dst] := args then
+    match mhz.toNat? with
+    | some m =>
+      NV.Core.Tsim.retime (← partAt part (some m)) src dst
+      return 0
+    | none =>
+      IO.eprintln s!"replay: --retime: {mhz} is not a clock in MHz"
+      return 2
   if args.isEmpty then
-    IO.eprintln "usage: lake exe replay CAPTURE…"
+    IO.eprintln "usage: lake exe replay CAPTURE… | lake exe replay --retime PART MHZ SRC DST"
     return 2
   let mut ok := true
   for a in args do

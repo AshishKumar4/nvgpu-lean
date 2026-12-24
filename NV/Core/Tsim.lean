@@ -266,4 +266,38 @@ def file (json : Json) (statics : Array ByteArray) (warps : Array (Nat × Nat ×
   let b := statics.foldl (· ++ ·) (u32 b statics.size)
   warps.foldl (fun b (cta, warp, count, evs) => u64 (u32 (u32 (u32 b cta) warp) count) evs.size ++ evs) (u32 b warps.size)
 
+/-! ## Another clock -/
+
+/-- `n` bytes from `h`, all of them (a read may return fewer). -/
+private partial def readExact (h : IO.FS.Handle) (n : Nat) (acc : ByteArray := ByteArray.empty) : IO ByteArray := do
+  if acc.size ≥ n then return acc
+  let b ← h.read (n - acc.size).toUSize
+  if b.isEmpty then throw (IO.userError s!"tsim recording: {n} bytes expected, {acc.size} read")
+  readExact h n (acc ++ b)
+
+/-- The recording `src` as part `p` (its clock, its facts) would have timed it, written to `dst`: its configuration
+and parameters derived again (`Memory.Config.forLaunch`, `params`) for the launch's shared-memory demand and
+clusters, its instructions and warps' events as recorded (a functional run's issues do not depend on the clock). One
+functional run then times its launches at each launch's own clock. -/
+def retime (p : Params) (src dst : System.FilePath) : IO Unit := do
+  let h ← IO.FS.Handle.mk src .read
+  let magic ← readExact h 8
+  unless magic == "TSIM0002".toUTF8 do throw (IO.userError s!"{src}: not a TSIM0002 recording")
+  let nb ← readExact h 4
+  let len := nb[0]!.toNat + 256 * (nb[1]!.toNat + 256 * (nb[2]!.toNat + 256 * nb[3]!.toNat))
+  let some text := String.fromUTF8? (← readExact h len)
+    | throw (IO.userError s!"{src}: its header is not UTF-8")
+  let json ← IO.ofExcept (Json.parse text)
+  let launch ← IO.ofExcept (json.getObjVal? "launch")
+  let demand ← IO.ofExcept (launch.getObjValAs? Nat "smemDemand")
+  let cluster ← IO.ofExcept (launch.getObjValAs? (List Nat) "cluster")
+  let header := Json.mkObj [("config", config (Memory.Config.forLaunch p demand (cluster.foldl (· * ·) 1))),
+    ("params", params p), ("launch", launch)]
+  let o ← IO.FS.Handle.mk dst .write
+  o.write (str magic header.compress)
+  repeat
+    let b ← h.read (64 * 1024 * 1024)
+    if b.isEmpty then break
+    o.write b
+
 end NV.Core.Tsim

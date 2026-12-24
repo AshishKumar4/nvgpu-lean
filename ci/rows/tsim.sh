@@ -1,7 +1,7 @@
 # tools/tsim, the C++ timing core, replays launches the engine's functional mode recorded
 # (`lake exe sim SPEC --tsim DIR`, `NV.Core.Tsim`) and must time them as the Lean engine does: its report
 # (cycles, instructions, memory traffic, stalls) is the timed `lake exe sim`'s, line for line.
-lake build sim
+lake build sim replay
 c++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -o /tmp/tsim tools/tsim/main.cc
 # The report's lines, the stall list's items in a fixed order (sorted by share, ties in any order).
 norm() {
@@ -41,6 +41,20 @@ for case in ${TSIM_CASES:-$must $tracked}; do
   norm "$dir/tsim.txt" > "$dir/tsim.norm"
   if diff "$dir/lean.norm" "$dir/tsim.norm" > "$dir/diff.txt"; then echo "tsim $gpu $f: identical"
   else echo "tsim $gpu $f: differs"; cat "$dir/diff.txt"; [ $required = 0 ] || fail=1; fi
+done
+# A recording retimed for another clock (`lake exe replay --retime`) times as the engine does at that clock.
+for case in h100:axpy b300:reduce a100-40:mma_sync; do
+  gpu=${case%%:*}; f=${case#*:}
+  dir=/tmp/tsim-runs/retime-$gpu-$f
+  rm -rf "$dir"; mkdir -p "$dir"
+  lake exe sim "examples/specs/$f.json" --gpu "$gpu" --clock 1200 > "$dir/lean.txt" 2>&1 || { echo "retime $gpu $f: the engine fails it"; fail=1; continue; }
+  lake exe sim "examples/specs/$f.json" --gpu "$gpu" --tsim "$dir" > /dev/null 2>&1 || { echo "retime $gpu $f: recording failed"; fail=1; continue; }
+  for r in $(ls -v "$dir"/*.tsim); do lake exe replay --retime "$gpu" 1200 "$r" "$r.1200" || fail=1; done
+  /tmp/tsim $(ls -v "$dir"/*.tsim.1200) > "$dir/tsim.txt" 2> "$dir/tsim.err" || { echo "retime $gpu $f: failed: $(cat "$dir/tsim.err")"; fail=1; continue; }
+  norm "$dir/lean.txt" > "$dir/lean.norm"
+  norm "$dir/tsim.txt" > "$dir/tsim.norm"
+  if diff "$dir/lean.norm" "$dir/tsim.norm" > "$dir/diff.txt"; then echo "retime $gpu $f: identical at 1200 MHz"
+  else echo "retime $gpu $f: differs at 1200 MHz"; cat "$dir/diff.txt"; fail=1; fi
 done
 if [ -n "$ARMADA_ARTIFACTS" ]; then cp -r /tmp/tsim-runs "$ARMADA_ARTIFACTS/"; fi
 exit $fail

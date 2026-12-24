@@ -245,6 +245,13 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     tryWaitLimit := p.sync.tryWaitLimit.value
     tryWaitWake := p.sync.tryWaitWake.value }
 
+/-- A launch's timing: `ofParams` with its shared-memory demand, a CTA pair's own path (`pairOut`, `pairBack`) only
+where its clusters are pairs (a launch without them keeps the network's quanta). The engine's and a recording's
+(`NV.Core.Tsim.retime`) one derivation. -/
+def Config.forLaunch (p : Params) (smemDemand clusterCtas : Nat) : Config :=
+  let c := Config.ofParams p smemDemand
+  if clusterCtas == 2 then c else { c with pairOut := 0, pairBack := 0 }
+
 /-- The slice in partition `q` that holds copies of far lines: lines spread over the partition's
 slices as over all slices. -/
 def copySlice (c : Config) (line q : Nat) : Nat :=

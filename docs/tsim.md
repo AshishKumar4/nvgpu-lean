@@ -20,6 +20,9 @@ operations expanded as the async units time them). tsim decides only when things
   (`config.NAME=+N` or `=-N` moves a configuration number from the recording's): a what-if in minutes, against the
   hour of a timed run. A change that holds is then made in the Lean parameters, where it
   belongs.
+- `lake exe replay --retime PART MHZ SRC DST` rewrites a recording's configuration and parameters for PART at MHZ
+  (`NV.Core.Tsim.retime`, the engine's own derivation): one functional run's recordings, each timed at the clock its
+  kernel ran at. The tsim row checks a retimed recording against the engine run at that clock.
 - Each quantum's per-SM phase, and the decoding of a recording's warps, run on `TSIM_THREADS` threads (default: the
   machine's). The SMs of a quantum touch only their own state there, as the engine's workers do, so the count does
   not change a report. `TSIM_PROFILE=1` prints where a replay's wall time went.

@@ -59,15 +59,19 @@ structure Device where
   `cuSurfObjectCreate`): object `i + 1` is entry `i` (`NV.Tex`), as every launch sees them. -/
   textures : Array NV.Tex.Texture := #[]
 
+/-- The part `name` (`NV.Arch.parts`) at `mhz` (its own clock without one), a sweep's overrides applied. -/
+def partAt (name : String) (mhz : Option Nat) : IO Params := do
+  let some p := NV.Arch.parts.lookup name | throw (IO.userError s!"no part {name}")
+  let p := match mhz with
+    | some m => { p with clockMHz := { p.clockMHz with value := m } }
+    | none => p
+  NV.Arch.sweepOverrides p
+
 /-- The part `name` (`NV.Arch.parts`), with `bytes` of global memory from address `base`. -/
 @[export nvgpu_device_create]
 def create (name : String) (base bytes : UInt64) : IO Device := do
-  let some p := NV.Arch.parts.lookup name | throw (IO.userError s!"no part {name}")
   -- `NVGPU_LEAN_CLOCK`: the SM clock in MHz to run the part at (a measurement's clock).
-  let p := match (← IO.getEnv "NVGPU_LEAN_CLOCK").bind String.toNat? with
-    | some m => { p with clockMHz := { p.clockMHz with value := m } }
-    | none => p
-  let p ← NV.Arch.sweepOverrides p
+  let p ← partAt name ((← IO.getEnv "NVGPU_LEAN_CLOCK").bind String.toNat?)
   -- `NVGPU_LEAN_SMS`: the part with its first N SMs (GPCs filled in order), the whole part's memory
   -- system kept, as `lake exe sim --sms` takes it: a kernel's per-SM behaviour (a persistent kernel's
   -- tiles one after another on a CTA pair, say) at a fraction of a full chip's simulation.

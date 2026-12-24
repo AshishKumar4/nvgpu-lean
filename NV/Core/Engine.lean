@@ -2317,10 +2317,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let mut global ← match stageGlobal l with
     | .ok g => pure g
     | .error e => return .error e
-  -- A CTA pair's own path (`Config.pairOut`) only where pairs can be: a launch without clusters of two keeps
-  -- the network's quanta.
-  let memCfg := Memory.Config.ofParams p (ctasPerSM * smemPerCta)
-  let memCfg := if csize == 2 then memCfg else { memCfg with pairOut := 0, pairBack := 0 }
+  let memCfg := Memory.Config.forLaunch p (ctasPerSM * smemPerCta) csize
   let mut mem := MemSys.init { memCfg with races := l.races, checked := l.checked }
     nSms global machine.l2
   -- Without clusters each CTA is its own cluster of one (`Directory.solo`).
@@ -2766,6 +2763,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                              ("grid", Lean.toJson [gx, gy, gz]), ("block", Lean.toJson [bx, by_, bz]),
                              ("cluster", Lean.toJson [cx, cy, cz]), ("threads", Lean.toJson threads),
                              ("ctasPerSM", Lean.toJson ctasPerSM), ("warps", Lean.toJson nWarps),
+                             ("smemDemand", Lean.toJson (ctasPerSM * smemPerCta)),
                              ("codeBase", Lean.toJson l.codeBase), ("codeLines", Lean.toJson codeLines),
                              ("paramAddr", Lean.toJson paramAddr.toNat),
                              ("paramBytes", Lean.toJson l.params.size), ("kernel", Lean.toJson k.name),
