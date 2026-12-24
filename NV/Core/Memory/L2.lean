@@ -141,6 +141,8 @@ structure L2Mem where
   counters : Counters := {}
   /-- Per DRAM channel, whether its last transfer wrote (absent: read). -/
   chanWrite : Array Bool := #[]
+  /-- Per DRAM channel, the written-back bytes its write queue holds, not yet sent (`Config.writeBatchBytes`). -/
+  chanPend : Array Nat := #[]
   /-- DRAM reads queued for their channels, and their free slots; per `(slice, line)` its queued
   read, which later misses on the line join. -/
   dram : Array DramRead := #[]
@@ -294,14 +296,32 @@ private def takeChan (m : L2Mem) (ch t bytes : Nat) (write : Bool) : Nat × Nat 
       else m.chanWrite ++ Array.replicate (ch + 1 - m.chanWrite.size) false).set! ch write }
   m.take (.chan ch) t (bytes + if turn then m.cfg.turnBytes else 0)
 
-/-- Write a dirty line evicted from the L2 back to DRAM. -/
+/-- The per-channel arrays reach channel `ch`. -/
+private def chanSized (m : L2Mem) (ch : Nat) : L2Mem :=
+  if m.chanTurn.size > ch && m.chanArmed.size > ch && m.chanPend.size > ch then m else
+  let n := ch + 1
+  { m with chanTurn := m.chanTurn ++ Array.replicate (n - min n m.chanTurn.size) Std.Queue.empty,
+           chanArmed := m.chanArmed ++ Array.replicate (n - min n m.chanArmed.size) false,
+           chanPend := m.chanPend ++ Array.replicate (n - min n m.chanPend.size) 0 }
+
+/-- Start channel `ch`'s next queued read at `t` unless a start is already scheduled. -/
+private def armChan (m : L2Mem) (ch t : Nat) : L2Mem :=
+  if m.chanArmed.getD ch false then m
+  else { m with chanArmed := m.chanArmed.modify ch (fun _ => true) }.push t (.chan ch)
+
+/-- Write a dirty line evicted from the L2 back to DRAM: at once, or (`Config.writeBatchBytes`) into its
+channel's write queue. -/
 private def writeBack (m : L2Mem) (t : Nat) (victim : Option (Nat × Nat)) : L2Mem :=
   match victim with
   | some (line, dirty) =>
     if dirty == 0 then m else
     let bytes := popcount dirty * m.cfg.sectorBytes
-    let (_, _, m) := m.takeChan (channelOf m.cfg line) t bytes true
-    { m with counters := { m.counters with dramWriteBytes := m.counters.dramWriteBytes + bytes } }
+    let m := { m with counters := { m.counters with dramWriteBytes := m.counters.dramWriteBytes + bytes } }
+    let ch := channelOf m.cfg line
+    if m.cfg.writeBatchBytes == 0 then (m.takeChan ch t bytes true).2.2 else
+    -- Into the channel's write queue, which `chanStage` drains behind the reads.
+    let m := m.chanSized ch
+    { m with chanPend := m.chanPend.modify ch (· + bytes) }.armChan ch t
   | none => m
 
 /-- The slices' tags out of `m`, which keeps an empty array (not inlined: see `NV.takeAt`). -/
@@ -318,11 +338,6 @@ private def fillL2 (m : L2Mem) (t s line mask : Nat) (write : Bool) : L2Mem :=
 /-- The cycle a fill still queued for its channel arrives at: none yet. -/
 private def queuedFill : Nat := 1000000000000000
 
-/-- Start channel `ch`'s next queued read at `t` unless a start is already scheduled. -/
-private def armChan (m : L2Mem) (ch t : Nat) : L2Mem :=
-  if m.chanArmed.getD ch false then m
-  else { m with chanArmed := m.chanArmed.modify ch (fun _ => true) }.push t (.chan ch)
-
 /-- Queue a DRAM read of `mask` of `line` for slice `s` on its channel, from SM `sm`, leaving the
 slice at `t`; `waiter` waits for it. -/
 private def queueRead (m : L2Mem) (t sm s line mask after : Nat) (waiter : Nat × L2Ev) : L2Mem :=
@@ -331,9 +346,7 @@ private def queueRead (m : L2Mem) (t sm s line mask after : Nat) (waiter : Nat �
     | some i => ({ m with freeDram := m.freeDram.pop, dram := m.dram.set! i d }, i)
     | none => ({ m with dram := m.dram.push d }, m.dram.size)
   let ch := channelOf m.cfg line
-  let m := if m.chanTurn.size > ch then m else
-    { m with chanTurn := m.chanTurn ++ Array.replicate (ch + 1 - m.chanTurn.size) Std.Queue.empty,
-             chanArmed := m.chanArmed ++ Array.replicate (ch + 1 - m.chanArmed.size) false }
+  let m := m.chanSized ch
   let q := m.chanQ.getD (ch, sm) Std.Queue.empty
   let m := if q.isEmpty then { m with chanTurn := m.chanTurn.modify ch (·.enqueue sm) } else m
   let m := { m with chanQ := m.chanQ.insert (ch, sm) (q.enqueue id), dramOf := m.dramOf.insert (s, line) id }
@@ -348,6 +361,14 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
   -- The cycle the channel frees in, so that transfers follow each other at the channel's own tick.
   let freeIn (m : L2Mem) : Nat := m.ports[(L2Res.chan ch).index c]!.free / max c.channel.units 1
   if freeIn m > t then return m.armChan ch (freeIn m)
+  -- The write queue drains, all of it after one turn, once it holds `writeBatchBytes` or no read waits:
+  -- reads go first (a controller's read priority and write drain).
+  let pend := m.chanPend.getD ch 0
+  let reads := !(m.chanTurn.getD ch Std.Queue.empty).isEmpty
+  if pend > 0 && (pend ≥ c.writeBatchBytes || !reads) then
+    let (_, _, m') := m.takeChan ch t pend true
+    m := { m' with chanPend := m'.chanPend.set! ch 0 }
+    return if reads then m.armChan ch (freeIn m) else m
   let some (sm, turn) := (m.chanTurn.getD ch Std.Queue.empty).dequeue? | return m
   let some (id, q) := (m.chanQ.getD (ch, sm) Std.Queue.empty).dequeue? | return { m with chanTurn := m.chanTurn.set! ch turn }
   m := { m with chanTurn := m.chanTurn.set! ch (if q.isEmpty then turn else turn.enqueue sm),
@@ -379,7 +400,8 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
                 dramOf := m.dramOf.erase (d.slice, d.line), freeDram := m.freeDram.push id }
   m := m.push fill (.filled d.slice d.line fill)
   for (ready, ev) in d.waiters do m := m.push (max ready fill) ev
-  if !(m.chanTurn.getD ch Std.Queue.empty).isEmpty then m := m.armChan ch (max t (freeIn m))
+  if !(m.chanTurn.getD ch Std.Queue.empty).isEmpty || m.chanPend.getD ch 0 > 0 then
+    m := m.armChan ch (max t (freeIn m))
   return m
 
 /-- A write at the home slice drops the line's copies in the other partitions. -/

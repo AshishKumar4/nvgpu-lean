@@ -127,7 +127,7 @@ def sections (p : Params) : List (String × List Row) :=
     lsuInterval, addressInterval, storeRegCycles, l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs,
     l1StoreInvalidates, l2Ways, l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, xbarBytesPerCycle, gpcLinkBytesPerCycle, tpcLinkBytesPerCycle, xbarWriteBytesPerCycle, xbarRedBytesPerCycle, l2RedF32BytesPerSec,
     dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle, smemAtomicInterval,
-    l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs, l2AtomicCycles⟩ := mem
+    l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramWriteBatchBytes, dramBanks, dramBankPs, l2AtomicCycles⟩ := mem
   let ⟨fmaPerCycle16, fmaPerCycle8, fmaPerCycleTF32, fmaPerCycleF64, wgmmaLatency, wgmmaLatencyRS,
     mmaSyncLatency, wgmmaOperandDataPermille, wgmmaIssueSharePermille, wgmmaQueueCycles, wgmmaWaitCycles,
     wgmmaPipeSharePermille,
@@ -212,7 +212,7 @@ def sections (p : Params) : List (String × List Row) :=
      rowN "mem.l2LatencyFixedPermille" l2LatencyFixedPermille,
      rowN "mem.l2LatencyRefMHz" l2LatencyRefMHz,
      rowN "mem.dramTurnaroundPs" dramTurnaroundPs,
-     rowN "mem.dramRefreshPermille" dramRefreshPermille,
+     rowN "mem.dramRefreshPermille" dramRefreshPermille, rowN "mem.dramWriteBatchBytes" dramWriteBatchBytes,
      rowN "mem.dramBanks" dramBanks, rowN "mem.dramBankPs" dramBankPs]),
    ("Tensor cores (per SM per cycle, dense)",
     [rowN "tensor.fmaPerCycle16" fmaPerCycle16, rowN "tensor.fmaPerCycle8" fmaPerCycle8,

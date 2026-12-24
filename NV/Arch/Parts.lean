@@ -71,6 +71,8 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with tensor := { p.tensor with pairRoundTrip := { p.tensor.pairRoundTrip with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_TURNAROUND") then
     p := { p with mem := { p.mem with dramTurnaroundPs := { p.mem.dramTurnaroundPs with value := c } } }
+  if let some c := (← nat "NVGPU_LEAN_DRAM_WRITE_BATCH") then
+    p := { p with mem := { p.mem with dramWriteBatchBytes := { p.mem.dramWriteBatchBytes with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_REFRESH") then
     p := { p with mem := { p.mem with dramRefreshPermille := { p.mem.dramRefreshPermille with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_BANKS") then

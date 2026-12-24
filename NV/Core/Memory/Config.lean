@@ -110,6 +110,9 @@ structure Config where
   channel : Rate
   /-- Bytes of a channel's time a turn between reading and writing costs (`dramTurnaroundPs`). -/
   turnBytes : Nat := 0
+  /-- Bytes a DRAM channel's write queue gathers before it sends them (`MemoryParams.dramWriteBatchBytes`; 0: each
+  writeback at once). -/
+  writeBatchBytes : Nat := 0
   /-- A DRAM channel's banks (`MemoryParams.dramBanks`, 0: none) and the cycles a read holds one. -/
   dramBanks : Nat := 0
   bankCycles : Nat := 0
@@ -227,6 +230,7 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     channel := Rate.perSecond (m.dramBytesPerSec.value * (1000 - min m.dramRefreshPermille.value 999) / 1000)
       (p.clockMHz.value * channels)
     turnBytes := m.dramTurnaroundPs.value * (m.dramBytesPerSec.value / channels) / 1000000000000
+    writeBatchBytes := m.dramWriteBatchBytes.value
     dramBanks := m.dramBanks.value
     bankCycles := m.dramBankPs.value * p.clockMHz.value / 1000000
     atom := Rate.perSecond (m.l2RedF32BytesPerSec.value / 4) (p.clockMHz.value * slices)
