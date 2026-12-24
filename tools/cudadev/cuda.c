@@ -134,11 +134,15 @@ static int ngpus;
 static __thread int gcur;
 #define G (gpus[gcur])  // the calling thread's device
 static CUdeviceptr gpuBase(int g) { return DEVICE_BASE + (CUdeviceptr)g * deviceStride; }
+// Device g's addresses for allocations: twice its memory. An address range is not memory: a reservation
+// (cuMemAddressReserve) as large as the memory, as a program that maps memory into one range as it needs it
+// makes, fits beside the allocations in use. The memory in use is counted apart (`inUse`), against the part's.
+static uint64_t windowBytes(int g) { return 2 * gpus[g].part->memBytes; }
 // The device whose window holds `x`, or -1.
 static int gpuAt(CUdeviceptr x) {
   if (x < DEVICE_BASE || deviceStride == 0) return -1;
   CUdeviceptr g = (x - DEVICE_BASE) / deviceStride;
-  if ((int)g >= ngpus || x - gpuBase((int)g) >= gpus[g].part->memBytes + MODULE_BYTES) return -1;
+  if ((int)g >= ngpus || x - gpuBase((int)g) >= windowBytes((int)g) + MODULE_BYTES) return -1;
   return (int)g;
 }
 static _Atomic(CUresult) sticky;      // a failed launch or copy: the device is lost, as a GPU's context would be
@@ -497,7 +501,7 @@ CUresult CUDAAPI cuInit(unsigned int flags) {
     lean_init_task_manager();
     leanThread = 1;
     for (int d = 0; d < ngpus; d++) {
-      uint64_t span = (gpus[d].part->memBytes + MODULE_BYTES + (64ull << 20) - 1) / (64ull << 20) * (64ull << 20);
+      uint64_t span = (windowBytes(d) + MODULE_BYTES + (64ull << 20) - 1) / (64ull << 20) * (64ull << 20);
       if (span > deviceStride) deviceStride = span;
     }
     for (int d = 0; d < ngpus; d++) {
@@ -507,7 +511,7 @@ CUresult CUDAAPI cuInit(unsigned int flags) {
         pthread_mutex_unlock(&lock);
         return CUDA_ERROR_NOT_INITIALIZED;
       }
-      gpus[d].moduleNext = gpuBase(d) + gpus[d].part->memBytes;
+      gpus[d].moduleNext = gpuBase(d) + windowBytes(d);
     }
     if (getenv("NVGPU_LEAN_VERBOSE")) atexit(reportClocks);
     state = stateMap(1);
@@ -809,7 +813,12 @@ static CUresult allocRange(CUdeviceptr *p, size_t bytes, size_t align, int reser
   if (align < ALLOC_ALIGN) align = ALLOC_ALIGN;
   size_t size = (bytes + ALLOC_ALIGN - 1) & ~(size_t)(ALLOC_ALIGN - 1);
   pthread_mutex_lock(&lock);
-  CUdeviceptr at = gpuBase(gcur), end = gpuBase(gcur) + G.part->memBytes;
+  // Memory beyond the part's is refused; a reservation takes addresses alone.
+  if (!reserved && G.inUse + size > G.part->memBytes) {
+    pthread_mutex_unlock(&lock);
+    return CUDA_ERROR_OUT_OF_MEMORY;
+  }
+  CUdeviceptr at = gpuBase(gcur), end = gpuBase(gcur) + windowBytes(gcur);
   Alloc **q = &G.allocs;
   for (; *q; q = &(*q)->next) {
     if (at + size <= (*q)->base) break;
@@ -1130,8 +1139,9 @@ CUresult CUDAAPI cuPointerSetAttribute(const void *v, CUpointer_attribute a, CUd
   return CUDA_SUCCESS;  // SYNC_MEMOPS: every copy is synchronous with respect to memory already
 }
 
-// ---- Virtual memory management: an address range, physical handles mapped into it. The device's
-// memory is one store, so mapping is bookkeeping: a range is usable once reserved ----
+// ---- Virtual memory management: an address range (addresses alone, no memory), physical handles (memory
+// in use, `inUse`) mapped into it. The device's memory is one store, so mapping is bookkeeping: a mapped
+// range is usable, and unmapping it gives its pages back ----
 
 typedef struct Phys {
   size_t size;
@@ -1157,9 +1167,14 @@ CUresult CUDAAPI cuMemCreate(CUmemGenericAllocationHandle *h, size_t size,
                              const CUmemAllocationProp *prop, unsigned long long flags) {
   NEED_INIT();
   (void)prop; (void)flags;
+  if (size == 0) return CUDA_ERROR_INVALID_VALUE;
+  pthread_mutex_lock(&lock);
+  if (G.inUse + size > G.part->memBytes) {
+    pthread_mutex_unlock(&lock);
+    return CUDA_ERROR_OUT_OF_MEMORY;
+  }
   Phys *ph = malloc(sizeof *ph);
   ph->size = size;
-  pthread_mutex_lock(&lock);
   G.inUse += size;
   publish((int64_t)size);
   pthread_mutex_unlock(&lock);
@@ -1177,9 +1192,15 @@ CUresult CUDAAPI cuMemRelease(CUmemGenericAllocationHandle h) {
 }
 CUresult CUDAAPI cuMemMap(CUdeviceptr p, size_t size, size_t offset, CUmemGenericAllocationHandle h,
                           unsigned long long flags) {
-  (void)offset; (void)h; (void)flags;
+  (void)flags;
+  // Into a reserved range only, from within the handle's memory, as the driver requires.
+  const Phys *ph = (const Phys *)(uintptr_t)h;
+  pthread_mutex_lock(&lock);
+  Alloc *a = isDevice(p) ? findAlloc(p) : NULL;
+  int ok = ph && size > 0 && offset + size <= ph->size && a && a->reserved && p + size <= a->base + a->size;
+  pthread_mutex_unlock(&lock);
   // Physical memory mapped is new memory: filled (`fillByte`) as an allocation is.
-  return isDevice(p) && isDevice(p + size - 1) ? filled(CUDA_SUCCESS, p, size) : CUDA_ERROR_INVALID_VALUE;
+  return ok ? filled(CUDA_SUCCESS, p, size) : CUDA_ERROR_INVALID_VALUE;
 }
 CUresult CUDAAPI cuMemUnmap(CUdeviceptr p, size_t size) {
   pthread_mutex_lock(&lock);

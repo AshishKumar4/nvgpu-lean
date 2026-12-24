@@ -334,7 +334,7 @@ static int resOn(void) {
   return accelArch() && !accelCheckAll() && !accelSpillAll();
 }
 
-static CUdeviceptr resBase(int i) { return gpuBase(gcur) + (i ? G.part->memBytes : 0); }
+static CUdeviceptr resBase(int i) { return gpuBase(gcur) + (i ? windowBytes(gcur) : 0); }
 
 // One request to the harness and its `ok` (the lock held), the pipelined runs' answers read first.
 static int resAsk(const char *fmt, ...) {
@@ -429,7 +429,7 @@ static int resCover(int i, uint64_t bytes, uint64_t limit) {
 static ResSeg *resSegOf(CUdeviceptr a, int *i) {
   for (*i = 0; *i < 2; ++*i) {
     CUdeviceptr b = resBase(*i);
-    if (a >= b && a < b + (*i ? MODULE_BYTES : G.part->memBytes)) return &res.seg[gcur][*i];
+    if (a >= b && a < b + (*i ? MODULE_BYTES : windowBytes(gcur))) return &res.seg[gcur][*i];
   }
   return NULL;
 }
@@ -541,7 +541,7 @@ static int resDeviceOp(CUdeviceptr dst, CUdeviceptr src, int value, size_t n) {
   ResSeg *qd, *qs = NULL;
   if (!resOn() || !res.server || res.server != server.pid || !(qd = resSegOf(dst, &di))) return 0;
   if (src && (!(qs = resSegOf(src, &si)) || (si == di && src < dst + n && dst < src + n))) return 0;
-  const uint64_t limD = di ? MODULE_BYTES : G.part->memBytes, limS = si ? MODULE_BYTES : G.part->memBytes;
+  const uint64_t limD = di ? MODULE_BYTES : windowBytes(gcur), limS = si ? MODULE_BYTES : windowBytes(gcur);
   const uint64_t od = dst - resBase(di), os = src ? src - resBase(si) : 0;
   if (od + n > limD || (src && os + n > limS)) return 0;
   enterLean();

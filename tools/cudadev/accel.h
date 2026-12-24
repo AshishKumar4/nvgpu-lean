@@ -811,7 +811,7 @@ static int accelHostAll(int after) {
   int ok = 1;
   for (int d = 0; d < ngpus && ok; d++) {
     int was = gpuEnter(d);
-    CUdeviceptr lo = gpuBase(d), hi = lo, mlo = lo + G.part->memBytes, mhi = G.moduleNext;
+    CUdeviceptr lo = gpuBase(d), hi = lo, mlo = lo + windowBytes(d), mhi = G.moduleNext;
     for (Alloc *a = G.allocs; a; a = a->next)
       if (a->base + a->size > hi) hi = a->base + a->size;
     ok = after ? resWrote(lo, hi - lo, 0) && resWrote(mlo, mhi - mlo, 0)
@@ -1017,7 +1017,7 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   // The kernel's identity (`kernelId`), which its module's next load at its home keeps: what it kept
   // serves that load's launches too.
   const int kid = o->f->kid[gcur];
-  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + G.part->memBytes, *mhi = G.moduleNext;
+  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + windowBytes(gcur), *mhi = G.moduleNext;
   for (Alloc *a = G.allocs; a; a = a->next)
     if (a->base + a->size > *hi) *hi = a->base + a->size;
   char extra[256], path[700];
@@ -1165,7 +1165,7 @@ static CUresult accelKernel(Op *o) {
     if (runCur[gcur]->se) runCur[gcur]->se->built = 1;
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which
     // then holds every page.
-    if (!resStart() || !resCover(0, hi - lo, G.part->memBytes) || !resCover(1, mhi - mlo, MODULE_BYTES)) goto done;
+    if (!resStart() || !resCover(0, hi - lo, windowBytes(gcur)) || !resCover(1, mhi - mlo, MODULE_BYTES)) goto done;
     ResSeg *sg = &res.seg[gcur][0], *sm = &res.seg[gcur][1];
     if (!resMove(0, 0, sg->size / RES_PAGE, 1) || !resMove(1, 0, sm->size / RES_PAGE, 1) || !resDrop(0) ||
         !resDrop(1))

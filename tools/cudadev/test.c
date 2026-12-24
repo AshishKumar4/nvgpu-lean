@@ -1825,6 +1825,54 @@ int main(int argc, char **argv) {
   for (unsigned i = 0; i < n; i++) if (z[i] != (a * 2.0f) * x[i] + y[i]) bad++;
   check("axpy with the host-written __constant__ scale", bad == 0);
 
+  // A reservation of the whole memory beside allocations in use (`rime`'s workspace), memory mapped into it as
+  // needed: addresses alone until mapped, and memory counted only when created.
+  {
+    CUmemAllocationProp prop = {0};
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id = 0;
+    size_t gran, free0, free1, total;
+    CK(cuMemGetAllocationGranularity(&gran, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
+    size_t whole = (mem + gran - 1) / gran * gran;
+    CK(cuMemGetInfo(&free0, &total));
+    CUdeviceptr va;
+    CUresult rr = cuMemAddressReserve(&va, whole, 0, 0, 0);
+    check("a reservation of the whole memory beside allocations", rr == CUDA_SUCCESS);
+    CK(cuMemGetInfo(&free1, &total));
+    check("a reservation takes no memory", free1 == free0);
+    if (rr == CUDA_SUCCESS) {
+      CUmemGenericAllocationHandle h;
+      CK(cuMemCreate(&h, 2 * gran, &prop, 0));
+      CK(cuMemGetInfo(&free1, &total));
+      check("created memory counted", free0 - free1 == 2 * gran);
+      CUdeviceptr at = va + whole - 2 * gran;  // the reservation's end: past the part's memory in the window
+      CK(cuMemMap(at, 2 * gran, 0, h, 0));
+      CUmemAccessDesc acc = {.location = prop.location, .flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE};
+      CK(cuMemSetAccess(at, 2 * gran, &acc, 1));
+      CK(cuMemcpyHtoD(at + gran, x, 4 * n));
+      void *margs[] = {&at, &dy, &a, &n};
+      CK(cuMemcpyHtoD(at, x, 4 * n));
+      CK(cuMemcpyHtoD(dy, y, 4 * n));
+      CK(cuLaunchKernel(axpy, (n + 127) / 128, 1, 1, 128, 1, 1, 0, 0, margs, 0));
+      CK(cuCtxSynchronize());
+      CK(cuMemcpyDtoH(z, dy, 4 * n));
+      bad = 0;
+      for (unsigned i = 0; i < n; i++) if (z[i] != (a * 2.0f) * x[i] + y[i]) bad++;
+      check("a kernel reads memory mapped into a reservation", bad == 0);
+      CK(cuMemcpyDtoH(z, at + gran, 4 * n));
+      check("mapped memory round trip", memcmp(z, x, 4 * n) == 0);
+      check("a map outside a reservation refused", cuMemMap(dx, gran, 0, h, 0) == CUDA_ERROR_INVALID_VALUE);
+      CUmemGenericAllocationHandle big;
+      check("memory beyond the part's refused", cuMemCreate(&big, whole, &prop, 0) == CUDA_ERROR_OUT_OF_MEMORY);
+      CK(cuMemUnmap(at, 2 * gran));
+      CK(cuMemRelease(h));
+      CK(cuMemAddressFree(va, whole));
+      CK(cuMemGetInfo(&free1, &total));
+      check("memory given back", free1 == free0);
+    }
+  }
+
   CK(cuMemsetD32(counter, 0, 1));
   CK(cuLaunchKernel(bump, 4, 1, 1, 64, 1, 1, 0, 0, NULL, 0));
   check("__device__ counter after 256 threads", readCounter(counter) == 256);
