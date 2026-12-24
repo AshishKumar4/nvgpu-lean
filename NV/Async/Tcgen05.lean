@@ -369,6 +369,13 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
   let atom32K (d : Desc) (trans : Bool) : Bool := d.swizzle == .b128Atom32 && !trans
   if (match x.a with | .smem d => atom32K d idc.transA | .tmem _ => false) || atom32K x.b idc.transB then
     throw "tcgen05.mma: K-major operands with 128-byte swizzling of 32-byte atomicity are not modelled"
+  -- MN-major operands (§9.7.18.10.3, Table 65, and §9.7.18.10.1): 32-bit ones (`.kind::tf32`) only with
+  -- 128-byte swizzling of 32-byte atomicity, 8- and 16-bit ones with any swizzling but that.
+  let mnBad (d : Desc) (t : InType) (trans : Bool) : Bool := trans && ((t.width == 32) != (d.swizzle == .b128Atom32))
+  if (match x.a with | .smem d => mnBad d ta idc.transA | .tmem _ => false) || mnBad x.b tb idc.transB then
+    throw (if ta.width == 32 then
+      "tcgen05.mma: an MN-major TF32 operand needs 128-byte swizzling of 32-byte atomicity (descriptor mode 1)"
+      else "tcgen05.mma: an MN-major 8- or 16-bit operand with 128-byte swizzling of 32-byte atomicity")
   -- Elements of an FP6 or FP4 operand per 16-byte chunk of shared memory.
   let perChunk := if x.kind.packed then 32 else 16
   let (dl, dc) := (laneOf x.d, colOf x.d)

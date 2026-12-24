@@ -469,10 +469,30 @@ def tmemQuarters (f : Failures) : Failures := Id.run do
       s!"{repr shape} warp {warp}: lane {other} accepted"
   return f
 
+/-- `tcgen05.mma`'s MN-major operands (PTX §9.7.18.10.3, Table 65): a TF32 one is taken only with 128-byte
+swizzling of 32-byte atomicity (descriptor mode 1), a 16-bit one with any swizzling but that. The B operand MN-major,
+A K-major with plain 128-byte swizzling; a case refused for another reason would show as accepted. -/
+def mnMajorSwizzles (f : Failures) : Failures := Id.run do
+  let mut f := f
+  let desc (sw : Swizzle) : Desc := { start := 0, lbo := 128, sbo := 1024, baseOffset := 0, swizzle := sw }
+  let refused (k : Tcgen05.Kind) (ty : Nat) (sw : Swizzle) : Bool :=
+    let x : Tcgen05.Inst := { kind := k, a := .smem (desc .b128), b := desc sw, d := 0, accumulate := false,
+      idesc := { sparse := false, saturate := false, dtype := 1, atype := ty, btype := ty, negA := false,
+                 negB := false, transA := false, transB := true, n := 64, m := 128, maxShift := 0 } }
+    match x.op (fun a => a.toUInt64) with
+    | .error e => (e.splitOn "MN-major").length > 1
+    | .ok _ => false
+  for (k, ty, sw, want) in ([(.tf32, 2, .b128, true), (.tf32, 2, .b64, true), (.tf32, 2, .none, true),
+      (.tf32, 2, .b128Atom32, false), (.f16, 0, .b128Atom32, true), (.f16, 1, .b128Atom32, true),
+      (.f16, 0, .b128, false)] : List (Tcgen05.Kind × Nat × Swizzle × Bool)) do
+    f := check f (refused k ty sw == want)
+      s!"tcgen05.mma {repr k} type {ty}, MN-major B with {repr sw}: {if want then "accepted" else "refused"}"
+  return f
+
 def main : IO UInt32 := do
   let f := ({} : Failures) |> swizzles |> descs |> baseOffsets |> fragments |> mbarriers |> tma |> tmaNarrow
     |> fastWgmma |> tmemQuarters |> allocClaims |> mmaAfterCommit |> wgmmaGroupKnownLater |> tmaPairSignals
-    |> tmaPairInstruction
+    |> tmaPairInstruction |> mnMajorSwizzles
   for m in f.msgs do IO.eprintln m
   IO.println s!"async-tests: {f.n} failures"
   return if f.n == 0 then 0 else 1

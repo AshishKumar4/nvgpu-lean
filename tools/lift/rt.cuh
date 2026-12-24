@@ -2357,7 +2357,14 @@ static __device__ __noinline__ void utcmma(const Ctx& x, uint64_t da, uint64_t d
   const bool aBad = aTmem != NONE && (ws || (pair && M == 128) || (aTmem >> 16) != (d >> 16));
   // FP6 and FP4 operands are K-major (`Inst.op`).
   const bool subBad = (kind == 1 || kind == 3) && ((atype >= 3 && transA) || (btype >= 3 && transB));
-  bool bad = wsBad || spBad || typeBad || aBad || sfBad || subBad || (sparse && (kind != 0 || atype == 2)) ||
+  // MN-major operands (PTX §9.7.18.10.3, Table 65): 32-bit ones (TF32) only with 128-byte swizzling of 32-byte
+  // atomicity (descriptor mode 1), 8- and 16-bit ones with any swizzling but that; K-major ones with it are not
+  // modelled (`Inst.op`).
+  auto atom32 = [](uint64_t sd) { return ((sd >> 61) & 7) == 1; };
+  const bool tf32 = kind == 0 && atype == 2;
+  const bool swzBad = (aTmem == NONE && (transA ? tf32 != atom32(da) : atom32(da))) ||
+                      (transB ? tf32 != atom32(db) : atom32(db));
+  bool bad = wsBad || spBad || typeBad || aBad || sfBad || subBad || swzBad || (sparse && (kind != 0 || atype == 2)) ||
              (!scaled && f(30, 2)) ||
              (ws ? false : pair ? (M != 256 && M != 128) : (M != 64 && M != 128)) || N < 8 || N > 256 ||
              (aTmem == NONE && ((((da >> 61) & 7) & 1 && ((da >> 61) & 7) != 1) || ((da >> 46) & 7) > 1)) ||
