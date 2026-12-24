@@ -684,6 +684,40 @@
     "lets": [],
     "guards": [{"name": "U16", "k": 0, "g": "modAt"}],
     "forbid": []}]},
+ {"uniform": false,
+  "op": "P2R",
+  "cases":
+  [{"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "((uint32_t)((uint32_t){s:2} & (uint32_t)((uint32_t)_v0 ^ (uint32_t)4294967295u)) | (uint32_t)((uint32_t)(((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u))) >= 32u ? (uint32_t)0 : (uint32_t)(((unsigned __int128){pr:} << ((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u)))) & 4294967295u)) & (uint32_t)_v0))"}],
+    "need": [],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "(((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u))) >= 32u ? (uint32_t)0 : (uint32_t)(((unsigned __int128){s:3} << ((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u)))) & 4294967295u))"}],
+    "guards": [],
+    "forbid": []}]},
+ {"uniform": false,
+  "op": "UP2UR",
+  "cases":
+  [{"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "((uint32_t)((uint32_t){s:2} & (uint32_t)((uint32_t)_v0 ^ (uint32_t)4294967295u)) | (uint32_t)((uint32_t)(((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u))) >= 32u ? (uint32_t)0 : (uint32_t)(((unsigned __int128){pr:} << ((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u)))) & 4294967295u)) & (uint32_t)_v0))"}],
+    "need": [],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "(((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u))) >= 32u ? (uint32_t)0 : (uint32_t)(((unsigned __int128){s:3} << ((uint32_t)((uint32_t)({mod:B1} ? 1u : 0u) * (uint32_t)8u) + (uint32_t)((uint32_t)((uint32_t)({mod:B2} ? 1u : 0u) * (uint32_t)16u) + (uint32_t)((uint32_t)({mod:B3} ? 1u : 0u) * (uint32_t)24u)))) & 4294967295u))"}],
+    "guards": [],
+    "forbid": []}]},
+ {"uniform": false,
+  "op": "R2P",
+  "cases":
+  [{"outs": [{"m": "{s:2}", "k": "preds", "e": "{low8:1}"}], "need": [], "lets": [], "guards": [], "forbid": []}]},
  {"uniform": true,
   "op": "POPC",
   "cases":
