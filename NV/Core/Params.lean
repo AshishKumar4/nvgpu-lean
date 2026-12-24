@@ -193,6 +193,9 @@ structure MemoryParams where
   its answer leaves (`L2.atomStage`); 0 where the unit answers with the hit's latency. -/
   l2AtomicCycles : Fact Nat :=
     { value := 0, kind := .inferred, source := { ref := "meas-h200", loc := "benchA.txt: atom_relaxed_gpu" } }
+  /-- The SM clock `dramLatency` was measured at. DRAM's part of a miss, beyond the L2's (`Config.dramExtra`), is time:
+  at another clock it takes the cycles that time is. 0: the same cycles at every clock. -/
+  dramLatencyRefMHz : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
   deriving Repr, Inhabited
 
 /-- A sub-partition's register file: banks, read ports and the operand reuse cache. -/

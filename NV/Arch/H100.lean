@@ -51,9 +51,12 @@ def h100 : Params := {
       ""
     l2Slices := measOn 80 ""
       ""
-    dramLatency := inferred h200.mem.dramLatency.value "meas-h200"
-      ""
-      "" (some "H200")
+    -- `rwsweep.cu` on a Modal H100 SXM at 1980 MHz: with the H200's 654 cycles a streaming warp's read rounds came
+    -- 12%, 9% and 3% short at 2, 4 and 7 warps an SM and the chase's loads 10–18%; at 750, rounds within 2% and the
+    -- chase within 8%.
+    dramLatency := inferred 750 "meas" "h100-sxm5/out/modal-1224/rwsweep.txt:1-3"
+      "read rounds -2, -1, 0% and the chase -8, -1, -5% against 654's -12, -9, -3% and -18, -10, -10%"
+    dramLatencyRefMHz := measOn 1980 "measurements/h100-sxm5/out/modal-1224/gpu.txt:1" "nvidia-smi's SM clock, unlocked"
     dramBusBits := doc 5120 "hopper-whitepaper" "Table 3, H100 SXM5: memory interface 5120-bit HBM3"
     dramClockMHz := doc 2619 "hopper-whitepaper" "Table 3, H100 SXM5: memory data rate 2619 MHz DDR"
       ""
@@ -132,6 +135,7 @@ def h100Pcie : Params := { h100 with
     l2FarHitLatency := pub 414 "luo2025" "Table 3 (far L2 hit)" "H800 PCIe"
     dramLatency := pub 650 "luo2025" "Table 4: near 555.5, far 743.7 cycles" "H800 PCIe"
       ""
+    dramLatencyRefMHz := inferred 0 "luo2025" "Table 4" "its clock unstated: the same cycles at every clock"""
     dramBusBits := measOn 5120 ""
       ""
     dramClockMHz := measOn 1593 ""

@@ -171,7 +171,10 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
   let lref := if m.l2LatencyRefMHz.value == 0 then clock else m.l2LatencyRefMHz.value
   let atClock (lat : Nat) : Nat :=
     (lat * (1000 - fixed) * lref + lat * fixed * clock + 500 * lref) / (1000 * max lref 1)
+  -- DRAM's part of a miss is time: measured at `dramLatencyRefMHz`, the cycles it is at this clock.
   let dramExtra := m.dramLatency.value - (m.l2NearHitLatency.value + m.l2FarHitLatency.value) / 2
+  let dramRef := m.dramLatencyRefMHz.value
+  let dramExtra := if dramRef == 0 then dramExtra else (dramExtra * clock + dramRef / 2) / dramRef
   let near := atClock m.l2NearHitLatency.value
   let far := atClock m.l2FarHitLatency.value
   let front := s / 2

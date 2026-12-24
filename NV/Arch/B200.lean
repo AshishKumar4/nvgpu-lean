@@ -370,7 +370,8 @@ def b300 : Params := { b200 with
   -- within 9% (at 980, rounds 6–8% long and the chase 11–20%).
   mem := { b200.mem with
     dramLatency := inferred 880 "meas" "b300/out/modal-1224/rwsweep.txt:1-3"
-      "read rounds -3, -4, -3% and the chase +1, +9, +4% against 781's -12, -13, -12% and -9, -2, -6%" } }
+      "read rounds -3, -4, -3% and the chase +1, +9, +4% against 781's -12, -13, -12% and -9, -2, -6%"
+    dramLatencyRefMHz := measOn 2032 "measurements/b300/out/modal-1224/gpu.txt:1" "nvidia-smi's SM clock, unlocked" } }
 
 theorem b300_sms_gpcs : b300.gpcSMs.value.sum = b300.sms.value := by decide
 

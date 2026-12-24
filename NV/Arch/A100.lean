@@ -89,6 +89,7 @@ def a100_40 : Params := {
     -- loadlat.cu's probe alone: a chain of dependent 16-byte loads scattered over 1 GiB, 584 cycles a load at
     -- 1095 MHz (the A100 PCIe's published 466 at 1410 MHz is 362 here).
     dramLatency := inferred 535 "meas" "a100-sxm4-40gb/out/loadlat.txt:1" "the probe's 584 cycles a load alone"
+    dramLatencyRefMHz := measOn 1095 "measurements/a100-sxm4-40gb/out/loadlat.txt:1" "the clock locked for the probe"
     dramBusBits := measOn 5120 "" ""
     dramClockMHz := measOn 1215 "" ""
     dramBytesPerSec := doc 1555000000000 "a100-whitepaper" "Table 4: 1555 GB/sec"
