@@ -398,6 +398,25 @@ def f2iCases : List Case :=
       lets := toIntLets 0 man ebits w width signed (f64 || width == 64) mode ftz a,
       outs := [if width == 64 then .r64 0 (.var 17) else .r 0 (.var 17)] }
 
+/-- `FRND[.TRUNC|.FLOOR|.CEIL][.FTZ][.F64] Rd, a` (PTX `cvt.rXi.f32.f32`, `NV.Num.roundInt`): a rounded to an integral
+value, to nearest even unless named; a NaN to the canonical one (binary64: a quieted), an infinity or an integral
+value as it is, a result of 0 with a's sign: its magnitude as `toIntLets`', back to the float as `ofIntLets`'. -/
+def frndCases : List Case :=
+  let mode : Ex := .ite (.mod ["RZ", "TRUNC"]) 1 (.ite (.mod ["RM", "FLOOR"]) 2 (.ite (.mod ["RP", "CEIL"]) 3 0))
+  [true, false].map fun f64 =>
+    let (man, ebits, w, a, ftz) : Nat × Nat × Nat × Ex × Ex :=
+      if f64 then (52, 11, 64, .src (.d 1), 0) else (23, 8, 32, fsrc 1, .mod ["FTZ"])
+    let bias := 2 ^ (ebits - 1) - 1
+    -- Binding 0 the word, 1–18 `toIntLets`' (1 the sign, 4 NaN, 5 infinity, 8 integral already, 16 the
+    -- magnitude), 19–30 `ofIntLets`' (30 the float).
+    let v (i : Nat) : Ex := .var i
+    let nan : Ex := if f64 then .or (v 0) (.lit (2 ^ 51)) else .lit (2 ^ 31 - 1)
+    let r : Ex := .ite (v 4) nan <| .ite (v 5) (v 0) <| .ite (v 8) (v 0) <|
+      .ite (.eq (v 16) 0) (.mul (v 1) (.lit (2 ^ (w - 1)))) (v 30)
+    { need := if f64 then ["F64"] else [], forbid := if f64 then [] else ["F64"],
+      lets := [a] ++ toIntLets 1 man ebits w 64 false false mode ftz (v 0) ++ ofIntLets 19 man bias bias w 1 (v 1) (v 16),
+      outs := [if f64 then .r64 0 r else .r 0 r] }
+
 /-- `I2F`'s and `I2FP`'s cases: per destination format and integer type (`Float.format`, `Float.intType`). -/
 def i2fCases : List Case :=
   let fmts : List (Option String × Nat × Nat × Nat × Nat) :=
@@ -689,6 +708,7 @@ def rules : List Rule := [
   -- (`NV.Num.ofInt`), to nearest even unless named; binary16 and bfloat16 in the low half, binary64 in the pair.
   { op := "I2F", uniform := false, cases := i2fCases },
   { op := "F2I", uniform := false, cases := f2iCases },
+  { op := "FRND", uniform := false, cases := frndCases },
   { op := "I2FP", uniform := false, cases := i2fCases },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },

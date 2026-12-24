@@ -602,12 +602,6 @@ def decodeFloat (d : Dec) : Option Run :=
       let fast := normal b && (zero a || normal a && ex a ≥ -100 && ex a ≤ 100 &&
         ex b ≥ -100 && ex b ≤ 100 && (ex a - ex b) ≤ 100 && (ex b - ex a) ≤ 100)
       wrP (x.o 0) l !fast
-  | "FRND" =>
-    -- `FRND[.TRUNC|.FLOOR|.CEIL][.FTZ][.F64] Rd, a`: a rounded to an integral value (PTX
-    -- `cvt.rXi.f32.f32`), to nearest even without a mode.
-    if i.hasMod "F64" then some <| d.res d.uniform fun x l => do
-      wr64 (x.o 0) l (NV.Num.roundInt .f64 r false (← f64 x l 1)).toUInt64
-    else some <| d.res d.uniform fun x l => do wr (x.o 0) l (NV.Num.roundInt f32 r ftz (← fs x l 1)).toUInt32
   | "DSETP" =>
     -- `DSETP.cmp.bop Pd, Pq, a, b, Pc` (as `ISETP`; `FSETP` is the rule table's).
     if i.mods[0]? == some "MIN" || i.mods[0]? == some "MAX" then

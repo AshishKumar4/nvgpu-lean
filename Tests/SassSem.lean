@@ -801,6 +801,21 @@ def checkFloatRules : IO (List String) := do
             let want := if signed && width < 32 && v ≥ 2 ^ (width - 1) then v + 2 ^ 32 - 2 ^ width else v
             if vals[17]? != some want then
               out := out ++ [s!"{if f64 then "f64" else "f32"} {a} to {if signed then "s" else "u"}{width} mode {mode} ftz {ftz}: {vals[17]?} want {want}"]
+  -- Rounding to an integral value (`frndCases`' bindings) against `NV.Num.roundInt`, on the same words.
+  for (f64, ws) in [(false, f32s), (true, f64s)] do
+    let (man, ebits, w, fmt) : Nat × Nat × Nat × NV.Num.Format := if f64 then (52, 11, 64, .f64) else (23, 8, 32, .f32)
+    let bias := 2 ^ (ebits - 1) - 1
+    for a in ws do
+      for (mode, r) in modes do
+        for ftz in (if f64 then [false] else [false, true]) do
+          let lets := [Ex.lit a] ++ toIntLets 1 man ebits w 64 false false (.lit mode) (.lit (if ftz then 1 else 0)) (.var 0) ++
+            ofIntLets 19 man bias bias w 1 (.var 1) (.var 16)
+          let vals := lets.foldl (fun vs e => vs.push ((e.compile default (fun _ => none) vs).getD 0)) (#[] : Array Nat)
+          let got := if vals[4]! == 1 then (if f64 then a ||| 2 ^ 51 else 2 ^ 31 - 1) else if vals[5]! == 1 || vals[8]! == 1 then a
+            else if vals[16]! == 0 then vals[1]! * 2 ^ (w - 1) else vals[30]!
+          let want := NV.Num.roundInt fmt r ftz a
+          if got != want then
+            out := out ++ [s!"frnd {if f64 then "f64" else "f32"} {a} mode {mode} ftz {ftz}: {got} want {want}"]
   IO.println s!"float rules: {if out.isEmpty then "ok" else s!"{out.length} failures"}"
   return out.take 20
 
