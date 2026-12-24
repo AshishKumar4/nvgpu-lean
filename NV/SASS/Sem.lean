@@ -128,7 +128,6 @@ def decodeInt (d : Dec) : Option Run :=
   -- Uniform-datapath forms share their vector form's semantics.
   let (u, op) := if i.opcode.startsWith "U" then (true, (i.opcode.drop 1).toString) else (false, i.opcode)
   let res := d.res u
-  let nP (from_ : Nat) := ((i.operands.toList.drop from_).takeWhile isPred).length
   -- The forms of the rule table (`NV.SASS.Rule`, which the lifter prints as C).
   if let some c := Rule.caseOf i then
     let f := c.compile i
@@ -137,18 +136,15 @@ def decodeInt (d : Dec) : Option Run :=
       | .t n => x.sN l n
       | .hi n => (srcHi x.env x.v l (x.o n)).map (·.toNat)
       | .pair n => (src64 x.env x.v l (x.o n)).map (·.toNat)
+      | .wide n => match x.o n with
+        | .imm b => some b.toNat
+        | o => (src64 x.env x.v l o).map (·.toNat)
       | .p n => (x.p l n).map fun b => if b then 1 else 0
       | .pr => some ((List.range 7).foldl (fun acc b =>
           if (if u then x.v.getUP b else x.v.getP b l) then acc ||| (1 <<< b) else acc) 0)
       | .low8 n => (x.low l n 8).map (·.toNat))
   else
   match op with
-  | "MOV" =>
-    -- `MOV.64 Rd, a` (sm_100 on): a register pair, or a 64-bit immediate as written. (`MOV Rd, a` is
-    -- the rule table's.)
-    if i.operands.size > 2 && d.o 2 != .imm 0xf || !i.hasMod "64" then some d.fault else
-    some (res fun x l => do
-      wr64 (x.o 0) l (← match x.o 1 with | .imm b => some b | o => src64 x.env x.v l o))
   | "RPCMOV" =>
     -- `RPCMOV.32 Rpc.LO, Ra` and `RPCMOV.32 Rd, Rpc.LO` (`.HI` the other half): a register to or
     -- from the lane's return-address register, where sm_100a code also keeps a value while it
@@ -160,86 +156,6 @@ def decodeInt (d : Dec) : Option Run :=
     | some hi, none => some (res fun x l => do pure [.rpc hi (lane32 l) (← x.s l 1)])
     | none, some hi => some (res fun x l => wr (x.o 0) l (x.v.get (.rpc hi) l))
     | _, _ => some d.fault
-  | "ISETP" =>
-    -- `ISETP.cmp.{U64|S64}.bop Pd, Pq, a, b, Pc` (sm_100 on): one comparison of register pairs, Pd = (a cmp b)
-    -- bop Pc, Pq = ¬(a cmp b) bop Pc. (The 32-bit forms are the rule table's.)
-    if !(i.hasMod "U64" || i.hasMod "S64") then some d.fault else
-    let signed := i.hasMod "S64"
-    match i.mods[0]?, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
-    | some c, some bop => some (res fun x l => do
-        let a ← src64 x.env x.v l (x.o 2); let b ← src64 x.env x.v l (x.o 3)
-        let (u, v) : Int × Int := if signed then (a.toInt64.toInt, b.toInt64.toInt) else (a.toNat, b.toNat)
-        let r ← match c with
-          | "EQ" => some (u == v) | "NE" => some (u != v) | "LT" => some (u < v)
-          | "LE" => some (u ≤ v) | "GT" => some (u > v) | "GE" => some (u ≥ v) | _ => none
-        let pc ← x.p l 4
-        let ws ← wrP (x.o 0) l (← boolOp bop r pc)
-        (wrP (x.o 1) l (← boolOp bop (!r) pc)).map (ws ++ ·))
-    | _, _ => some d.fault
-  | "IMNMX" | "VIMNMX" =>
-    -- `[V]IMNMX` of register pairs and of packed lanes (the 32-bit forms are the rule table's): the minimum
-    -- when P holds, else the maximum.
-    -- `IMNMX.S64|U64 Pu, Pv, Rd, a, b, P, Q` (sm_100 on): of register pairs, the minimum when P
-    -- holds. Pu, Pv and Q are PT and !PT in every listing seen; what they mean otherwise is unknown, so other forms fault.
-    if i.hasMod "S64" || i.hasMod "U64" then
-      let sink (n : Nat) (neg : Bool) : Bool := match d.o n with
-        | .reg ⟨f, 7⟩ m => (f == .p || f == .up) && m.not == neg | _ => false
-      if !(sink 0 false && sink 1 false && sink 6 true) then some d.fault else
-      let s64 := i.hasMod "S64"
-      some (res fun x l => do
-        let a ← src64 x.env x.v l (x.o 3); let b ← src64 x.env x.v l (x.o 4)
-        let lt := if s64 then a.toInt64 < b.toInt64 else a < b
-        wr64 (x.o 2) l (if (← x.p l 5) == lt then a else b))
-    else
-    -- `VIMNMX[.U32] Rd, PT, PT, a, b, P` (sm_100a): two predicate operands before
-    -- the sources, PT in every listing seen; what they mean otherwise is unknown, so other forms
-    -- fault.
-    let preds := (match d.o 1, d.o 2 with
-      | .reg ⟨.p, _⟩ _, .reg ⟨.p, _⟩ _ => true | _, _ => false)
-    let sinkPT (n : Nat) : Bool := match d.o n with
-      | .reg ⟨.p, 7⟩ m => !m.not | _ => false
-    if preds && !(sinkPT 1 && sinkPT 2) then some d.fault else
-    let k := if preds then 2 else 0
-    -- Packed forms (`VIMNMX.U16x2`, `.U8x4` from sm_120a): lane by lane, `w` bits each; `.RELU`
-    -- (PTX `min.relu`/`max.relu`) clamps each lane's result at zero.
-    let packed : Option (Nat × Bool) :=
-      if i.hasMod "U8x4" then some (8, false) else if i.hasMod "S8x4" then some (8, true)
-      else if i.hasMod "U16x2" then some (16, false) else if i.hasMod "S16x2" then some (16, true)
-      else none
-    let relu := i.hasMod "RELU"
-    if let some (w, sgn) := packed then
-      some (res fun x l => do
-        let a ← x.s l (1 + k); let b ← x.s l (2 + k)
-        let isMin ← x.p l (3 + k)
-        let lane (v : UInt32) (j : Nat) : Int :=
-          let u := ((v >>> (w * j).toUInt32).toNat) % 2 ^ w
-          if sgn && u ≥ 2 ^ (w - 1) then (u : Int) - 2 ^ w else u
-        let r := (List.range (32 / w)).foldl (fun acc j =>
-          let x := lane a j; let y := lane b j
-          let m := if isMin then min x y else max x y
-          let m := if relu then max 0 m else m
-          acc ||| (((m % 2 ^ w).toNat).toUInt32 <<< (w * j).toUInt32)) (0 : UInt32)
-        wr (x.o 0) l r)
-    else none
-  | "IDP" =>
-    -- `IDP.4A.{S8|U8}.{S8|U8} Rd, a, b, c` and `IDP.2A.{LO|HI}.{S16|U16}.{S8|U8} Rd, a, b, c`:
-    -- PTX `dp4a` and `dp2a` (§9.7.1.24–25).
-    let signed (n : Nat) := i.mods[n]?.any (·.startsWith "S")
-    if i.hasMod "4A" then some (res fun x l => do
-      wr (x.o 0) l (NV.PTX.Sem.Int.dp4a (signed 1) (signed 2) (← x.s l 1).toUInt64
-        (← x.s l 2).toUInt64 (← x.s l 3).toUInt64).toUInt32)
-    else if i.hasMod "2A" then some (res fun x l => do
-      wr (x.o 0) l (NV.PTX.Sem.Int.dp2a (signed 2) (signed 3) (i.hasMod "HI") (← x.s l 1).toUInt64
-        (← x.s l 2).toUInt64 (← x.s l 3).toUInt64).toUInt32)
-    else none
-  | "SEL" =>
-    -- `SEL.64` (sm_100 on): of register pairs (an immediate as written). (`SEL` is the rule table's.)
-    if !i.hasMod "64" then none else
-    let s64 (x : Issue) (l n : Nat) : Option UInt64 :=
-      match x.o n with | .imm b => some b | o => src64 x.env x.v l o
-    some (res fun x l => do
-      let a ← s64 x l 1; let b ← s64 x l 2
-      wr64 (x.o 0) l (if ← x.p l 3 then a else b))
   | "S2R" | "CS2R" | "CS2UR" =>
     -- `CS2R[.32]` reads a counter pair (or SRZ); `CS2UR[.32]` (sm_100 on) into uniform registers.
     let res := if op == "CS2UR" then d.res true else res

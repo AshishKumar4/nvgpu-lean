@@ -178,6 +178,11 @@ def val64(o):
     return f"U64({val(o)}, {hi(o)})"
 
 
+def val64w(o):
+    """`Rule.Src.wide`: `Exec.src64`, but an immediate whole, as written."""
+    return f"{o['v'] & 0xffffffffffffffff:#x}ull" if o["k"] == "imm" else val64(o)
+
+
 def pred(o):
     """`Exec.pred`."""
     if o["k"] != "reg":
@@ -701,15 +706,6 @@ def f_b2r(i):
     if len(ops) > 1:
         s += " " + wrP(ops[1], "(barResult != 0u)")
     return s
-
-
-@form("MOV", "UMOV")
-def f_mov(i):
-    # `MOV.64` (`MOV` is the rule table's).
-    ops = i["ops"]
-    if "64" not in i["mods"]:
-        raise Lift(f"MOV {i['mods']}")
-    return wr64(ops[0], val64(ops[1]))
 
 
 @form("S2R", "S2UR", "R2UR")
@@ -1523,40 +1519,6 @@ def f_i2f(i):
 
 
 
-@form("VIMNMX", "IMNMX")
-def f_vimnmx(i):
-    # `[V]IMNMX`'s packed forms (the 32-bit ones are the rule table's): the minimum when P holds, else the
-    # maximum. Packed forms (`.U16x2`, `.S16x2`, `.U8x4`, `.S8x4`) lane by lane; `.RELU` clamps each lane's
-    # result, or the word, at zero.
-    ops, mods = i["ops"], i["mods"]
-    packed = {"U16x2": (16, False), "S16x2": (16, True), "U8x4": (8, False), "S8x4": (8, True)}
-    if [m for m in mods if m not in ("U32", "S32", "RELU") and m not in packed]:
-        raise Lift(f"{i['op']} {mods}")
-    k = 2 if len(ops) == 6 else 0
-    if k and not (all(ops[j]["k"] == "reg" and ops[j]["r"]["f"] == "p" and ops[j]["r"]["i"] == 7 and not ops[j]["not"] for j in (1, 2))):
-        raise Lift("VIMNMX leading predicates other than PT")
-    relu = "RELU" in mods
-    lane = next((packed[m] for m in mods if m in packed), None)
-    if lane:
-        w, sgn = lane
-        t = ("int16_t" if w == 16 else "int8_t") if sgn else ("uint16_t" if w == 16 else "uint8_t")
-        lanes = 32 // w
-        parts = []
-        for j in range(lanes):
-            x, y = f"({t})(_a >> {w * j})", f"({t})(_b >> {w * j})"
-            m = f"(_p ? min((int32_t){x}, (int32_t){y}) : max((int32_t){x}, (int32_t){y}))"
-            if relu:
-                m = f"max(0, {m})"
-            parts.append(f"(((uint32_t){m} & {(1 << w) - 1}u) << {w * j})")
-        return (f"{{ const uint32_t _a = {val(ops[1 + k])}, _b = {val(ops[2 + k])}; const bool _p = {pred(ops[3 + k])}; "
-                f"{wr(ops[0], ' | '.join(parts))} }}")
-    raise Lift(f"{i['op']} {mods}: the 32-bit forms are the rule table's")
-
-
-
-
-
-
 @form("REDUX", "CREDUX")
 def f_redux(i):
     # `REDUX[.op][.S32] URd, Ra`: over the executing lanes (no operation named: AND); `CREDUX`,
@@ -2267,7 +2229,7 @@ def guard_holds(i, g):
     raise Lift(f"rule guard {k}")
 
 
-PLACE = re.compile(r"\{(s|t|hi|pair|p|pr|low8|mod|mod0):([^}]*)\}")
+PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low8|mod|mod0):([^}]*)\}")
 
 
 def rule_c(i, e):
@@ -2290,7 +2252,7 @@ def rule_c(i, e):
             # simulator never reads it, and the C never takes the branch.
             return "false" if k == "p" else "0u"
         o = ops[int(a)]
-        return {"s": val, "t": valN, "hi": hi, "pair": val64, "p": pred}[k](o)
+        return {"s": val, "t": valN, "hi": hi, "pair": val64, "wide": val64w, "p": pred}[k](o)
     return PLACE.sub(fill, e)
 
 

@@ -27,6 +27,8 @@ inductive Src where
   | hi (n : Nat)
   /-- `Exec.src64`: the operand's 64-bit pair, its modifiers applied to the pair. -/
   | pair (n : Nat)
+  /-- `pair`, but an immediate taken whole, as written (`MOV.64`'s and `SEL.64`'s). -/
+  | wide (n : Nat)
   /-- `Exec.pred`: a predicate operand, 0 or 1. -/
   | p (n : Nat)
   /-- The lane's predicates P0–P6 as bits 0–6 (a uniform form's UP0–UP6). -/
@@ -150,6 +152,7 @@ def s (n : Nat) : Ex := .src (.s n)
 def t (n : Nat) : Ex := .src (.t n)
 def hi (n : Nat) : Ex := .src (.hi n)
 def pair (n : Nat) : Ex := .src (.pair n)
+def wide (n : Nat) : Ex := .src (.wide n)
 def p (n : Nat) : Ex := .src (.p n)
 
 def not1 (a : Ex) : Ex := .xor a 1
@@ -164,14 +167,24 @@ def slt (a b : Ex) : Ex := .lt (.xor a 0x80000000) (.xor b 0x80000000)
 /-- `a < b`, signed when `signed` is 1. -/
 def lt32 (signed a b : Ex) : Ex := .ite signed (slt a b) (.lt a b)
 
-/-- `Exec.cmp signed op a b` for the instruction's first modifier `op`. -/
-def icmp (signed a b : Ex) : Ex :=
-  let lt := lt32 signed a b
-  let gt := lt32 signed b a
+/-- `a < b` of 64-bit words, signed when `signed` is 1 (the sign bits flipped). -/
+def lt64 (signed a b : Ex) : Ex :=
+  .ite signed (.lt (.xor a (.lit (2 ^ 63))) (.xor b (.lit (2 ^ 63)))) (.lt a b)
+
+/-- A `w`-bit word (`w < 32`) sign-extended to 32 bits. -/
+def sxTo32 (w : Nat) (a : Ex) : Ex := .low (.ite (.lt (.lit (2 ^ (w - 1) - 1)) a) (a + .lit (2 ^ 32 - 2 ^ w)) a) 32
+
+/-- The comparison the instruction's first modifier names, of `lt` (`Exec.cmp`). -/
+def icmpBy (lt : Ex → Ex → Ex) (a b : Ex) : Ex :=
+  let lt' := lt a b
+  let gt := lt b a
   let eq := Ex.eq a b
-  .ite (.mod0 "LT") lt <| .ite (.mod0 "LE") (not1 gt) <| .ite (.mod0 "GT") gt <|
-  .ite (.mod0 "GE") (not1 lt) <| .ite (.mod0 "EQ") eq <| .ite (.mod0 "NE") (not1 eq) <|
+  .ite (.mod0 "LT") lt' <| .ite (.mod0 "LE") (not1 gt) <| .ite (.mod0 "GT") gt <|
+  .ite (.mod0 "GE") (not1 lt') <| .ite (.mod0 "EQ") eq <| .ite (.mod0 "NE") (not1 eq) <|
   .ite (.mod0 "T") 1 0
+
+/-- `Exec.cmp signed op a b` for the instruction's first modifier `op`. -/
+def icmp (signed a b : Ex) : Ex := icmpBy (lt32 signed) a b
 
 /-- The predicate combination the instruction's `AND`, `OR` or `XOR` names (`Exec.boolOp`). -/
 def pbop (a b : Ex) : Ex :=
@@ -196,6 +209,39 @@ def mnmxCases : List Case :=
       lets := [.ite (.eq (p (3 + k)) (lt32 (not1 (.mod ["U32"])) (s (1 + k)) (s (2 + k)))) (s (1 + k)) (s (2 + k))],
       outs := [.r 0 (.ite (.and (.mod ["RELU"]) (.lt 0x7fffffff (.var 0))) 0 (.var 0))] }
 
+/-- `[V]IMNMX`'s packed forms (`.U8x4`, `.S8x4`, `.U16x2`, `.S16x2`, from sm_120a), with or without the two
+leading predicate operands: lane by lane, `w` bits each, the minimum when P holds, else the maximum; `.RELU` (PTX
+`min.relu`/`max.relu`) clamps a signed lane's result at zero. -/
+def packedMnmxCases : List Case :=
+  [("U8x4", 8, false), ("S8x4", 8, true), ("U16x2", 16, false), ("S16x2", 16, true)].flatMap fun (m, w, sgn) =>
+  [(false, 0), (true, 2)].map fun (preds, k) =>
+    let bias : Nat := 2 ^ (w - 1)
+    let lt (x y : Ex) : Ex := if sgn then .lt (.xor x (.lit bias)) (.xor y (.lit bias)) else .lt x y
+    let pick (j : Nat) : Ex :=
+      let x := Ex.low (.shr (s (1 + k)) (w * j)) w
+      let y := Ex.low (.shr (s (2 + k)) (w * j)) w
+      let r := Ex.ite (.eq (p (3 + k)) (lt x y)) x y
+      if sgn then .ite (.and (.mod ["RELU"]) (.lt (.lit (bias - 1)) r)) 0 r else r
+    { need := [m], forbid := ["S64", "U64"],
+      guards := if preds then [.pt 1 false, .pt 2 false] else [.isPred 1 false],
+      outs := [.r 0 ((List.range (32 / w)).tail.foldl (fun acc j => acc + .mul (pick j) (.lit (2 ^ (w * j)))) (pick 0))] }
+
+/-- `IDP.4A.{S8|U8}.{S8|U8} Rd, a, b, c` and `IDP.2A.{LO|HI}.{S16|U16}.{S8|U8} Rd, a, b, c` (PTX `dp4a`, `dp2a`,
+§9.7.1.24–25): c plus the products of a's lanes (bytes, or halves) and b's bytes (for `.2A`, the low two or, `.HI`,
+the high two), each lane extended by its type's sign, modulo 2^32. -/
+def idpCases : List Case :=
+  let lane (v : Ex) (w : Nat) (sg : Bool) (j : Nat) : Ex :=
+    let x := Ex.low (.shr v (w * j)) w
+    if sg then sxTo32 w x else x
+  let dot (terms : List (Ex × Ex)) : Ex := .low (terms.foldl (fun acc (x, y) => acc + .low (x * y) 32) (s 3)) 32
+  ([("S8", true), ("U8", false)].flatMap fun (ta, sa) => [("S8", true), ("U8", false)].map fun (tb, sb) =>
+    { need := ["4A"], guards := [.modAt 1 ta, .modAt 2 tb],
+      outs := [.r 0 (dot ((List.range 4).map fun j => (lane (s 1) 8 sa j, lane (s 2) 8 sb j)))] }) ++
+  ([("LO", 0), ("HI", 2)].flatMap fun (half, sel) => [("S16", true), ("U16", false)].flatMap fun (ta, sa) =>
+    [("S8", true), ("U8", false)].map fun (tb, sb) =>
+    { need := ["2A"], guards := [.modAt 1 half, .modAt 2 ta, .modAt 3 tb],
+      outs := [.r 0 (dot ((List.range 2).map fun j => (lane (s 1) 16 sa j, lane (s 2) 8 sb (sel + j))))] })
+
 /-- A 32-bit integer, signed (`signed`) or not, clamped to the `w`-bit type (signed `ds` or not), as the low `w`
 bits of its two's complement (`.SAT` conversions): biased by 2^31 to compare as naturals. -/
 def clampTo (signed ds : Bool) (w : Nat) (a : Ex) : Ex :=
@@ -218,7 +264,10 @@ def rules : List Rule := [
   { op := "MOV", uniform := true, cases := [
       -- `MOV Rd, a[, 0xf]`: the lane mask operand, when written, is all lanes'.
       { forbid := ["64"], guards := [.operands 2], outs := [.r 0 (s 1)] },
-      { forbid := ["64"], guards := [.operands 3, .imm 2 0xf], outs := [.r 0 (s 1)] }] },
+      { forbid := ["64"], guards := [.operands 3, .imm 2 0xf], outs := [.r 0 (s 1)] },
+      -- `MOV.64 Rd, a[, 0xf]` (sm_100 on): a register pair, or a 64-bit immediate as written.
+      { need := ["64"], guards := [.operands 2], outs := [.r64 0 (wide 1)] },
+      { need := ["64"], guards := [.operands 3, .imm 2 0xf], outs := [.r64 0 (wide 1)] }] },
   { op := "IMAD", uniform := true, cases :=
       -- `IMAD.WIDE[.U32][.X] Rd, [Pc,] a, b, c[, Pin]`: the 64-bit a·b + c (+ carry in) to the pair,
       -- the carry out of bit 63 to Pc.
@@ -301,7 +350,9 @@ def rules : List Rule := [
   { op := "PRMT", uniform := true, cases := [
       { guards := [.noMods], outs := [.r 0 (.prmt (s 1) (s 3) (s 2))] }] },
   { op := "SEL", uniform := true, cases := [
-      { forbid := ["64"], outs := [.r 0 (.ite (p 3) (s 1) (s 2))] }] },
+      { forbid := ["64"], outs := [.r 0 (.ite (p 3) (s 1) (s 2))] },
+      -- `SEL.64` (sm_100 on): of register pairs, or 64-bit immediates as written.
+      { need := ["64"], outs := [.r64 0 (.ite (p 3) (wide 1) (wide 2))] }] },
   { op := "ISETP", uniform := true, cases := [
       -- `ISETP.cmp[.U32].bop.EX Pd, Pq, a, b, Pc, Plow`: the high-word step of a 64-bit comparison whose
       -- low words' result is Plow: lt ∨ eq ∧ low for LT and LE, gt ∨ eq ∧ low for GT and GE.
@@ -320,6 +371,10 @@ def rules : List Rule := [
       { forbid := ["EX", "U64", "S64"],
         guards := [.mod0In ["LT", "LE", "GT", "GE", "EQ", "NE", "T", "F"], .modAny ["AND", "OR", "XOR"]],
         lets := [icmp (not1 (.mod ["U32"])) (s 2) (s 3)],
+        outs := [.p 0 (pbop (.var 0) (p 4)), .p 1 (pbop (not1 (.var 0)) (p 4))] },
+      -- `ISETP.cmp.{U64|S64}.bop Pd, Pq, a, b, Pc` (sm_100 on): one comparison of register pairs.
+      { guards := [.modAny ["U64", "S64"], .mod0In ["LT", "LE", "GT", "GE", "EQ", "NE"], .modAny ["AND", "OR", "XOR"]],
+        lets := [icmpBy (lt64 (.mod ["S64"])) (pair 2) (pair 3)],
         outs := [.p 0 (pbop (.var 0) (p 4)), .p 1 (pbop (not1 (.var 0)) (p 4))] }] },
   { op := "VIMNMX3", uniform := false, cases := [
       -- `VIMNMX3[.U32] Rd, a, b, c, P`: the minimum of a, b and c when P holds, else the maximum.
@@ -332,9 +387,14 @@ def rules : List Rule := [
         outs := [.r 0 (.ite (.and (.mod ["RELU"]) (.lt 0x7fffffff (.var 1))) 0 (.var 1))] }] },
   -- `[V]IMNMX[.U32][.RELU] Rd, [PT, PT,] a, b, P`: the minimum when P holds, else the maximum; `.RELU` clamps
   -- at 0. sm_100a's two predicate operands are PT in every listing seen; what they mean otherwise is unknown,
-  -- so other forms fault.
-  { op := "IMNMX", uniform := false, cases := mnmxCases },
-  { op := "VIMNMX", uniform := false, cases := mnmxCases },
+  -- so other forms fault. The packed forms are `packedMnmxCases`.
+  { op := "IMNMX", uniform := false, cases := mnmxCases ++ packedMnmxCases ++ [
+      -- `IMNMX.{S64|U64} Pu, Pv, Rd, a, b, P, Q` (sm_100 on): of register pairs, the minimum when P holds. Pu, Pv
+      -- and Q are PT and !PT in every listing seen; what they mean otherwise is unknown, so other forms fault.
+      { guards := [.modAny ["S64", "U64"], .pt 0 false, .pt 1 false, .pt 6 true],
+        outs := [.r64 2 (.ite (.eq (p 5) (lt64 (.mod ["S64"]) (pair 3) (pair 4))) (pair 3) (pair 4))] }] },
+  { op := "VIMNMX", uniform := false, cases := mnmxCases ++ packedMnmxCases },
+  { op := "IDP", uniform := false, cases := idpCases },
   { op := "SGXT", uniform := true, cases := [
       -- `SGXT[.U32] Rd, a, n`: the low n bits of a (n the low byte of the operand), sign- (or zero-)
       -- extended; n ≥ 32 keeps a.
@@ -515,7 +575,7 @@ def Case.compile (c : Case) (i : Instr) : Nat → Reader → Option (List Write)
 def Ex.widthIn (ws : Array Nat) : Ex → Nat
   | .src (.s _) | .src (.hi _) => 32
   | .src (.t _) => 33
-  | .src (.pair _) => 64
+  | .src (.pair _) | .src (.wide _) => 64
   | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
   | .src .pr => 7
   | .src (.low8 _) => 32
@@ -547,11 +607,12 @@ def cBin (w : Nat) (op a b : String) : String :=
   s!"(({cType w}){a} {op} ({cType w}){b})"
 
 /-- The expression as C, its value in `cType` of its width (bindings `_v0`… of the widths `ws`): operands
-are `{s:N}`, `{t:N}`, `{hi:N}`, `{pair:N}`, `{p:N}` and modifier tests `{mod:A,B}`, `{mod0:A}`, which the
+are `{s:N}`, `{t:N}`, `{hi:N}`, `{pair:N}`, `{wide:N}`, `{p:N}` and modifier tests `{mod:A,B}`, `{mod0:A}`, which the
 lifter fills (`tools/lift/lift.py`'s `rule_c`). -/
 def Ex.toC (ws : Array Nat) : Ex → String
   | .src (.s n) => s!"\{s:{n}}" | .src (.t n) => s!"\{t:{n}}" | .src (.hi n) => s!"\{hi:{n}}"
-  | .src (.pair n) => s!"\{pair:{n}}" | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
+  | .src (.pair n) => s!"\{pair:{n}}" | .src (.wide n) => s!"\{wide:{n}}"
+  | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
   | .src .pr => "{pr:}" | .src (.low8 n) => s!"\{low8:{n}}"
   | .lit v => cLit v
   | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"
