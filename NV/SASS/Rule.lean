@@ -3,7 +3,8 @@ import NV.SASS.Exec
 /-!
 # Integer forms as data
 
-The integer, logic and compare forms as one table (`rules`): per opcode, cases chosen by the
+The integer, logic and compare forms, and the binary32 forms exact on their words (select, minimum
+and maximum, compare), as one table (`rules`): per opcode, cases chosen by the
 instruction's modifiers and operand shapes, each a few results computed by expressions (`Ex`) over
 the instruction's operands. The simulator evaluates them (`NV.SASS.Sem`'s `decodeInt`, and
 `NV.SASS.Fast` compiled at decode); `lake exe lift-rules` prints the same cases as C for the lifter
@@ -35,6 +36,8 @@ inductive Src where
   | pr
   /-- `Exec.srcLow` of 8 bits: the byte the operand selects (`.B1`–`.B3`), or its low one. -/
   | low8 (n : Nat)
+  /-- `Float.src` with `0x80000000`: a binary32 word, its sign modifiers (`-`, `|…|`) on the sign bit. -/
+  | f (n : Nat)
   deriving Repr, BEq, Inhabited
 
 /-- An expression's value: a natural number (`Ex.eval`). -/
@@ -189,6 +192,40 @@ def icmp (signed a b : Ex) : Ex := icmpBy (lt32 signed) a b
 /-- The predicate combination the instruction's `AND`, `OR` or `XOR` names (`Exec.boolOp`). -/
 def pbop (a b : Ex) : Ex :=
   .ite (.mod ["AND"]) (.and a b) <| .ite (.mod ["OR"]) (.or a b) (.xor a b)
+
+/-! Binary32 words as naturals (`NV.Num` on `Format.f32`). -/
+
+def fsrc (n : Nat) : Ex := .src (.f n)
+
+/-- `Format.flush` when `ftz` is 1: a subnormal (exponent 0) to its signed zero. -/
+def flush32 (ftz a : Ex) : Ex := .ite (.and ftz (.eq (.and a 0x7f800000) 0)) (.and a 0x80000000) a
+
+/-- 1 when the word is a NaN. -/
+def nan32 (a : Ex) : Ex := .lt 0x7f800000 (.and a 0x7fffffff)
+
+/-- `Format.orderKey` of a non-NaN word plus 2^31: its order by value, `-0` below `+0` when `signedZero`. -/
+def key32 (signedZero : Bool) (a : Ex) : Ex :=
+  let m := Ex.and a 0x7fffffff
+  .ite (.lt 0x7fffffff a) (.sub (.lit (if signedZero then 2 ^ 31 - 1 else 2 ^ 31)) m) (m + .lit (2 ^ 31))
+
+/-- `NV.Num.min` (`isMin` 1) or `max` of flushed words: a NaN loses to a number unless `nanProp` (then, as two
+NaNs, the canonical NaN); `-0 < +0`. -/
+def fmnmx32 (isMin nanProp a b : Ex) : Ex :=
+  .ite (.and nanProp (.or (nan32 a) (nan32 b))) 0x7fffffff <|
+  .ite (.and (nan32 a) (nan32 b)) 0x7fffffff <|
+  .ite (nan32 a) b <| .ite (nan32 b) a <|
+  .ite (.eq isMin (.lt (key32 true a) (key32 true b))) a b
+
+/-- `NV.Num.cmp` for the instruction's first modifier (`Float.cmpOp`'s names; `T` true, `F` false), of
+`un` (either operand a NaN) and the operands' keys `x` and `y` (`key32 false`). -/
+def fcmp32 (un x y : Ex) : Ex :=
+  let ord (r : Ex) : Ex := .and (not1 un) r
+  let uno (r : Ex) : Ex := .or un r
+  let (eq, lt, gt) := (Ex.eq x y, Ex.lt x y, Ex.lt y x)
+  [("EQ", ord eq), ("NE", ord (not1 eq)), ("LT", ord lt), ("LE", ord (not1 gt)), ("GT", ord gt),
+   ("GE", ord (not1 lt)), ("EQU", uno eq), ("NEU", uno (not1 eq)), ("LTU", uno lt), ("LEU", uno (not1 gt)),
+   ("GTU", uno gt), ("GEU", uno (not1 lt)), ("NUM", not1 un), ("NAN", un), ("T", 1)].foldr
+    (fun (n, r) acc => .ite (.mod0 n) r acc) 0
 
 end Ex
 
@@ -448,6 +485,29 @@ def rules : List Rule := [
   { op := "R2P", uniform := false, cases := [
       -- `R2P PR, Ra, mask`: P0–P6 under the mask take Ra's bits (`Ra.B1`–`.B3`, that byte's).
       { outs := [.preds (s 2) (.src (.low8 1))] }] },
+  { op := "FSEL", uniform := false, cases := [
+      -- `FSEL Rd, a, b, P`: a when P holds, else b, the words as the sign modifiers leave them.
+      { outs := [.r 0 (.ite (p 3) (fsrc 1) (fsrc 2))] }] },
+  { op := "FMNMX", uniform := false, cases := [
+      -- `FMNMX[.FTZ][.NAN] Rd, a, b, P`: the minimum when P holds, else the maximum (`fmnmx32`), the inputs
+      -- flushed under `.FTZ`.
+      { lets := [flush32 (.mod ["FTZ"]) (fsrc 1), flush32 (.mod ["FTZ"]) (fsrc 2)],
+        outs := [.r 0 (fmnmx32 (p 3) (.mod ["NAN"]) (.var 0) (.var 1))] }] },
+  { op := "FMNMX3", uniform := false, cases := [
+      -- `FMNMX3[.FTZ][.NAN] Rd, a, b, c, P` (sm_100a): FMNMX of a and b, then of that and c (inferred;
+      -- tests/sass diff-cube).
+      { lets := [flush32 (.mod ["FTZ"]) (fsrc 1), flush32 (.mod ["FTZ"]) (fsrc 2), flush32 (.mod ["FTZ"]) (fsrc 3),
+                 fmnmx32 (p 4) (.mod ["NAN"]) (.var 0) (.var 1)],
+        outs := [.r 0 (fmnmx32 (p 4) (.mod ["NAN"]) (.var 3) (.var 2))] }] },
+  { op := "FSETP", uniform := false, cases := [
+      -- `FSETP.cmp.bop[.FTZ] Pd, Pq, a, b, Pc`: Pd = (a cmp b) bop Pc, Pq = ¬(a cmp b) bop Pc, the operands
+      -- flushed under `.FTZ` (as `ISETP`'s).
+      { guards := [.mod0In ["EQ", "NE", "LT", "LE", "GT", "GE", "EQU", "NEU", "LTU", "LEU", "GTU", "GEU", "NUM",
+                            "NAN", "T", "F"], .modAny ["AND", "OR", "XOR"]],
+        lets := [flush32 (.mod ["FTZ"]) (fsrc 2), flush32 (.mod ["FTZ"]) (fsrc 3),
+                 .or (nan32 (.var 0)) (nan32 (.var 1)), key32 false (.var 0), key32 false (.var 1),
+                 fcmp32 (.var 2) (.var 3) (.var 4)],
+        outs := [.p 0 (pbop (.var 5) (p 4)), .p 1 (pbop (not1 (.var 5)) (p 4))] }] },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
   { op := "FLO", uniform := true, cases := [
@@ -578,6 +638,7 @@ def Ex.widthIn (ws : Array Nat) : Ex → Nat
   | .src (.pair _) | .src (.wide _) => 64
   | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
   | .src .pr => 7
+  | .src (.f _) => 32
   | .src (.low8 _) => 32
   | .lit v => max 1 (Nat.log2 v + 1)
   | .var k => ws.getD k 128
@@ -613,7 +674,7 @@ def Ex.toC (ws : Array Nat) : Ex → String
   | .src (.s n) => s!"\{s:{n}}" | .src (.t n) => s!"\{t:{n}}" | .src (.hi n) => s!"\{hi:{n}}"
   | .src (.pair n) => s!"\{pair:{n}}" | .src (.wide n) => s!"\{wide:{n}}"
   | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
-  | .src .pr => "{pr:}" | .src (.low8 n) => s!"\{low8:{n}}"
+  | .src .pr => "{pr:}" | .src (.low8 n) => s!"\{low8:{n}}" | .src (.f n) => s!"\{f:{n}}"
   | .lit v => cLit v
   | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"
   | .mod0 n => s!"(\{mod0:{n}} ? 1u : 0u)"

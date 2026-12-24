@@ -142,7 +142,8 @@ def decodeInt (d : Dec) : Option Run :=
       | .p n => (x.p l n).map fun b => if b then 1 else 0
       | .pr => some ((List.range 7).foldl (fun acc b =>
           if (if u then x.v.getUP b else x.v.getP b l) then acc ||| (1 <<< b) else acc) 0)
-      | .low8 n => (x.low l n 8).map (·.toNat))
+      | .low8 n => (x.low l n 8).map (·.toNat)
+      | .f n => (Float.src x.env x.v l 0x80000000 (x.o n)).map (·.toNat))
   else
   match op with
   | "RPCMOV" =>
@@ -581,20 +582,6 @@ def decodeFloat (d : Dec) : Option Run :=
     else
       some <| d.res d.uniform fun x l => do
         wr (x.o 0) l (fin32 (NV.Num.fma f32 r ftz (← narrow x l 1) (← narrow x l 2) (← fs x l 3)))
-  | "FMNMX" =>
-    -- `FMNMX Rd, a, b, P`: the minimum when P holds, else the maximum (as `VIMNMX`).
-    let nanProp := i.hasMod "NAN"
-    some <| d.res d.uniform fun x l => do
-      let a ← fs x l 1; let b ← fs x l 2
-      wr (x.o 0) l (if ← x.p l 3 then NV.Num.min f32 ftz nanProp false a b
-        else NV.Num.max f32 ftz nanProp false a b).toUInt32
-  | "FMNMX3" =>
-    -- `FMNMX3 Rd, a, b, c, P` (sm_100a): FMNMX of the three, pairwise (inferred; tests/sass diff-cube).
-    let nanProp := i.hasMod "NAN"
-    some <| d.res d.uniform fun x l => do
-      let a ← fs x l 1; let b ← fs x l 2; let c ← fs x l 3
-      let f := if ← x.p l 4 then NV.Num.min f32 ftz nanProp false else NV.Num.max f32 ftz nanProp false
-      wr (x.o 0) l (f (f a b) c).toUInt32
   | "FCHK" =>
     -- `FCHK Pd, a, b`: whether a fast division of a / b may be inexact. NVIDIA does not document the condition; this is a conservative
     -- one (inferred): the fast path only for normal (or zero) a and normal b whose exponents and
@@ -659,13 +646,9 @@ def decodeFloat (d : Dec) : Option Run :=
       let m (a b : Nat) : Nat :=
         if isMin then NV.Num.min hf false nanProp false a b else NV.Num.max hf false nanProp false a b
       wr (x.o 0) l (packed (m (m ah bh) ch) (m (m al bl) cl))
-  | "FSEL" => some <| d.res d.uniform fun x l => do
-      let a ← Float.src x.env x.v l 0x80000000 (x.o 1); let b ← Float.src x.env x.v l 0x80000000 (x.o 2)
-      wr (x.o 0) l (if ← x.p l 3 then a else b)
-  | "FSETP" | "DSETP" =>
-    -- `FSETP.cmp.bop[.FTZ] Pd, Pq, a, b, Pc` (as `ISETP`).
-    let wide := i.opcode == "DSETP"
-    if wide && (i.mods[0]? == some "MIN" || i.mods[0]? == some "MAX") then
+  | "DSETP" =>
+    -- `DSETP.cmp.bop Pd, Pq, a, b, Pc` (as `ISETP`; `FSETP` is the rule table's).
+    if i.mods[0]? == some "MIN" || i.mods[0]? == some "MAX" then
       -- `DSETP.MIN|MAX.AND Pd, Pq, a, b, PT` (`min`/`max.f64` before sm_100): Pd selects a (the
       -- minimum or maximum; a NaN loses to a number; -0 is below +0), Pq = both are NaN (checked
       -- by tests/diff f64ops).
@@ -684,9 +667,7 @@ def decodeFloat (d : Dec) : Option Run :=
     match i.mods[0]?.bind Float.cmpOp, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
     | some c, some bop => some <| d.res d.uniform fun x l => do
         let rr ← match c with
-          | some c =>
-            if wide then (do let a ← f64 x l 2; let b ← f64 x l 3; pure (NV.Num.cmp .f64 c false a b))
-            else (do let a ← fs x l 2; let b ← fs x l 3; pure (NV.Num.cmp f32 c ftz a b))
+          | some c => do let a ← f64 x l 2; let b ← f64 x l 3; pure (NV.Num.cmp .f64 c false a b)
           | none => some (i.mods[0]? == some "T")
         let pc ← x.p l 4
         let ws ← wrP (x.o 0) l (← boolOp bop rr pc)

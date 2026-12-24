@@ -1017,47 +1017,6 @@ def f_fchk(i):
             f" {wrP(o[0], '!_fast')} }}")
 
 
-@form("FMNMX")
-def f_fmnmx(i):
-    # `FMNMX Rd, a, b, P`: the minimum when P holds, else the maximum; NaN-ignoring, -0 below +0
-    # (NV.Num.min/max, as fminf/fmaxf), inputs flushed under `.FTZ`.
-    # `.NAN`: a NaN operand gives the canonical NaN.
-    nan = "NAN" in i["mods"]
-    ftz = plain_float(i, ("FTZ", "NAN"))
-    o = i["ops"]
-    fl = (lambda x: f"flush32({x})") if ftz == "true" else (lambda x: x)
-    x, y = fl(fsrc(o[1])), fl(fsrc(o[2]))
-    e = (f"({pred(o[3])} ? __float_as_uint(fminf(__uint_as_float(_x), __uint_as_float(_y)))"
-         f" : __float_as_uint(fmaxf(__uint_as_float(_x), __uint_as_float(_y))))")
-    if nan:
-        e = f"(((_x & 0x7fffffffu) > 0x7f800000u || (_y & 0x7fffffffu) > 0x7f800000u) ? 0x7fffffffu : {e})"
-    return f"{{ const uint32_t _x = {x}, _y = {y}; {wr(o[0], e)} }}"
-
-
-@form("FMNMX3")
-def f_fmnmx3(i):
-    # `FMNMX3[.FTZ][.NAN] Rd, a, b, c, P` (sm_100a, `NV.SASS.Sem`): FMNMX of a and b, then of that
-    # and c, the minimum when P holds.
-    nan = "NAN" in i["mods"]
-    ftz = plain_float(i, ("FTZ", "NAN"))
-    o = i["ops"]
-    fl = (lambda x: f"flush32({x})") if ftz == "true" else (lambda x: x)
-    def two(x, y):
-        e = (f"(_p ? __float_as_uint(fminf(__uint_as_float({x}), __uint_as_float({y})))"
-             f" : __float_as_uint(fmaxf(__uint_as_float({x}), __uint_as_float({y}))))")
-        if nan:
-            e = f"((({x} & 0x7fffffffu) > 0x7f800000u || ({y} & 0x7fffffffu) > 0x7f800000u) ? 0x7fffffffu : {e})"
-        return e
-    return (f"{{ const bool _p = {pred(o[4])}; const uint32_t _x = {fl(fsrc(o[1]))}, _y = {fl(fsrc(o[2]))},"
-            f" _z = {fl(fsrc(o[3]))}; const uint32_t _w = {two('_x', '_y')}; {wr(o[0], two('_w', '_z'))} }}")
-
-
-@form("FSEL")
-def f_fsel(i):
-    o = i["ops"]
-    return wr(o[0], f"({pred(o[3])} ? {fsrc(o[1])} : {fsrc(o[2])})")
-
-
 @form("MUFU")
 def f_mufu(i):
     o = i["ops"]
@@ -1336,17 +1295,6 @@ FCMP = {"EQ": "_a == _b", "NE": "(_a != _b && !_u)", "LT": "_a < _b", "LE": "_a 
         "GT": "_a > _b", "GE": "_a >= _b", "EQU": "(_a == _b || _u)", "NEU": "(_a != _b)",
         "LTU": "(_a < _b || _u)", "LEU": "(_a <= _b || _u)", "GTU": "(_a > _b || _u)",
         "GEU": "(_a >= _b || _u)", "NUM": "!_u", "NAN": "_u", "T": "true", "F": "false"}
-
-
-@form("FSETP")
-def f_fsetp(i):
-    ops, mods = i["ops"], i["mods"]
-    fl = (lambda x: f"flush32({x})") if "FTZ" in mods else (lambda x: x)
-    c, bop = mods[0], next(m for m in mods if m in BOP)
-    o = BOP[bop]
-    return (f"{{ float _a = __uint_as_float({fl(fsrc(ops[2]))}), _b = __uint_as_float({fl(fsrc(ops[3]))});"
-            f" bool _u = isnan(_a) || isnan(_b); bool _r = {FCMP[c]}, _c = {pred(ops[4])}; "
-            + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
 @form("FSET")
@@ -2229,7 +2177,7 @@ def guard_holds(i, g):
     raise Lift(f"rule guard {k}")
 
 
-PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low8|mod|mod0):([^}]*)\}")
+PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low8|f|mod|mod0):([^}]*)\}")
 
 
 def rule_c(i, e):
@@ -2252,7 +2200,7 @@ def rule_c(i, e):
             # simulator never reads it, and the C never takes the branch.
             return "false" if k == "p" else "0u"
         o = ops[int(a)]
-        return {"s": val, "t": valN, "hi": hi, "pair": val64, "wide": val64w, "p": pred}[k](o)
+        return {"s": val, "t": valN, "hi": hi, "pair": val64, "wide": val64w, "p": pred, "f": fsrc}[k](o)
     return PLACE.sub(fill, e)
 
 
