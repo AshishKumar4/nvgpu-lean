@@ -22,7 +22,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: heldout
+  group: heldout-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   cell:
@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 7
       matrix:
         item: ${{ fromJSON(inputs.items) }}
     steps:
