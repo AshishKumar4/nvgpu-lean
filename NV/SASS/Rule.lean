@@ -396,26 +396,30 @@ def popc32 (v : Nat) : Nat := (List.range 32).countP fun b => (v >>> b) % 2 == 1
 def brev32 (v : Nat) : Nat := (List.range 32).foldl (fun acc b => if (v >>> b) % 2 == 1 then acc ||| (1 <<< (31 - b)) else acc) 0
 def msb32 (v : Nat) : Nat := ((List.range 32).reverse.find? fun b => (v >>> b) % 2 == 1).getD (2 ^ 32 - 1)
 
+/-- Two compiled values combined. -/
+def bin2 (op : Nat → Nat → Nat) (fa fb : Reader → Array Nat → Option Nat) : Reader → Array Nat → Option Nat :=
+  fun rd vs => do pure (op (← fa rd vs) (← fb rd vs))
+
 /-- An expression compiled for the instruction (its modifier tests fixed): from the lane's reader and
 the case's earlier bindings to the value. -/
-partial def Ex.compile (i : Instr) : Ex → (Reader → Array Nat → Option Nat)
+def Ex.compile (i : Instr) : Ex → (Reader → Array Nat → Option Nat)
   | .src s => fun rd _ => rd s
   | .lit v => fun _ _ => some v
   | .mod ns => let v := if ns.any i.hasMod then 1 else 0; fun _ _ => some v
   | .mod0 n => let v := if i.mods[0]? == some n then 1 else 0; fun _ _ => some v
   | .var k => fun _ vs => vs[k]?
-  | .add a b => bin (· + ·) a b
-  | .mul a b => bin (· * ·) a b
-  | .sub a b => bin (· - ·) a b
-  | .and a b => bin (· &&& ·) a b
-  | .or a b => bin (· ||| ·) a b
-  | .xor a b => bin (· ^^^ ·) a b
+  | .add a b => bin2 (· + ·) (a.compile i) (b.compile i)
+  | .mul a b => bin2 (· * ·) (a.compile i) (b.compile i)
+  | .sub a b => bin2 (· - ·) (a.compile i) (b.compile i)
+  | .and a b => bin2 (· &&& ·) (a.compile i) (b.compile i)
+  | .or a b => bin2 (· ||| ·) (a.compile i) (b.compile i)
+  | .xor a b => bin2 (· ^^^ ·) (a.compile i) (b.compile i)
   | .shr a k => let f := a.compile i; fun rd vs => (f rd vs).map (· >>> k)
-  | .shrBy a b => bin (fun x y => if y ≥ 64 then 0 else x >>> y) a b
+  | .shrBy a b => bin2 (fun x y => if y ≥ 64 then 0 else x >>> y) (a.compile i) (b.compile i)
   | .low a k => let f := a.compile i; fun rd vs => (f rd vs).map (· % 2 ^ k)
-  | .shlLow a b k => bin (fun x y => if y ≥ k then 0 else (x <<< y) % 2 ^ k) a b
-  | .lt a b => bin (fun x y => if x < y then 1 else 0) a b
-  | .eq a b => bin (fun x y => if x == y then 1 else 0) a b
+  | .shlLow a b k => bin2 (fun x y => if y ≥ k then 0 else (x <<< y) % 2 ^ k) (a.compile i) (b.compile i)
+  | .lt a b => bin2 (fun x y => if x < y then 1 else 0) (a.compile i) (b.compile i)
+  | .eq a b => bin2 (fun x y => if x == y then 1 else 0) (a.compile i) (b.compile i)
   | .ite c a b =>
     let fc := c.compile i; let fa := a.compile i; let fb := b.compile i
     fun rd vs => do if (← fc rd vs) != 0 then fa rd vs else fb rd vs
@@ -427,17 +431,14 @@ partial def Ex.compile (i : Instr) : Ex → (Reader → Array Nat → Option Nat
     let fa := a.compile i; let fb := b.compile i; let fs := sel.compile i
     fun rd vs => do pure (Exec.prmt (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
   | .shf left signed wide wrap hi lo hiw sh =>
-    let flag (e : Ex) : Bool := (e.compile i (fun _ => none) #[]).getD 0 != 0
-    let (l, sg, w, wp, h) := (flag left, flag signed, flag wide, flag wrap, flag hi)
+    let flag (f : Reader → Array Nat → Option Nat) : Bool := (f (fun _ => none) #[]).getD 0 != 0
+    let (l, sg, w, wp, h) := (flag (left.compile i), flag (signed.compile i), flag (wide.compile i),
+      flag (wrap.compile i), flag (hi.compile i))
     let fa := lo.compile i; let fb := hiw.compile i; let fs := sh.compile i
     fun rd vs => do pure (Exec.shf l sg w wp h (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
   | .popc a => let f := a.compile i; fun rd vs => (f rd vs).map popc32
   | .brev a => let f := a.compile i; fun rd vs => (f rd vs).map brev32
   | .msb a => let f := a.compile i; fun rd vs => (f rd vs).map msb32
-where
-  bin (op : Nat → Nat → Nat) (a b : Ex) : Reader → Array Nat → Option Nat :=
-    let fa := a.compile i; let fb := b.compile i
-    fun rd vs => do pure (op (← fa rd vs) (← fb rd vs))
 
 /-- A case compiled for the instruction: from the lane's reader to its writes. -/
 def Case.compile (c : Case) (i : Instr) : Nat → Reader → Option (List Write) :=
@@ -484,22 +485,26 @@ def cLit (v : Nat) : String :=
   if v < 2 ^ 32 then s!"{v}u" else if v < 2 ^ 64 then s!"{v}ull"
   else s!"((unsigned __int128){v / 2 ^ 64}ull << 64 | {v % 2 ^ 64}ull)"
 
+/-- A binary operation as C, in the type of its value's width `w`. -/
+def cBin (w : Nat) (op a b : String) : String :=
+  s!"(({cType w}){a} {op} ({cType w}){b})"
+
 /-- The expression as C, its value in `cType` of its width (bindings `_v0`… of the widths `ws`): operands
 are `{s:N}`, `{t:N}`, `{hi:N}`, `{pair:N}`, `{p:N}` and modifier tests `{mod:A,B}`, `{mod0:A}`, which the
-lifter fills (`tools/lift/lift.py`'s `rule_form`). -/
-partial def Ex.toC (ws : Array Nat) : Ex → String
+lifter fills (`tools/lift/lift.py`'s `rule_c`). -/
+def Ex.toC (ws : Array Nat) : Ex → String
   | .src (.s n) => s!"\{s:{n}}" | .src (.t n) => s!"\{t:{n}}" | .src (.hi n) => s!"\{hi:{n}}"
   | .src (.pair n) => s!"\{pair:{n}}" | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
   | .lit v => cLit v
   | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"
   | .mod0 n => s!"(\{mod0:{n}} ? 1u : 0u)"
   | .var k => s!"_v{k}"
-  | e@(.add a b) => bin e "+" a b
-  | e@(.mul a b) => bin e "*" a b
-  | e@(.sub a b) => bin e "-" a b
-  | e@(.and a b) => bin e "&" a b
-  | e@(.or a b) => bin e "|" a b
-  | e@(.xor a b) => bin e "^" a b
+  | e@(.add a b) => cBin (e.widthIn ws) "+" (a.toC ws) (b.toC ws)
+  | e@(.mul a b) => cBin (e.widthIn ws) "*" (a.toC ws) (b.toC ws)
+  | e@(.sub a b) => cBin (e.widthIn ws) "-" (a.toC ws) (b.toC ws)
+  | e@(.and a b) => cBin (e.widthIn ws) "&" (a.toC ws) (b.toC ws)
+  | e@(.or a b) => cBin (e.widthIn ws) "|" (a.toC ws) (b.toC ws)
+  | e@(.xor a b) => cBin (e.widthIn ws) "^" (a.toC ws) (b.toC ws)
   | e@(.shr a k) => s!"(({cType (e.widthIn ws)})({a.toC ws} >> {k}))"
   | .shrBy a b =>
     let t := cType (a.widthIn ws)
@@ -508,8 +513,12 @@ partial def Ex.toC (ws : Array Nat) : Ex → String
   | .shlLow a b k =>
       let t := cType (k + 64)
       s!"({b.toC ws} >= {k}u ? ({cType k})0 : ({cType k})((({t}){a.toC ws} << {b.toC ws}) & {cLit (2 ^ k - 1)}))"
-  | .lt a b => s!"(({wide a b}){a.toC ws} < ({wide a b}){b.toC ws} ? 1u : 0u)"
-  | .eq a b => s!"(({wide a b}){a.toC ws} == ({wide a b}){b.toC ws} ? 1u : 0u)"
+  | .lt a b =>
+    let t := cType (max (a.widthIn ws) (b.widthIn ws))
+    s!"(({t}){a.toC ws} < ({t}){b.toC ws} ? 1u : 0u)"
+  | .eq a b =>
+    let t := cType (max (a.widthIn ws) (b.widthIn ws))
+    s!"(({t}){a.toC ws} == ({t}){b.toC ws} ? 1u : 0u)"
   | e@(.ite c a b) =>
     let t := cType (e.widthIn ws)
     s!"({c.toC ws} ? ({t}){a.toC ws} : ({t}){b.toC ws})"
@@ -521,10 +530,5 @@ partial def Ex.toC (ws : Array Nat) : Ex → String
   | .popc a => s!"(uint32_t)__popc((uint32_t){a.toC ws})"
   | .brev a => s!"__brev((uint32_t){a.toC ws})"
   | .msb a => s!"(((uint32_t){a.toC ws}) == 0u ? 0xffffffffu : 31u - (uint32_t)__clz((uint32_t){a.toC ws}))"
-where
-  wide (a b : Ex) : String := cType (max (a.widthIn ws) (b.widthIn ws))
-  bin (e : Ex) (op : String) (a b : Ex) : String :=
-    let t := cType (e.widthIn ws)
-    s!"(({t}){a.toC ws} {op} ({t}){b.toC ws})"
 
 end NV.SASS.Rule

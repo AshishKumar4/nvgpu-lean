@@ -56,6 +56,9 @@ def rtxPro6000 : Params := {
     l2LatencyRefMHz := inferred assumedMHz "rtxpro-whitepaper" "Table 1: boost clock 2617 MHz (workstation)"
       ""
     dramTurnaroundPs := onPart "H100 SXM5" Hopper.dramTurnaroundPs
+    -- GDDR7's banks unmeasured: a read waits on none.
+    dramBanks := inferred 0 "meas" "" "GDDR7's banks unmeasured: a read waits on no bank"
+    dramBankPs := Hopper.dramBankPs
     sectorBytes := Hopper.sectorBytes
     lineBytes := Hopper.lineBytes
     l1SmemBytes, smemCarveoutsKB, smemLatency, l1HitLatency
