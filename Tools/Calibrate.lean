@@ -1506,6 +1506,9 @@ def cases : List Case :=
   loadsweepCases "a100-sxm4-40gb" "a100-40" 108 1095 (some 1410) ++ rwsweepCases "a100-sxm4-40gb" "a100-40" 108 1095 ++
   bwLoadlatCases "h100" 132 "h100-sxm5" (some 1980) ++ loadsweepCases "h100-sxm5" "h100" 132 1980 ++
   rwsweepCases "h100-sxm5" "h100" 132 1980 ++
+  -- The same benches on Modal's GPUs (2026-12-24, clocks unlocked: each part at its boost clock), B300's first.
+  rwsweepCases "a100-sxm4-40gb/modal" "a100-40" 108 1410 ++ rwsweepCases "h100-sxm5/modal" "h100" 132 1980 ++
+  rwsweepCases "b300/modal" "b300" 148 2032 ++
   -- DRAM's sustained rate by mix (`dram.cu`), each part at its boost clock (the benches ran unlocked).
   dramCases "b200" "b200" 148 1965 ++ dramCases "h100-sxm5" "h100" 132 1980 ++ dramCases "gh200" "gh200" 132 1980 ++
   dramCases "a100-sxm4-40gb" "a100-40" 108 1410 ++

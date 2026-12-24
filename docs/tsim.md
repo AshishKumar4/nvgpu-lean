@@ -1,0 +1,38 @@
+# tsim: the engine's timing in C++
+
+`tools/tsim` times a launch as `NV.Core.Engine` does, in C++, from a recording of the launch's functional run.
+Lean stays the one source of what instructions do and of every parameter: the recording carries the part's derived
+configuration (`Memory.Config`, the engine's `Params`), each instruction's static timing facts, and each warp's
+issues with what they asked of the machine (requests' lanes and addresses, synchronizing operations, asynchronous
+operations expanded as the async units time them). tsim decides only when things happen.
+
+## Using it
+
+- `lake exe sim SPEC --tsim DIR` records each launch of a spec (`DIR/N.tsim`); `tsim DIR/*.tsim` prints their reports
+  as `lake exe sim` prints the timed engine's.
+- On the emulated device, `NVGPU_LEAN_TSIM=$NVGPU_LEAN_HOME/bin/tsim` times every timed launch with tsim
+  (`NV.Core.TsimRun`): the launch runs functionally and recorded, its machine (caches, L2 tags, clock) goes with
+  the recording, and the machine after it and the counters come back. `NVGPU_LEAN_TSIM_CHECK=1` also times it in
+  the engine and compares the two reports (`tsim check: identical`); `NVGPU_LEAN_TSIM_KEEP=DIR` keeps the
+  recordings. `validation/heldout/run.sh` takes `TSIM=1`, `TSIM_CHECK=1`, `TSIM_KEEP=DIR`.
+- `tsim --set config.NAME=N --set params.NAME=N ...` times one recording with a configuration number changed: a
+  what-if in seconds. A change that holds is then made in the Lean parameters, where it belongs.
+
+## What is checked
+
+The `tsim` CI row records example launches and compares tsim's report with the timed engine's line for line
+(cycles, SMs active, instructions, memory traffic, stalls). The must-match cases fail the row; the tracked ones are
+reported. As of 74f5c031: axpy, reduce, welford, barred, barwg, control, skipbranch, mma_sync, popc_hist, special,
+min3 on H100, A100 and B300; TMA + wgmma (gemm_tma_wgmma), clusters (cluster_dsmem), tcgen05 MMA (tcgen05_gemm) and
+a fence waiting for bulk copies (fence_copies) on B200/H100: identical.
+
+## What it cannot replay
+
+tsim replays the recorded run's control flow. Where a warp's path depends on how other warps' operations interleave
+in time, the path the timing takes may not be the recorded one:
+
+- `try_wait` spins: handled. A wait the timing answers otherwise than the recording gets its path made through
+  the spin loop (branches on the wait's predicate, sleeps, retries) until it meets the recording's again.
+- An atomic whose value steers control flow (the last CTA to finish sums the partials, a work queue): not
+  replayable; `reduce_grid` is the example. Such a kernel times the recorded path.
+- A warp reading the clock or `%smid` into control flow or addresses: the recorded values.
