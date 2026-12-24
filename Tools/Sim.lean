@@ -70,6 +70,8 @@ def main (args : List String) : IO UInt32 := do
       -- `--unchecked`: the request machine does not check the SMs' shared-memory requests
       -- (`Memory.Config.checked`).
       (checked := !args.contains "--unchecked")
+      -- `--tsim DIR`: each launch run functionally, its replay file for `tools/tsim` written there.
+      (tsimDir := ((args.dropWhile (· != "--tsim")).drop 1).head?.map System.FilePath.mk)
       (dumpAt := match args.dropWhile (· != "--dump-at") with
         | _ :: v :: _ => offset? v
         | _ => none) with

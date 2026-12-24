@@ -169,7 +169,8 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
     (trace : Bool := false) (dumpAt : Option Nat := none)
     (recordTrace : Bool := false) (functional : Bool := false) (races : Bool := false)
     (prepare : Memory → Memory := id) (exportDir : Option System.FilePath := none)
-    (workers : Nat := 0) (untilCycle : Option Nat := none) (spans : Bool := false) (checked : Bool := true) :
+    (workers : Nat := 0) (untilCycle : Option Nat := none) (spans : Bool := false) (checked : Bool := true)
+    (tsimDir : Option System.FilePath := none) :
     IO (Except String Run) := do
   let work ← IO.FS.createTempDir
   let mut listings : Array (String × Array SASS.Kernel) := #[]
@@ -191,8 +192,13 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
     let l ← match exportDir with
       | some d => exportLaunch p (d / toString n) l
       | none => pure l
+    -- `tsimDir`: each launch run functionally for `tools/tsim`, its file `N.tsim` there (`NV.Core.Tsim`).
     let r ← runOnIO p (if fresh then Machine.fresh p else m)
-      { l with trace, dumpAt, recordTrace, functional, races, workers, untilCycle, spans, checked }
+      { l with trace, dumpAt, recordTrace, races, workers, untilCycle, spans, checked,
+               functional := functional || tsimDir.isSome, tsim := tsimDir.isSome }
+    if let (some d, .ok (_, res)) := (tsimDir, r) then
+      IO.FS.createDirAll d
+      IO.FS.writeBinFile (d / s!"{n}.tsim") res.tsim
     if let (some d, .ok (_, res)) := (exportDir, r) then
       IO.FS.writeBinFile (d / toString n / "final.bin") (storeBytes res.global)
       IO.FS.writeFile (d / toString n / "final.txt") s!"finalBase {res.global.base.toNat}\nfinalSize {res.global.size}\n"

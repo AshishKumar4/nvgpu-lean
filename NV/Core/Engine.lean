@@ -6,6 +6,7 @@ import NV.Core.Port
 import NV.SASS.Sem
 import NV.SASS.Footprint
 import NV.Core.Pending
+import NV.Core.Tsim
 import NV.Memory.Atomic
 import NV.Memory.Events
 import NV.Machine.Trace
@@ -82,6 +83,8 @@ where a run goes wrong. -/
   /-- Record each warp's trace (`Result.traces`), which `NV.Formal.Trace.check` replays against the
   program semantics. -/
   recordTrace : Bool := false
+  /-- With `functional`: record each warp's issues for `tools/tsim` (`Result.tsim`, `NV.Core.Tsim`). -/
+  tsim : Bool := false
   /-- Check the threads of each CTA for data races on shared and global memory
   (`NV.Core.Memory.RaceCheck`; `Result.races`). -/
   races : Bool := false
@@ -259,6 +262,8 @@ structure Result where
   races : Array String := #[]
   /-- Each warp's trace, CTA by CTA, when the launch records them. -/
   traces : Array WarpTrace := #[]
+  /-- With `Launch.tsim`: the file `tools/tsim` replays (`NV.Core.Tsim.file`). -/
+  tsim : ByteArray := ByteArray.empty
   /-- The cycle the launch was stopped at (`Launch.untilCycle`) with work left, if it was: its
   memory is then what the work had done by that cycle. -/
   stoppedAt : Option Nat := none
@@ -947,6 +952,8 @@ private structure St where
   atoms : Array (Nat × Nat × Req) := #[]
   /-- CTAs that finished this quantum (SM, CTA slot), for the master's directory. -/
   exited : Array (Nat × Nat) := #[]
+  /-- With `Launch.tsim`: per warp key, its CTA and warp index, its issues and their records. -/
+  tsimEvs : Std.HashMap Nat (Nat × Nat × Nat × ByteArray) := {}
   deriving Inhabited
 
 /-- Place CTA `id` on SM `si`, its warps ready at `start`: the SM and the memory system after. A
@@ -1026,6 +1033,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
   let mut landedIds := st.landedIds
   let mut atoms := st.atoms
   let mut finished := st.exited
+  let mut tsimEvs := st.tsimEvs
   let tkey (c : Ctx) : Nat := ctaLinear c * nWarps + c.warp
   -- The next cycle at which anything can happen.
   let mut tn : Option Nat := wbs.minKey?
@@ -1038,7 +1046,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
   -- would keep `st` and so every field alive through the step, and each change to the SM's record
   -- or its memory side would copy them, with everything kept of the launch.
   let unchanged : St :=
-    { phases, sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms, exited := finished }
+    { phases, sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms, exited := finished, tsimEvs := tsimEvs }
   let some tNext := tn | return .ok (unchanged, false)
   if tNext ≥ stop then return .ok (unchanged, false)
   if tNext ≥ t + never then
@@ -1394,6 +1402,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       s := s0
       let on := guarded ins w m
       let ex := (ops[pc]!).run env w m
+      -- `tools/tsim`'s record of the issue (`NV.Core.Tsim`): what the effect asks, from the warp as it is now.
+      let asked : Option Tsim.Asked := if !l.tsim then none else some <| match ex with
+        | .next _ => .next | .reg .. => .reg | .mem req w' _ => .mem (req w') | .sync op _ => .sync op
+        | .collect (.barRed id cnt _) .. => .barRed id cnt | .collect .. => .next | .async .. => .async
+        | .exit | .fault _ => .exit
+      let mut tryWaitTrue := false
       -- The functional mode: results, requests and asynchronous operations complete now.
       let mut ex := ex
       let mut atomWb : Option (Resp → Warp → Warp) := none
@@ -1429,6 +1443,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             match (perform r).run m0 with
             | .ok (resp, m') =>
               mem := m'
+              if ins.opcode == "SYNCS" && ins.hasMod "TRYWAIT" then tryWaitTrue := resp.any (· != 0)
               ex := .next (wb resp w)
             | .error e => return .error s!"{ins.opcode} at pc {ins.pc}: {e}"
         | .async op w wb =>
@@ -1444,6 +1459,18 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         | .sync (.fence ..) w | .sync (.proxyFence _) w | .sync .aliasFence w
         | .sync (.asyncCommit _) w => ex := .next w
         | _ => pure ()
+      if let some a := asked then
+        let line := (constIndexed[pc]!).map fun (_, r, off) => ((w.getUR r).toNat + off).toNat / constLine
+        let sleepNs : Option Nat := if ins.opcode != "NANOSLEEP" then none else
+          let lane := (List.range 32).find? (fun i => (w.live >>> i.toUInt32) &&& 1 == 1) |>.getD 0
+          some (match ins.operands[0]? with
+            | some (NV.SASS.Operand.imm v) => v.toNat
+            | some (NV.SASS.Operand.reg ⟨.r, r⟩ _) => (w.getR r lane).toNat
+            | _ => 0)
+        let key := tkey s.env.ctx
+        let (cta, wi, count, evs) := (tsimEvs.get? key).getD (ctaLinear s.env.ctx, s.env.ctx.warp, 0, ByteArray.empty)
+        tsimEvs := tsimEvs.insert key (cta, wi, count + 1,
+          Tsim.event evs pc m.toNat on.toNat a tryWaitTrue line sleepNs)
       let isMem := match ex with | .mem .. => true | _ => false
       let viaMio := match ex with | .mem .. | .async .. => true | _ => false
       -- Asynchronous MMAs chain on their accumulators in the tensor unit, in issue order: one
@@ -1878,7 +1905,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
     sm := { sm with next := if issued then t + 1 else wake }
     sms := sms.set! si sm
   let final : St :=
-    { phases, sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms, exited := finished }
+    { phases, sms := sms, mem := mem, memWbs := memWbs, wbs := wbs, printfOut := printfOut, asyncU := asyncU, outs := outs, doneCtas := doneCtas, c := c, t := t, hazards := hazards, clusterLog := clusterLog, reserved := reserved, placed := placed, traces := traces, landedIds := landedIds, atoms := atoms, exited := finished, tsimEvs := tsimEvs }
   return .ok (final, true)
 
 /-- Phase A of a quantum for SMs `ids`, one after another on one copy of the SMs and the memory
@@ -2598,8 +2625,10 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let mut printfOut : Array PrintfRecord := #[]
   let mut hazards : Array String := #[]
   let mut traces : Std.HashMap Nat WarpTrace := {}
+  let mut tsimEvs : Std.HashMap Nat (Nat × Nat × Nat × ByteArray) := {}
   for r in runs do
     c := c.merge r.c
+    tsimEvs := r.tsimEvs.fold (fun acc key v => acc.insert key v) tsimEvs
     printfOut := printfOut ++ r.printfOut
     hazards := hazards ++ r.hazards
     traces := r.traces.fold (fun acc key wt => acc.insert key wt) traces
@@ -2709,7 +2738,20 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     return races
   return .ok (machine, { global := mem.global, counters := c, printf := printfOut, hazards, races,
                          stoppedAt := stopped,
-                         traces := (traces.toArray.qsort (·.1 < ·.1)).map (·.2) })
+                         traces := (traces.toArray.qsort (·.1 < ·.1)).map (·.2),
+                         tsim := if !l.tsim then ByteArray.empty else
+                           let launch := Lean.Json.mkObj [
+                             ("grid", Lean.toJson [gx, gy, gz]), ("block", Lean.toJson [bx, by_, bz]),
+                             ("cluster", Lean.toJson [cx, cy, cz]), ("threads", Lean.toJson threads),
+                             ("ctasPerSM", Lean.toJson ctasPerSM), ("ctaBytes", Lean.toJson ctaBytes),
+                             ("codeBase", Lean.toJson l.codeBase), ("codeLines", Lean.toJson codeLines),
+                             ("firstLoad", Lean.toJson firstLoad), ("paramAddr", Lean.toJson paramAddr.toNat),
+                             ("paramBytes", Lean.toJson l.params.size), ("clock", Lean.toJson kit.codeEpoch)]
+                           let json := Lean.Json.mkObj [("config", Tsim.config memCfg), ("params", Tsim.params p),
+                             ("launch", launch)]
+                           let statics := (Array.range k.code.size).map fun i =>
+                             Tsim.static ByteArray.empty p k.code[i]! fps[i]! sources[i]! constRefs[i]! constIndexed[i]!
+                           Tsim.file json statics ((tsimEvs.toArray.qsort (·.1 < ·.1)).map (·.2)) })
 
 /-- Run the launch on a machine in a given state, to completion: the machine after it, and the
 launch's result. SMs run their quanta one after another (`runOnIO` runs them in parallel; the
