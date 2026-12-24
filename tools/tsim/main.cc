@@ -7,7 +7,7 @@
 //   `--counters FILE`: the last launch's counters as JSON (`NV.Core.TsimRun.countersOf`); `--machine-out FILE`:
 //   the machine after the last launch.
 //   `--set SECTION.NAME=N` (repeatable): a number of the recording's configuration changed (`config.dramBanks=32`,
-//   `params.barrierCycles=20`): what-if timing on one recording, a derived value set directly; the Lean
+//   `params.barrierCycles=20`, `timing.FFMA.latency=5`): what-if timing on one recording, a derived value set directly; the Lean
 //   parameters stay the source of truth.
 #include <cstdio>
 #include <cstring>

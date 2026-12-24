@@ -315,6 +315,7 @@ struct Machine {
 class Engine {
  public:
   const Trace& tr;
+  std::vector<Static> code;  // the recording's instructions, timing sets applied
   Json j;
   Params p;
   AsyncParams ap;
@@ -337,10 +338,12 @@ class Engine {
   std::vector<St> runs;
   u64 quantum = 1, memStart = 0;
 
-  // The recording's JSON with `sets` applied: "config.NAME=N" or "params.NAME=N", a number for a number field.
+  // The recording's JSON with `sets` applied: "config.NAME=N" or "params.NAME=N", a number for a number field
+  // ("timing.OPCODE.FIELD=N" sets go to the instructions, `withTiming`).
   static Json withSets(const std::string& text, const std::vector<std::string>& sets) {
     Json j = Json::parse(text);
     for (auto& s : sets) {
+      if (s.rfind("timing.", 0) == 0) continue;
       auto dot = s.find('.'), eq = s.find('=');
       if (dot == std::string::npos || eq == std::string::npos || eq < dot) throw std::runtime_error("--set " + s + ": not SECTION.NAME=N");
       Json& sec = j.o.at(s.substr(0, dot));
@@ -351,8 +354,34 @@ class Engine {
     return j;
   }
 
+  // The instructions with "timing.OPCODE.FIELD=N" sets applied: FIELD latency, interval, readRelease, lateRead or
+  // holds, for every instruction of that opcode with a timing class.
+  static std::vector<Static> withTiming(const std::vector<Static>& code, const std::vector<std::string>& sets) {
+    std::vector<Static> out = code;
+    for (auto& s : sets) {
+      if (s.rfind("timing.", 0) != 0) continue;
+      auto d1 = s.find('.', 7), eq = s.find('=');
+      if (d1 == std::string::npos || eq == std::string::npos || eq < d1) throw std::runtime_error("--set " + s + ": not timing.OPCODE.FIELD=N");
+      std::string op = s.substr(7, d1 - 7), field = s.substr(d1 + 1, eq - d1 - 1);
+      uint32_t v = (uint32_t)std::stoul(s.substr(eq + 1));
+      bool any = false;
+      for (auto& in : out) {
+        if (in.opcode != op || !in.hasTiming) continue;
+        any = true;
+        if (field == "latency") in.latency = v;
+        else if (field == "interval") in.interval = v;
+        else if (field == "readRelease") in.readRelease = v;
+        else if (field == "lateRead") in.lateRead = v;
+        else if (field == "holds") in.holds = v != 0;
+        else throw std::runtime_error("--set " + s + ": no such timing field");
+      }
+      if (!any) throw std::runtime_error("--set " + s + ": no instruction of that opcode");
+    }
+    return out;
+  }
+
   Engine(const Trace& tr, const std::vector<std::string>& sets = {})
-      : tr(tr), j(withSets(tr.json, sets)), p(j["params"]), ap(j["params"]), cfg(j["config"]) {
+      : tr(tr), code(withTiming(tr.code, sets)), j(withSets(tr.json, sets)), p(j["params"]), ap(j["params"]), cfg(j["config"]) {
     const Json& l = j["launch"];
     gx = l["grid"][0].num(); gy = l["grid"][1].num(); gz = l["grid"][2].num();
     cx = l["cluster"][0].num(); cy = l["cluster"][1].num(); cz = l["cluster"][2].num();
@@ -394,7 +423,7 @@ class Engine {
     return x % cx + cx * (y % cy + cy * (z % cz));
   }
 
-  const Static& ins(u64 pc) const { return tr.code.at(pc); }
+  const Static& ins(u64 pc) const { return code.at(pc); }
 
   // ---- the memory system's glue (NV.Core.Memory's MemSys), serial ----
   bool memNextSm(u64 si, u64& t) const { return smem[si].next(t); }
@@ -625,7 +654,7 @@ class Engine {
             s.synth = std::move(out);
             return;
           }
-      if (pc >= tr.code.size()) break;
+      if (pc >= code.size()) break;
       const Static& in = ins(pc);
       Event ev;
       ev.pc = (uint32_t)pc; ev.m = tw.m; ev.on = tw.m; ev.kind = Kind::next;
@@ -672,7 +701,7 @@ class Engine {
     }
     throw std::runtime_error("tsim: a try_wait's spin at code index " + std::to_string(tw.pc) +
                              " leaves the recorded path at " + std::to_string(pc) + " (" +
-                             (pc < tr.code.size() ? ins(pc).opcode : std::string("?")) + ")");
+                             (pc < code.size() ? ins(pc).opcode : std::string("?")) + ")");
   }
 
   // ---- pass: one step of SM `focus` before `stop` ----
@@ -1315,7 +1344,7 @@ class Engine {
     epoch = machine.clock;
     u64 ctaCount = gx * gy * gz;
     bool clustered = csize > 1;
-    for (auto& s : tr.code) clustered = clustered || s.opcode.rfind("UCGABAR", 0) == 0;
+    for (auto& s : code) clustered = clustered || s.opcode.rfind("UCGABAR", 0) == 0;
     std::vector<u64> gpcSize = p.gpcSMs, gpcStart;
     u64 acc = 0;
     for (u64 n : gpcSize) { gpcStart.push_back(acc); acc += n; }
