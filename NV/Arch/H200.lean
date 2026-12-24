@@ -47,7 +47,7 @@ def h200 : Params := {
     dsmemLatency, l2Partitions, l2NearHitLatency, l2FarHitLatency, mioQueueDepth, lsuInterval,
     addressInterval, storeRegCycles, l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates,
     l2Ways, l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, xbarBytesPerCycle, gpcLinkBytesPerCycle, xbarWriteBytesPerCycle, xbarRedBytesPerCycle, dsmemBytesPerCycle, smemCarveoutsKB,
-    l2FarBytesPerCycle, smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs
+    l2FarBytesPerCycle, smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramBanks, dramBankPs
     dramChannels := inferred 94 "meas-h200" ""
       ""
     l2RedF32BytesPerSec := meas 3463500000000 ""

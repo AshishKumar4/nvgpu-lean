@@ -192,10 +192,6 @@ def l2SliceBytesPerCycle : Fact Nat :=
   inferred 36 "meas-a100" ""
     "" (some "A100 SXM4 40GB")
 
-def dramLatencyPcie : Fact Nat :=
-  pub 466 "luo2024" "Table IV: global memory 466.3 cycles" "A100 PCIe"
-    ""
-
 def tensorFma16 : Fact Nat :=
   doc 1024 "a100-whitepaper" "Table 1: peak FP16/BF16 tensor 312 TFLOPS dense at 1410 MHz"
     ""

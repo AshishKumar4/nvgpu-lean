@@ -36,6 +36,10 @@ def a100_40 : Params := {
     l2LatencyRefMHz := inferred 1410 "a100-whitepaper" "Table 4: boost clock 1410 MHz"
       ""
     dramTurnaroundPs := onPart "H100 SXM5" Hopper.dramTurnaroundPs
+    -- loadsweep.cu's rounds of eight 512-byte loads a warp (`dramBankPs`'s fit): a 64-bit HBM2 pseudo-channel.
+    dramBanks := inferred 8 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
+      "a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM, with a 45 ns row cycle"
+    dramBankPs := Hopper.dramBankPs
     -- One thread's chain of atomic adds on a far L2 word, each address from the last result:
     -- 364 cycles a step against 317 for the same chain of strong loads (ldlat.cu).
     l2AtomicCycles := measOn 47 "a100-sxm4-40gb/out/ldlat.txt:9"
@@ -78,7 +82,9 @@ def a100_40 : Params := {
     l2RedF32BytesPerSec := inferred 2309000000000 "meas-h200" ""
       ""
       (some "H200")
-    dramLatency := dramLatencyPcie
+    -- loadlat.cu's probe alone: a chain of dependent 16-byte loads scattered over 1 GiB, 584 cycles a load at
+    -- 1095 MHz (the A100 PCIe's published 466 at 1410 MHz is 362 here).
+    dramLatency := inferred 535 "meas" "a100-sxm4-40gb/out/loadlat.txt:1" "the probe's 584 cycles a load alone"
     dramBusBits := measOn 5120 "" ""
     dramClockMHz := measOn 1215 "" ""
     dramBytesPerSec := doc 1555000000000 "a100-whitepaper" "Table 4: 1555 GB/sec"

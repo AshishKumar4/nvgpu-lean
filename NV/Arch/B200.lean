@@ -126,7 +126,7 @@ def b200 : Params := {
     sectorBytes, lineBytes, smemBanks, smemBankBytes, mioQueueDepth, lsuInterval, addressInterval,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
     l2SliceWriteBytesPerCycle, dsmemBytesPerCycle,
-    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
+    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramBanks, dramBankPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
     storeRegCycles := onH200 storeRegCycles
     -- `l2tma.cu` (calibration-e83e389072c9), every CTA streaming its own L2-resident window through the TMA at
     -- 1965 MHz. One CTA, and 19, each SM at its own path's rate: 204 GB/s an SM, where the H200's 107 gave

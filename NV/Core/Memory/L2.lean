@@ -151,6 +151,10 @@ structure L2Mem where
   chanQ : Std.HashMap (Nat × Nat) (Std.Queue Nat) := {}
   chanTurn : Array (Std.Queue Nat) := #[]
   chanArmed : Array Bool := #[]
+  /-- Per DRAM channel and bank (`Config.dramBanks`), the cycle the bank frees. -/
+  bankFree : Array Nat := #[]
+  /-- Per DRAM channel and bank, its open row (its 512-byte group, plus one; 0: none) and the cycle it opened. -/
+  bankRow : Array (Nat × Nat) := #[]
   /-- Per SM, the cycles its code lines reading from DRAM arrive (`Config.codeDramReads`). -/
   codeDram : Std.HashMap Nat (Array Nat) := {}
   /-- Per slice, the read, write and atomic sectors it served (`Counters.l2SliceMaxSectors`). -/
@@ -351,7 +355,25 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
   let d := m.dram[id]!
   let (_, cLast, m') := m.takeChan ch t (popcount d.mask * c.sectorBytes) false
   m := m'
-  let fill := max d.after (cLast + c.dramExtra)
+  -- The read's bank (of its 512-byte group's, `channelOf`'s): it waits while another read holds it.
+  let mut wait := 0
+  if c.dramBanks > 0 then
+    -- The bank's row open: a read of its group waits only for the row's activation to start; a read of
+    -- another group waits for the bank to free, and holds it a row cycle.
+    let grp := (d.line >>> 2) / c.channels
+    let i := ch * c.dramBanks + spread grp c.dramBanks
+    let n := c.channels * c.dramBanks
+    let m0 := if m.bankFree.size > i then m else
+      { m with bankFree := m.bankFree ++ Array.replicate (n - m.bankFree.size) 0,
+               bankRow := m.bankRow ++ Array.replicate (n - m.bankRow.size) (0, 0) }
+    m := m0
+    let (row, opened) := m.bankRow[i]!
+    if row == grp + 1 then wait := opened - min opened t
+    else
+      let start := max t m.bankFree[i]!
+      m := { m with bankFree := m.bankFree.set! i (start + c.bankCycles), bankRow := m.bankRow.set! i (grp + 1, start) }
+      wait := start - t
+  let fill := max d.after (cLast + wait + c.dramExtra)
   m := { m with l2Fill := m.l2Fill.modify d.slice fun f =>
                   f.insert d.line (((f.get? d.line).map (·.1)).getD d.mask, fill),
                 dramOf := m.dramOf.erase (d.slice, d.line), freeDram := m.freeDram.push id }

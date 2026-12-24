@@ -622,6 +622,18 @@ def dramTurnaroundPs : Fact Nat :=
   inferred 1000 "meas-h100" ""
     ""
 
+/-- The banks of a 64-bit HBM3 channel a read waits on (`L2.chanStage`): two 32-bit pseudo-channels, each the
+eight the A100's 64-bit HBM2 pseudo-channel takes. -/
+def dramBanks : Fact Nat :=
+  inferred 16 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
+    "twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels" (some "A100 SXM4 40GB")
+
+/-- A DRAM row cycle (activation to the next activation of the bank), in picoseconds: a DRAM core time,
+the same across the HBM generations. -/
+def dramBankPs : Fact Nat :=
+  inferred 45000 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
+    "with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM" (some "A100 SXM4 40GB")
+
 def storeCreditBytes : Fact Nat :=
   inferred 16384 "meas-gh200" ""
     ""

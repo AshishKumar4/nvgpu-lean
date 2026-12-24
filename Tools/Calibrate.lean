@@ -390,17 +390,40 @@ def bwStreamCase (part : String) : Case :=
       let ns := (Array.range ctas).map fun i => r[2 * i]!
       return (ctas * perCta).toFloat / (ns.foldl max 0).toFloat / 1000 }
 
+/-- `dram.cu` (`measurements/<dir>/out/dram.txt`, lines 2-4): every SM full (4 CTAs of 512 threads an SM),
+grid-stride `ld.global.cs` reads of a 1 GiB array, `st.global.cs` writes of one, and a copy of one into
+another; the host's best of five launches by events, milliseconds (the launch's own overhead in them: a few
+microseconds of about 170 to 750). DRAM's sustained rate by mix: the
+reads' and writes' turns (`dramTurnaroundPs`) and the rate the channels keep (`dramBytesPerSec`). -/
+def dramCases (dir part : String) (sms mhz : Nat) : List Case :=
+  let a := resultBase.toNat + 65536
+  let c := a + (1 <<< 30)
+  let n := (1 <<< 30) / 16
+  [("read", 2, "_Z2rdPK5uint4mPS_", [a, n, resultBase.toNat], 1),
+   ("write", 3, "_Z2wrP5uint4m", [c, n], 2),
+   ("copy", 4, "_Z2cpPK5uint4PS_m", [a, c, n], 2)].map fun (key, line, kname, args, arrays) =>
+    { out := s!"measurements/{dir}/out/dram.txt:{line}", key, bench := "dram", part, clockMHz := some mhz,
+      tolerance := 0.1
+      run := fun p ks => do
+        let k ← kernel ks kname
+        let mut params := ByteArray.mk (Array.replicate k.paramBytes 0)
+        for ((off, sz), v) in k.params.toList.zip args do
+          for (j, byte) in (List.range sz).zip (le v sz) do params := params.set! (off + j) byte
+        let r ← run p { kernel := k, grid := (4 * sms, 1, 1), block := (512, 1, 1), params,
+                        global := Store.empty resultBase (65536 + arrays * (1 <<< 30)) }
+        return r.counters.cycles.toFloat / mhz.toFloat / 1000 }
+
 /-- `b200/bench/loadlat.cu` on a Blackwell part (`measurements/<part>/out/loadlat.txt`): two CTAs an SM, each one
 probe chain of 32 dependent 16-byte loads scattered over 1 GiB while 0, 3 or 7 warps stream scattered 512-byte warp
 loads (64 each) over it (lines 1-3): the probe's cycles a load, the median over the CTAs, and the streams' bytes a
 cycle over the chip. A DRAM load's latency as the chip's load rises, each run over its own blocks (`base`, W·2^18). -/
-def bwLoadlatCases (part : String) (sms : Nat) : List Case :=
+def bwLoadlatCases (part : String) (sms : Nat) (dir : String := part) (mhz : Option Nat := none) : List Case :=
   let grid := 2 * sms
   let buf := resultBase.toNat + 65536
   [(0, 1), (3, 2), (7, 3)].flatMap fun (w, line) =>
     (["probe_cycles"] ++ (if w == 0 then [] else ["bytes_per_cycle"])).map fun key =>
-    { out := s!"measurements/{part}/out/loadlat.txt:{line}", key, bench := "b200/bench/loadlat", part,
-      tolerance := 0.1
+    { out := s!"measurements/{dir}/out/loadlat.txt:{line}", key, bench := "b200/bench/loadlat", part,
+      tolerance := 0.1, clockMHz := mhz
       run := fun p ks => do
         -- Each CTA's start word at the most a 64-bit word holds (its atomicMin's), as the host writes it.
         let init := (Array.range grid).flatMap fun i => #[(32 * i + 8, (0xffffffff : UInt32)), (32 * i + 12, 0xffffffff)]
@@ -414,6 +437,41 @@ def bwLoadlatCases (part : String) (sms : Nat) : List Case :=
         let bytes := grid * w * 32 * 64 * 16
         return bytes.toFloat / ((hi - lo).toFloat * p.clockMHz.value.toFloat / 1000) }
 
+/-- `loadsweep.cu` (`measurements/<dir>/out/loadsweep.txt`): two CTAs an SM; warps 1..W each stream 16 rounds of
+eight 512-byte warp loads over 1 GiB, random blocks (pattern 0) or the warp's own 8 KB run a round (pattern 1),
+for W 1, 2, 3, 4, 6, 7; a dependent probe besides. The chip's bytes a cycle, a round's median cycles (rounds after
+each warp's first), and the probe's median cycles a load. -/
+def loadsweepCases (dir part : String) (sms mhz : Nat) : List Case :=
+  let grid := 2 * sms
+  let ws := [1, 2, 3, 4, 6, 7]
+  let rounds := 16
+  [0, 1].flatMap fun pattern => ws.zipIdx.flatMap fun (w, wi) =>
+    ["bytes_per_cycle", "round_p50", "probe_cycles"].map fun key =>
+    { out := s!"measurements/{dir}/out/loadsweep.txt:{1 + pattern * ws.length + wi}", key,
+      bench := "b200/bench/loadsweep", part, clockMHz := some mhz, tolerance := 0.1
+      run := fun p ks => do
+        let times := resultBase.toNat
+        let probe := times + 8 * grid * 8 * rounds
+        let span := probe + 8 * grid
+        let words := (span - times) / 8 + 2 + 2 * grid
+        let init := (Array.range grid).flatMap fun i =>
+          #[(span - times + 8 * (2 + 2 * i), (0xffffffff : UInt32)), (span - times + 8 * (2 + 2 * i) + 4, 0xffffffff)]
+        let buf := resultBase.toNat + 8 * words + 65536
+        let r ← launch p (← kernel ks "_Z5sweepPK5uint4PyS2_S2_iim") grid 256
+          [buf, times, probe, span, w, pattern, 0] words (bytes := 8 * words + 65536 + (1 <<< 30)) (init := init)
+        if key == "probe_cycles" then
+          let ps := ((Array.range grid).map fun i => r[(probe - times) / 8 + i]!).qsort (· < ·)
+          return Float.ofNat ps[grid / 2]!
+        if key == "round_p50" then
+          let rs := ((Array.range (grid * w)).flatMap fun m => (Array.range (rounds - 1)).map fun j =>
+            r[m * rounds + j + 1]!).qsort (· < ·)
+          return Float.ofNat rs[rs.size / 2]!
+        let sw := (span - times) / 8
+        let lo := (List.range grid).foldl (fun a i => min a r[sw + 2 + 2 * i]!) r[sw + 2]!
+        let hi := (List.range grid).foldl (fun a i => max a r[sw + 3 + 2 * i]!) 0
+        let bytes := grid * w * rounds * 8 * 512
+        return bytes.toFloat / ((hi - lo).toFloat * p.clockMHz.value.toFloat / 1000) }
+
 /-- A Blackwell part's runs of the same benches (`measurements/<part>/out/`, one file per bench; the B200's
 at an SM clock of 1965 MHz, `mhz`), and of the B200's own `tcgen05.cu` and `tcgen05_pair.cu`, built for the
 part's target. -/
@@ -422,7 +480,7 @@ def blackwellCases (part : String) (mhz : Option Nat) : List Case :=
   let pf := out "pipes"
   -- sync.cu's five wake_after lines (after trywait_limit), which it gained after the B200's run.
   let wake := if part == "b200" then 0 else 5
-  [bwStreamCase part] ++ bwLoadlatCases part 148 ++ bwL2tmaCases part ++ bwGpcsCases part ++ l2bwOn part part 148 mhz ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf part ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf part ++
+  [bwStreamCase part] ++ bwLoadlatCases part 148 ++ loadsweepCases part part 148 (mhz.getD 2032) ++ bwL2tmaCases part ++ bwGpcsCases part ++ l2bwOn part part 148 mhz ++ opbench "k_OP_FFMA" "f" 0x3f800347 1 pf part ++ opbench "k_OP_FADD" "f" 0x3f800347 4 pf part ++
   opbench "k_OP_IMAD" "j" 3 7 pf part ++ opbench "k_OP_IADD" "j" 3 10 pf part ++
   opbench "k_OP_LOP3" "j" 0x12345678 13 pf part ++ opbench "k_OP_SHF" "j" 0x12345678 16 pf part ++
   opbench "k_OP_PRMT" "j" 0x12345678 19 pf part ++ opbench "k_OP_HFMA2" "j" 0x3c003c00 22 pf part ++
@@ -1401,6 +1459,11 @@ def rtxpro6000Cases : List Case :=
   icache2On "rtxpro6000" "rtxpro6000" 2280 0 ++ deplatCases
 
 def cases : List Case :=
+  -- Loaded DRAM latency on the A100 (`loadsweep.cu`, `loadlat.cu`, at its locked 1095 MHz).
+  bwLoadlatCases "a100-40" 108 "a100-sxm4-40gb" (some 1095) ++ loadsweepCases "a100-sxm4-40gb" "a100-40" 108 1095 ++
+  -- DRAM's sustained rate by mix (`dram.cu`), each part at its boost clock (the benches ran unlocked).
+  dramCases "b200" "b200" 148 1965 ++ dramCases "h100-sxm5" "h100" 132 1980 ++ dramCases "gh200" "gh200" 132 1980 ++
+  dramCases "a100-sxm4-40gb" "a100-40" 108 1410 ++
   rtxpro6000Cases ++ blackwellCases "b200" (some 1965) ++ bwIcacheColdCases "b200" ++ bwPairsCases "b200" ++
   -- The B300's runs of the same benches (`measurements/b300/out/`, `measurements/run.sh b300`), at the
   -- clock its part states.

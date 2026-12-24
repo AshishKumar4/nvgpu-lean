@@ -180,6 +180,12 @@ structure MemoryParams where
   l2LatencyRefMHz : Fact Nat
   /-- Picoseconds a DRAM channel loses each time it turns between reading and writing. -/
   dramTurnaroundPs : Fact Nat
+  /-- The banks a DRAM channel's reads spread over (`L2.chanStage`): a read waits for its bank, which each
+  read holds `dramBankPs`, though the channel's data bus serves other banks' reads meanwhile. 0: none. -/
+  dramBanks : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  /-- Picoseconds a read holds its bank (its row's activation, the transfer and the precharge: the row
+  cycle). -/
+  dramBankPs : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
   /-- Cycles an atomic or reduction spends in its L2 slice's atomic unit beyond a hit, before
   its answer leaves (`L2.atomStage`); 0 where the unit answers with the hit's latency. -/
   l2AtomicCycles : Fact Nat :=

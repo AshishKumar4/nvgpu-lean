@@ -110,6 +110,9 @@ structure Config where
   channel : Rate
   /-- Bytes of a channel's time a turn between reading and writing costs (`dramTurnaroundPs`). -/
   turnBytes : Nat := 0
+  /-- A DRAM channel's banks (`MemoryParams.dramBanks`, 0: none) and the cycles a read holds one. -/
+  dramBanks : Nat := 0
+  bankCycles : Nat := 0
   /-- Atomic operations per slice. -/
   atom : Rate
   /-- Cycles an atomic spends in the atomic unit beyond a hit (`MemParams.l2AtomicCycles`). -/
@@ -222,6 +225,8 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     far := Rate.atClock m.l2FarBytesPerCycle.value ref clock
     channel := Rate.perSecond m.dramBytesPerSec.value (p.clockMHz.value * channels)
     turnBytes := m.dramTurnaroundPs.value * (m.dramBytesPerSec.value / channels) / 1000000000000
+    dramBanks := m.dramBanks.value
+    bankCycles := m.dramBankPs.value * p.clockMHz.value / 1000000
     atom := Rate.perSecond (m.l2RedF32BytesPerSec.value / 4) (p.clockMHz.value * slices)
     atomCycles := m.l2AtomicCycles.value
     dsmem := { units := m.dsmemBytesPerCycle.value }
