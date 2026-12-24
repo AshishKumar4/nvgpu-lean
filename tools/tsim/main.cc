@@ -1,7 +1,11 @@
-// tsim [--fresh] FILE.tsim...: replay launches the Lean engine's functional mode recorded
-// (`lake exe sim SPEC --tsim DIR`, `NV.Core.Tsim`), in order on one machine (its caches carried from launch to
-// launch, as `lake exe sim` carries them; `--fresh`: each on a fresh machine), and print each one's report as
-// `lake exe sim` prints the timed engine's (`NV.Launch.Report.report`).
+// tsim [--fresh] [--machine-in] [--counters FILE] [--machine-out FILE] FILE.tsim...: replay launches the
+// Lean engine's functional mode recorded (`lake exe sim SPEC --tsim DIR`, `NV.Core.Tsim`), in order on one
+// machine, and print each one's report as `lake exe sim` prints the timed engine's (`NV.Launch.Report.report`).
+//   The machine: a fresh one, its caches carried from launch to launch as `lake exe sim` carries them
+//   (`--fresh`: each launch on a fresh machine); with `--machine-in`, each launch on the machine its file holds
+//   after its warps (`NV.Core.TsimRun.machineBytes`, as `runTsim` writes it).
+//   `--counters FILE`: the last launch's counters as JSON (`NV.Core.TsimRun.countersOf`); `--machine-out FILE`:
+//   the machine after the last launch.
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -11,14 +15,18 @@
 #include "engine.h"
 
 int main(int argc, char** argv) {
-  bool fresh = false;
+  bool fresh = false, machineIn = false;
+  std::string countersOut, machineOut;
   std::vector<std::string> files;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--fresh") == 0) fresh = true;
+    else if (std::strcmp(argv[i], "--machine-in") == 0) machineIn = true;
+    else if (std::strcmp(argv[i], "--counters") == 0 && i + 1 < argc) countersOut = argv[++i];
+    else if (std::strcmp(argv[i], "--machine-out") == 0 && i + 1 < argc) machineOut = argv[++i];
     else files.push_back(argv[i]);
   }
   if (files.empty()) {
-    fprintf(stderr, "usage: tsim [--fresh] FILE.tsim...\n");
+    fprintf(stderr, "usage: tsim [--fresh] [--machine-in] [--counters FILE] [--machine-out FILE] FILE.tsim...\n");
     return 2;
   }
   std::unique_ptr<tsim::Machine> machine;
@@ -29,12 +37,26 @@ int main(int argc, char** argv) {
       return 1;
     }
     try {
-      tsim::Trace t = tsim::Reader(f).read();
-      fclose(f);
+      tsim::Reader rd(f);
+      tsim::Trace t = rd.read();
       tsim::Engine e(t);
-      if (!machine) machine = std::make_unique<tsim::Machine>(tsim::Machine::fresh(e.p, e.lineBytes));
+      if (machineIn) machine = std::make_unique<tsim::Machine>(tsim::readMachine(rd));
+      else if (!machine) machine = std::make_unique<tsim::Machine>(tsim::Machine::fresh(e.p, e.lineBytes));
+      fclose(f);
       tsim::Counters c = e.run(*machine, fresh);
       fputs(tsim::report(i, e.kernel, c).c_str(), stdout);
+      if (i + 1 == files.size() && !countersOut.empty()) {
+        FILE* o = fopen(countersOut.c_str(), "w");
+        if (!o) throw std::runtime_error("cannot write " + countersOut);
+        fputs(tsim::countersJson(c).c_str(), o);
+        fclose(o);
+      }
+      if (i + 1 == files.size() && !machineOut.empty()) {
+        FILE* o = fopen(machineOut.c_str(), "wb");
+        if (!o) throw std::runtime_error("cannot write " + machineOut);
+        tsim::writeMachine(o, *machine);
+        fclose(o);
+      }
     } catch (const std::exception& ex) {
       fprintf(stderr, "tsim: %s: %s\n", files[i].c_str(), ex.what());
       return 1;

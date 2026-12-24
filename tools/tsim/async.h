@@ -122,6 +122,7 @@ struct State {
   std::vector<FenceWait> fenceWaits;
   std::vector<Port> tma, gmma;
   u64 copyBytes = 0, mmas = 0;
+  std::map<u64, u64> tensorBusy, macs;  // per tensor-core port its cycles; per input width the multiply-adds
   std::map<K3, u64> lastGroup, groupCount;
   std::set<std::pair<u64, u64>> descCached;
   std::map<u64, std::vector<std::pair<u64, std::optional<u64>>>> storeLog;
@@ -421,6 +422,8 @@ struct State {
         u64 iv = mmaInterval(m);
         u64 s = (u64)gmma[q].reserve(t, iv);
         mmas += 1;
+        macs[m.inBits] += m.macs;
+        tensorBusy[q] += iv;
         g.readyAt = s + mmaLatency(m);
         g.loadsLeft = m.loads.size();
         for (size_t i = 0; i < m.loads.size(); ++i)
@@ -441,8 +444,10 @@ struct State {
           u64 busy = std::max((macs + std::max<u64>(perSM, 1) - 1) / std::max<u64>(perSM, 1), p.tcgen05MinCycles);
           s = (u64)gmma[q].reserve(t, busy);
           g.portAt = s;
+          tensorBusy[q] += busy;
         }
         mmas += 1;
+        macs[m.inBits] += m.macs;
         g.readyAt = s + latency;
         g.loadsLeft = m.loads.size();
         bool chained = g.chained;

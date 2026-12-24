@@ -85,6 +85,7 @@ import NV.Core.Memory.Sm
 import NV.Core.Memory.L2
 import NV.Core.Memory
 import NV.Core.Engine
+import NV.Core.TsimRun
 import NV.Arch.Table
 import NV.Arch.Hopper
 import NV.Arch.H200

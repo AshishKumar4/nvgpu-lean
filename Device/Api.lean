@@ -1,4 +1,5 @@
 import NV.Core.Engine
+import NV.Core.TsimRun
 import NV.Arch.Parts
 import NV.SASS.Read
 import NV.Async.TensorMap
@@ -427,7 +428,12 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
       | .error e => IO.eprintln s!"nvgpu-lean: {kernel.name}: launch cache entry {hex} unread: {e}"
   let d := { d with global := default }
   let t0 ← IO.monoMsNow
-  let res ← runOnIO d.p d.machine l
+  -- `NVGPU_LEAN_TSIM=BIN`: a timed launch is recorded and timed by the tsim binary `BIN`
+  -- (`NV.Core.TsimRun`: the engine's timing in C++, the same cycles).
+  let tsim ← IO.getEnv "NVGPU_LEAN_TSIM"
+  let res ← match tsim with
+    | some bin => if l.functional then runOnIO d.p d.machine l else NV.Core.TsimRun.runTsim bin d.p d.machine l
+    | none => runOnIO d.p d.machine l
   if (← IO.getEnv "NVGPU_LEAN_VERBOSE").isSome then
     IO.eprintln s!"nvgpu-lean: {kernel.name}: the engine's run {(← IO.monoMsNow) - t0} ms"
   match res with

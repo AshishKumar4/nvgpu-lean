@@ -257,6 +257,8 @@ struct Counters {
   std::vector<std::pair<u64, u64>> smActiveParts;
   MemCounters memory;
   std::vector<std::string> unqualified;
+  std::array<u64, 11> pipeBusyMax{};
+  u64 issueMax = 0, tmaBytes = 0, gmmaInsts = 0, tensorBusyMax = 0;
 };
 
 // The per-SM run state (Engine's St).
@@ -1325,6 +1327,15 @@ class Engine {
     for (auto& s : smem) c.memory.add(s.counters);
     c.ctasPerSM = ctasPerSM;
     c.unqualified = unqualified;
+    for (auto& r : runs) {
+      c.tmaBytes += r.au->copyBytes;
+      c.gmmaInsts += r.au->mmas;
+      for (auto& [q, v] : r.au->tensorBusy) c.tensorBusyMax = std::max(c.tensorBusyMax, v);
+    }
+    for (auto& sm : sms) {
+      for (size_t i = 0; i < sm.pipeWork.size(); ++i) c.pipeBusyMax[i % pipeCount] = std::max(c.pipeBusyMax[i % pipeCount], sm.pipeWork[i]);
+      for (u64 v : sm.issued) c.issueMax = std::max(c.issueMax, v);
+    }
     std::vector<u64> active;
     for (auto& sm : sms) active.push_back(sm.activeCycles + (sm.resident > 0 ? c.cycles - std::min(c.cycles, sm.activeSince) : 0));
     u64 mx = 0, sum = 0, mn = active.empty() ? 0 : active[0];
@@ -1394,6 +1405,102 @@ inline std::string report(u64 i, const std::string& name, const Counters& c) {
   }
   o << "\n";
   for (auto& u : c.unqualified) o << "  unqualified   " << u << "\n";
+  return o.str();
+}
+
+// The machine as `NV.Core.TsimRun.machineBytes` writes it.
+inline Machine readMachine(Reader& r) {
+  Machine m;
+  m.code.resize(r.u32());
+  for (auto& levels : m.code) {
+    levels.resize(r.u32());
+    for (auto& lv : levels) {
+      lv.capacity = r.u64();
+      lv.lineCycles = r.u64();
+      u64 k = r.u32();
+      for (u64 i = 0; i < k; ++i) {
+        u64 line = r.u64();
+        lv.lines[line] = r.u64();
+      }
+    }
+  }
+  m.l2.resize(r.u32());
+  for (auto& t : m.l2) {
+    t.sets = r.u64();
+    t.ways = r.u64();
+    t.clock = r.u64();
+    t.set.resize(t.sets);
+    for (auto& ws : t.set) {
+      ws.resize(r.u32());
+      for (auto& w : ws) { w.line = r.u64(); w.valid = r.u64(); w.dirty = r.u64(); w.used = r.u64(); }
+    }
+  }
+  m.clock = r.u64();
+  m.modules.resize(r.u32());
+  for (auto& md : m.modules) md = r.u64();
+  return m;
+}
+
+inline void writeMachine(FILE* f, const Machine& m) {
+  auto w32 = [&](uint32_t v) { fwrite(&v, 4, 1, f); };
+  auto w64 = [&](uint64_t v) { fwrite(&v, 8, 1, f); };
+  w32((uint32_t)m.code.size());
+  for (auto& levels : m.code) {
+    w32((uint32_t)levels.size());
+    for (auto& lv : levels) {
+      w64(lv.capacity);
+      w64(lv.lineCycles);
+      std::vector<std::pair<u64, u64>> lines(lv.lines.begin(), lv.lines.end());
+      std::sort(lines.begin(), lines.end());
+      w32((uint32_t)lines.size());
+      for (auto& [line, used] : lines) { w64(line); w64(used); }
+    }
+  }
+  w32((uint32_t)m.l2.size());
+  for (auto& t : m.l2) {
+    w64(t.sets); w64(t.ways); w64(t.clock);
+    for (auto& ws : t.set) {
+      w32((uint32_t)ws.size());
+      for (auto& w : ws) { w64(w.line); w64(w.valid); w64(w.dirty); w64(w.used); }
+    }
+  }
+  w64(m.clock);
+  w32((uint32_t)m.modules.size());
+  for (u64 md : m.modules) w64(md);
+}
+
+// The counters as `NV.Core.TsimRun.countersOf` reads them.
+inline std::string countersJson(const Counters& c) {
+  std::ostringstream o;
+  o << "{\"hazards\":" << c.hazards << ",\"stalls\":[";
+  for (size_t i = 0; i < c.stalls.size(); ++i) o << (i ? "," : "") << c.stalls[i];
+  o << "],\"cycles\":" << c.cycles << ",\"startCycles\":" << c.startCycles << ",\"endCycles\":" << c.endCycles
+    << ",\"instExecuted\":" << c.instExecuted << ",\"globalLoads\":" << c.globalLoads << ",\"globalStores\":" << c.globalStores
+    << ",\"sharedLoads\":" << c.sharedLoads << ",\"sharedStores\":" << c.sharedStores << ",\"ctasPerSM\":" << c.ctasPerSM
+    << ",\"smActiveMin\":" << c.smActiveMin << ",\"smActiveAvg\":" << c.smActiveAvg << ",\"smActiveMax\":" << c.smActiveMax
+    << ",\"issueMax\":" << c.issueMax << ",\"tmaBytes\":" << c.tmaBytes << ",\"gmmaInsts\":" << c.gmmaInsts
+    << ",\"tensorBusyMax\":" << c.tensorBusyMax << ",\"pipeBusyMax\":[";
+  for (size_t i = 0; i < c.pipeBusyMax.size(); ++i) o << (i ? "," : "") << c.pipeBusyMax[i];
+  o << "],\"smActiveParts\":[";
+  for (size_t i = 0; i < c.smActiveParts.size(); ++i)
+    o << (i ? "," : "") << "[" << c.smActiveParts[i].first << "," << c.smActiveParts[i].second << "]";
+  o << "],\"unqualified\":[";
+  for (size_t i = 0; i < c.unqualified.size(); ++i) {
+    o << (i ? "," : "") << "\"";
+    for (char ch : c.unqualified[i]) { if (ch == '"' || ch == '\\') o << '\\'; o << ch; }
+    o << "\"";
+  }
+  const MemCounters& m = c.memory;
+  o << "],\"memory\":{";
+#define M(x) o << "\"" #x "\":" << m.x
+  M(globalLdRequests); o << ","; M(globalLdSectors); o << ","; M(globalLdHitSectors); o << ","; M(globalStRequests); o << ",";
+  M(globalStSectors); o << ","; M(localLdSectors); o << ","; M(localStSectors); o << ","; M(globalAtomSectors); o << ",";
+  M(sharedWavefronts); o << ","; M(sharedBankConflicts); o << ","; M(l2ReadSectors); o << ","; M(l2WriteSectors); o << ",";
+  M(l2AtomSectors); o << ","; M(l2HitSectors); o << ","; M(l2MissSectors); o << ","; M(l2FarSectors); o << ",";
+  M(l2SliceMaxSectors); o << ","; M(gpcLinkMaxBytes); o << ","; M(dramReadBytes); o << ","; M(dramWriteBytes); o << ",";
+  M(dramTurns); o << ","; M(dsmemBytes); o << ","; M(tensorPortMax);
+#undef M
+  o << "}}";
   return o.str();
 }
 

@@ -2,7 +2,7 @@
 # A relocatable copy of the emulated device for machines without this repository: the driver,
 # NVML, NCCL and nvidia-smi (build.sh), the Lean libraries they load, the toolkit's ptxas, cuobjdump
 # and nvdisasm (which every cuobjdump runs, from PATH) and the two other cuobjdumps the driver lists cubins with (cuobjdump.sh), jax_mesh.py,
-# a capture's replay (bin/nvgpu-lean-replay),
+# a capture's replay (bin/nvgpu-lean-replay), tsim (bin/tsim),
 # the accelerated mode's lifter (lift/), and env.sh, which points a shell at them:
 #   sh tools/cudadev/bundle.sh OUT.tar.gz          # CUDA: the toolkit (default /usr/local/cuda)
 #   tar xzf OUT.tar.gz && . nvgpu-lean/env.sh       # NVGPU_LEAN_GPU defaults to h100x2
@@ -34,6 +34,8 @@ for f in $(ldd "$b/lib/libcuda.so.1" | awk -v p="$prefix" 'index($3, p) == 1 {pr
 cp -L "$cuda/bin/ptxas" "$cuda/bin/cuobjdump" "$cuda/bin/nvdisasm" "$b/cuda/bin/"
 # A capture's replay (NVGPU_LEAN_CAPTURE, `lake exe replay`), on a machine without this repository.
 (cd "$root" && lake build replay >&2) && cp "$root/.lake/build/bin/replay" "$b/bin/nvgpu-lean-replay"
+# tools/tsim, the engine's timing in C++ (NVGPU_LEAN_TSIM=$NVGPU_LEAN_HOME/bin/tsim times a timed launch with it).
+c++ -std=c++17 -O2 -o "$b/bin/tsim" "$root/tools/tsim/main.cc"
 old=$(sh "$root/tools/cudadev/cuobjdump.sh" 12.8 "$stage/fetch"); new=$(sh "$root/tools/cudadev/cuobjdump.sh" 13.5 "$stage/fetch")
 mkdir -p "$b/cuobjdump-12.8" "$b/cuobjdump-13.5"
 cp "$old" "$b/cuobjdump-12.8/"; cp "$new" "$b/cuobjdump-13.5/"
