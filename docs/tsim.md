@@ -19,8 +19,11 @@ operations expanded as the async units time them). tsim decides only when things
   configuration number or an opcode's timing (`latency`, `interval`, `readRelease`, `lateRead`, `holds`) changed: a
   what-if in minutes, against the hour of a timed run. A change that holds is then made in the Lean parameters, where it
   belongs.
-- Each quantum's per-SM phase runs on `TSIM_THREADS` threads (default: the machine's). The SMs of a quantum touch
-  only their own state there, as the engine's workers do, so the count does not change a report.
+- Each quantum's per-SM phase, and the decoding of a recording's warps, run on `TSIM_THREADS` threads (default: the
+  machine's). The SMs of a quantum touch only their own state there, as the engine's workers do, so the count does
+  not change a report. `TSIM_PROFILE=1` prints where a replay's wall time went.
+- Measured on a Modal 8-CPU container, H100 `short_conv` (270563 cycles): 42 s at 8 threads and 104 s at one, where
+  the engine's timed run took 661 s; the same report at both thread counts.
 
 ## What is checked
 
