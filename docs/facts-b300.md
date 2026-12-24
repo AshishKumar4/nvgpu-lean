@@ -313,7 +313,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2Partitions` | 4 | published (B200) | engine | `jarmusch2025` §IV: four L2 cache partitions (double those in Hopper) |  |
 | `mem.l2NearHitLatency` | 299 | inferred | engine | `meas`  |  |
 | `mem.l2FarHitLatency` | 434 | inferred (H800 PCIe) | engine | `luo2025` Table 4: far hit − near hit = 156 cycles |  |
-| `mem.dramLatency` | 781 | inferred (B200) | engine | `jarmusch2025` §V |  |
+| `mem.dramLatency` | 880 | inferred | engine | `meas` b300/out/modal-1224/rwsweep.txt:1-3 | read rounds -3, -4, -3% and the chase +1, +9, +4% against 781's -12, -13, -12% and -9, -2, -6% |
 | `mem.dramBusBits` | 7680 | measured | derivation input | `meas`  |  |
 | `mem.dramClockMHz` | 3996 | measured | derivation input | `meas`  |  |
 | `mem.dramBytesPerSec` | 7672000000000 | measured | engine | `meas`  |  |
@@ -350,6 +350,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 25 | inferred | engine | `meas` b200/out/dram.txt:2 | the read's best of five by events, less ~3 µs of launch |
 | `mem.dramBanks` | 64 | inferred | engine | `meas` b200/out/tma.txt:16 | the chip's TMA stream from DRAM within 6% on the B200 and 10% on the B300, where more banks add nothing |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
+| `mem.dramWriteBankPs` | 0 | inferred | engine | ``  |  |
 
 ## Tensor cores (per SM per cycle, dense)
 
