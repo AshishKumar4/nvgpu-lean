@@ -566,7 +566,7 @@ struct SmMem {
       auto part = std::make_shared<MReq>(*req);
       part->space = Space::shared;
       part->mask = req->sharedMask;
-      part->addr = req->sharedAddr;
+      std::copy(req->sharedAddr.begin(), req->sharedAddr.end(), part->addr.begin());
       part->sharedMask = 0;
       reqs[id].parts += 1;
       reqs[id].toOrder += 1;
