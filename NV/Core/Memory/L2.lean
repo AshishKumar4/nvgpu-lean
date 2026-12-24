@@ -339,22 +339,13 @@ private def queueRead (m : L2Mem) (t sm s line mask after : Nat) (waiter : Nat Ã
   let m := { m with chanQ := m.chanQ.insert (ch, sm) (q.enqueue id), dramOf := m.dramOf.insert (s, line) id }
   m.armChan ch t
 
-/-- Channel `ch` at `t`: once it is free, the next read in turn starts, one SM's at a time in turn,
-each SM's in the order queued (the channel serves the SMs a burst of misses comes from alike); the
-line arrives `dramExtra` after the transfer, and its waiters go on. -/
-private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
+/-- Read `id` on channel `ch` from `t` (`chanStage`'s): its transfer, the wait for its bank, and its fill;
+the line arrives `dramExtra` after the transfer, and its waiters go on. -/
+private def serveRead (m : L2Mem) (t ch id : Nat) : L2Mem := Id.run do
   let c := m.cfg
-  let mut m := { m with chanArmed := m.chanArmed.modify ch (fun _ => false) }
-  -- The cycle the channel frees in, so that transfers follow each other at the channel's own tick.
-  let freeIn (m : L2Mem) : Nat := m.ports[(L2Res.chan ch).index c]!.free / max c.channel.units 1
-  if freeIn m > t then return m.armChan ch (freeIn m)
-  let some (sm, turn) := (m.chanTurn.getD ch Std.Queue.empty).dequeue? | return m
-  let some (id, q) := (m.chanQ.getD (ch, sm) Std.Queue.empty).dequeue? | return { m with chanTurn := m.chanTurn.set! ch turn }
-  m := { m with chanTurn := m.chanTurn.set! ch (if q.isEmpty then turn else turn.enqueue sm),
-                chanQ := if q.isEmpty then m.chanQ.erase (ch, sm) else m.chanQ.insert (ch, sm) q }
   let d := m.dram[id]!
   let (_, cLast, m') := m.takeChan ch t (popcount d.mask * c.sectorBytes) false
-  m := m'
+  let mut m := m'
   -- The read's bank (of its 512-byte group's, `channelOf`'s): it waits while another read holds it.
   let mut wait := 0
   if c.dramBanks > 0 then
@@ -379,6 +370,35 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
                 dramOf := m.dramOf.erase (d.slice, d.line), freeDram := m.freeDram.push id }
   m := m.push fill (.filled d.slice d.line fill)
   for (ready, ev) in d.waiters do m := m.push (max ready fill) ev
+  return m
+
+/-- Channel `ch` at `t`: once it is free, the next read in turn starts, one SM's at a time in turn,
+each SM's in the order queued (the channel serves the SMs a burst of misses comes from alike). The SM's
+reads of the same 512-byte group queued right behind it go with it, back to back: a row's hits, which a
+DRAM controller serves together before it turns to another row (a warp's 512-byte load is four lines). -/
+private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
+  let c := m.cfg
+  let mut m := { m with chanArmed := m.chanArmed.modify ch (fun _ => false) }
+  -- The cycle the channel frees in, so that transfers follow each other at the channel's own tick.
+  let freeIn (m : L2Mem) : Nat := m.ports[(L2Res.chan ch).index c]!.free / max c.channel.units 1
+  if freeIn m > t then return m.armChan ch (freeIn m)
+  let some (sm, turn) := (m.chanTurn.getD ch Std.Queue.empty).dequeue? | return m
+  let some (id, q) := (m.chanQ.getD (ch, sm) Std.Queue.empty).dequeue? | return { m with chanTurn := m.chanTurn.set! ch turn }
+  let grp := m.dram[id]!.line >>> 2
+  let mut ids := #[id]
+  let mut q := q
+  let mut more := true
+  while more do
+    match q.dequeue? with
+    | some (j, q') =>
+      if m.dram[j]!.line >>> 2 == grp then
+        ids := ids.push j
+        q := q'
+      else more := false
+    | none => more := false
+  m := { m with chanTurn := m.chanTurn.set! ch (if q.isEmpty then turn else turn.enqueue sm),
+                chanQ := if q.isEmpty then m.chanQ.erase (ch, sm) else m.chanQ.insert (ch, sm) q }
+  for j in ids do m := m.serveRead t ch j
   if !(m.chanTurn.getD ch Std.Queue.empty).isEmpty then m := m.armChan ch (max t (freeIn m))
   return m
 
