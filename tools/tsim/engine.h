@@ -4,6 +4,7 @@
 // recording says it issued, in order; tsim decides when.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <exception>
@@ -1383,6 +1384,10 @@ class Engine {
   }
 
   // ---- runOnWith ----
+  // Wall time in phase A and the quanta run (`TSIM_PROFILE`).
+  double phaseASec = 0;
+  u64 quanta = 0;
+
   Counters run(Machine& machine, bool fresh) {
     if (fresh) machine = Machine::fresh(p, lineBytes);
     epoch = machine.clock;
@@ -1546,7 +1551,10 @@ class Engine {
       }
       // Phase A: each SM alone to the quantum's end, on the pool's threads (an SM touches only its own state; the
       // directory's removals wait for the quantum's end).
+      auto a0 = std::chrono::steady_clock::now();
       phaseA(stop);
+      phaseASec += std::chrono::duration<double>(std::chrono::steady_clock::now() - a0).count();
+      quanta += 1;
       for (u64 i = 0; i < nSms; ++i) {
         for (u64 ci : runs[i].exited) dir.remove(i, ci);
         runs[i].exited.clear();

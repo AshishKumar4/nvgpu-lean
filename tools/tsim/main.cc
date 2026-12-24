@@ -9,7 +9,9 @@
 //   `--set SECTION.NAME=N` (repeatable): a number of the recording's configuration changed (`config.dramBanks=32`,
 //   `params.barrierCycles=20`, `timing.FFMA.latency=5`): what-if timing on one recording, a derived value set directly; the Lean
 //   parameters stay the source of truth.
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -41,13 +43,21 @@ int main(int argc, char** argv) {
       return 1;
     }
     try {
+      auto t0 = std::chrono::steady_clock::now();
+      auto since = [&t0]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
       tsim::Reader rd(f);
       tsim::Trace t = rd.read();
+      double readSec = since();
       tsim::Engine e(t, sets);
       if (machineIn) machine = std::make_unique<tsim::Machine>(tsim::readMachine(rd));
       else if (!machine) machine = std::make_unique<tsim::Machine>(tsim::Machine::fresh(e.p, e.lineBytes));
       fclose(f);
+      double setupSec = since();
       tsim::Counters c = e.run(*machine, fresh);
+      // `TSIM_PROFILE`: where the wall time went, to standard error.
+      if (getenv("TSIM_PROFILE"))
+        fprintf(stderr, "tsim: read %.1f s, setup %.1f s, run %.1f s (phase A %.1f s over %llu quanta, %u threads)\n",
+                readSec, setupSec - readSec, since() - setupSec, e.phaseASec, (unsigned long long)e.quanta, e.poolSize());
       fputs(tsim::report(i, e.kernel, c).c_str(), stdout);
       if (i + 1 == files.size() && !countersOut.empty()) {
         FILE* o = fopen(countersOut.c_str(), "w");
