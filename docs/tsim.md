@@ -21,10 +21,11 @@ operations expanded as the async units time them). tsim decides only when things
 ## What is checked
 
 The `tsim` CI row records example launches and compares tsim's report with the timed engine's line for line
-(cycles, SMs active, instructions, memory traffic, stalls). The must-match cases fail the row; the tracked ones are
-reported. As of 74f5c031: axpy, reduce, welford, barred, barwg, control, skipbranch, mma_sync, popc_hist, special,
-min3 on H100, A100 and B300; TMA + wgmma (gemm_tma_wgmma), clusters (cluster_dsmem), tcgen05 MMA (tcgen05_gemm) and
-a fence waiting for bulk copies (fence_copies) on B200/H100: identical.
+(cycles, SMs active, instructions, memory traffic, stalls); every case must match. Identical as of ed1b4c53: axpy,
+reduce, barred, welford, mma_sync on H100, A100 and B300; TMA with wgmma (gemm_tma_wgmma) and a cluster's
+distributed shared memory (cluster_dsmem) on H100; a fence waiting for bulk copies (fence_copies), tcgen05 MMA
+(tcgen05_gemm) and a CTA pair's (tcgen05_pair) on B200. barwg, control, skipbranch, popc_hist, special and min3 on
+H100 were identical in earlier runs of the row.
 
 ## What it cannot replay
 
