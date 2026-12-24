@@ -1354,33 +1354,12 @@ class Engine {
   static thread_local std::vector<u64> candsBuf;
   static thread_local std::vector<std::pair<u64, u64>> refsBuf;
 
-  // The threads phase A runs on (TSIM_THREADS, else the machine's), SMs taken from a shared counter.
-  unsigned poolSize() const {
-    if (const char* e = getenv("TSIM_THREADS")) return std::max(1, atoi(e));
-    return std::max(1u, std::thread::hardware_concurrency());
-  }
+  // Phase A: each SM to the quantum's end, on the pool's threads.
   void phaseA(u64 stop) {
-    unsigned n = std::min<unsigned>(poolSize(), (unsigned)nSms);
-    std::atomic<u64> next{0};
-    std::exception_ptr err;
-    std::mutex m;
-    auto work = [&]() {
-      try {
-        for (u64 i; (i = next.fetch_add(1)) < nSms;)
-          while (pass(i, stop, runs[i])) {
-          }
-      } catch (...) {
-        std::lock_guard<std::mutex> g(m);
-        if (!err) err = std::current_exception();
+    parallelFor(nSms, [&](u64 i) {
+      while (pass(i, stop, runs[i])) {
       }
-    };
-    if (n <= 1) work();
-    else {
-      std::vector<std::thread> ts;
-      for (unsigned k = 0; k < n; ++k) ts.emplace_back(work);
-      for (auto& t : ts) t.join();
-    }
-    if (err) std::rethrow_exception(err);
+    });
   }
 
   // ---- runOnWith ----

@@ -5,18 +5,24 @@
 // when things happen.
 //
 // Layout, little-endian:
-//   "TSIM0001"
+//   "TSIM0002" ("TSIM0001": no byte count before a warp's events)
 //   u32 n, n bytes of JSON: {"config": {...}, "params": {...}, "launch": {...}}
 //   u32 count of instructions, then per instruction a Static record (`readStatic`)
 //   u32 count of warps, then per warp: u32 cta (linear index), u32 warp (index in its CTA), u32 events,
-//   then its events (`readEvent`).
+//   u64 the bytes of its events, then its events (`readEvent`). The byte counts let the warps decode at once.
 #pragma once
+#include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace tsim {
@@ -175,21 +181,63 @@ struct Trace {
   std::vector<WarpTrace> warps;
 };
 
-// Reads a file whole, then its fields from memory (a recording is millions of small fields).
+// The threads tsim's parallel loops run on: TSIM_THREADS, else the machine's.
+inline unsigned poolSize() {
+  if (const char* e = getenv("TSIM_THREADS")) return std::max(1, atoi(e));
+  return std::max(1u, std::thread::hardware_concurrency());
+}
+
+// f(0) … f(n - 1) on the pool's threads, each index taken once from a shared counter; the first exception
+// thrown is rethrown here once all are done.
+template <class F>
+void parallelFor(uint64_t n, F f) {
+  unsigned k = (unsigned)std::min<uint64_t>(poolSize(), n);
+  std::atomic<uint64_t> next{0};
+  std::exception_ptr err;
+  std::mutex m;
+  auto work = [&]() {
+    try {
+      for (uint64_t i; (i = next.fetch_add(1)) < n;) f(i);
+    } catch (...) {
+      std::lock_guard<std::mutex> g(m);
+      if (!err) err = std::current_exception();
+    }
+  };
+  if (k <= 1) work();
+  else {
+    std::vector<std::thread> ts;
+    for (unsigned j = 0; j < k; ++j) ts.emplace_back(work);
+    for (auto& t : ts) t.join();
+  }
+  if (err) std::rethrow_exception(err);
+}
+
+// Reads a file whole, then its fields from memory (a recording is millions of small fields); a view of a part
+// of one reads that part.
 class Reader {
-  std::vector<char> buf;
-  size_t at = 0;
+  std::shared_ptr<std::vector<char>> own;
+  const char* d = nullptr;
+  size_t n = 0, at = 0;
   [[noreturn]] void fail(const char* what) { throw std::runtime_error(std::string("trace: ") + what); }
 
  public:
-  explicit Reader(FILE* f) {
+  explicit Reader(FILE* f) : own(std::make_shared<std::vector<char>>()) {
     char chunk[1 << 16];
-    for (size_t n; (n = fread(chunk, 1, sizeof chunk, f)) > 0;) buf.insert(buf.end(), chunk, chunk + n);
+    for (size_t k; (k = fread(chunk, 1, sizeof chunk, f)) > 0;) own->insert(own->end(), chunk, chunk + k);
+    d = own->data();
+    n = own->size();
   }
-  void bytes(void* p, size_t n) {
-    if (buf.size() - at < n) fail("short read");
-    memcpy(p, buf.data() + at, n);
-    at += n;
+  Reader(const char* d, size_t n) : d(d), n(n) {}
+  void bytes(void* p, size_t k) {
+    if (n - at < k) fail("short read");
+    memcpy(p, d + at, k);
+    at += k;
+  }
+  // The next `k` bytes as a reader of their own, skipped here.
+  Reader part(size_t k) {
+    if (n - at < k) fail("short read");
+    at += k;
+    return Reader(d + at - k, k);
   }
   uint8_t u8() { uint8_t v; bytes(&v, 1); return v; }
   uint16_t u16() { uint16_t v; bytes(&v, 2); return v; }
@@ -315,17 +363,31 @@ class Reader {
   Trace read() {
     char magic[8];
     bytes(magic, 8);
-    if (std::string(magic, 8) != "TSIM0001") fail("not a tsim trace");
+    std::string version(magic, 8);
+    if (version != "TSIM0001" && version != "TSIM0002") fail("not a tsim trace");
     Trace t;
     t.json = str();
     t.code.resize(u32());
     for (auto& s : t.code) s = readStatic();
     t.warps.resize(u32());
+    if (version == "TSIM0001") {
+      for (auto& w : t.warps) {
+        w.cta = u32(); w.warp = u32();
+        w.events.resize(u32());
+        for (auto& e : w.events) e = readEvent();
+      }
+      return t;
+    }
+    std::vector<Reader> parts;
+    parts.reserve(t.warps.size());
     for (auto& w : t.warps) {
       w.cta = u32(); w.warp = u32();
       w.events.resize(u32());
-      for (auto& e : w.events) e = readEvent();
+      parts.push_back(part(u64()));
     }
+    parallelFor(t.warps.size(), [&](uint64_t i) {
+      for (auto& e : t.warps[i].events) e = parts[i].readEvent();
+    });
     return t;
   }
 };

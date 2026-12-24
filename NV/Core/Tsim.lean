@@ -259,11 +259,11 @@ def params (p : Params) : Json :=
     ("gpcLaunchCycles", n p.launch.gpcLaunchCycles.value)]
 
 /-- The file `trace.h`'s `Reader.read` reads: its JSON (`config`, `params`, `launch`), the instructions' static
-records, and each warp's events (by key `cta * warps + warp`, in key order). -/
+records, and each warp's events (by key `cta * warps + warp`, in key order), each warp's preceded by their bytes. -/
 def file (json : Json) (statics : Array ByteArray) (warps : Array (Nat × Nat × Nat × ByteArray)) : ByteArray :=
-  let b := "TSIM0001".toUTF8
+  let b := "TSIM0002".toUTF8
   let b := str b json.compress
   let b := statics.foldl (· ++ ·) (u32 b statics.size)
-  warps.foldl (fun b (cta, warp, count, evs) => u32 (u32 (u32 b cta) warp) count ++ evs) (u32 b warps.size)
+  warps.foldl (fun b (cta, warp, count, evs) => u64 (u32 (u32 (u32 b cta) warp) count) evs.size ++ evs) (u32 b warps.size)
 
 end NV.Core.Tsim

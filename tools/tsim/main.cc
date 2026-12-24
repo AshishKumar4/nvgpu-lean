@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
       // `TSIM_PROFILE`: where the wall time went, to standard error.
       if (getenv("TSIM_PROFILE"))
         fprintf(stderr, "tsim: read %.1f s, setup %.1f s, run %.1f s (phase A %.1f s over %llu quanta, %u threads)\n",
-                readSec, setupSec - readSec, since() - setupSec, e.phaseASec, (unsigned long long)e.quanta, e.poolSize());
+                readSec, setupSec - readSec, since() - setupSec, e.phaseASec, (unsigned long long)e.quanta, tsim::poolSize());
       fputs(tsim::report(i, e.kernel, c).c_str(), stdout);
       if (i + 1 == files.size() && !countersOut.empty()) {
         FILE* o = fopen(countersOut.c_str(), "w");
