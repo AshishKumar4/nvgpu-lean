@@ -171,13 +171,10 @@ struct L2Mem {
     return start - t;
   }
 
-  // L2Mem.writeBack: the channel's time, and the bank's when the write opens a row (writeBankCycles, 0: none).
   void writeBack(u64 t, bool evicted, u64 line, u64 dirty) {
     if (!evicted || dirty == 0) return;
     u64 bytes = popcount(dirty) * c.sectorBytes;
-    u64 ch = channelOf(line);
-    takeChan(ch, t, bytes, true);
-    if (c.writeBankCycles != 0) bankAccess(ch, line, t, c.writeBankCycles);
+    takeChan(channelOf(line), t, bytes, true);
     counters.dramWriteBytes += bytes;
   }
 

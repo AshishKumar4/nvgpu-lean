@@ -28,7 +28,7 @@ struct Config {
       wavefrontCycles, l1Sets, l1Ways, l1Mshrs, l1TagSectors, front, backL1, backShared, dramExtra, codeDramReads,
       slices, partitions, l2Sets, l2Ways, channels, gpcs, tpcs, sliceRead, sliceWrite, xbarWriteBytes, xbarRed,
       turnBytes, dramBanks, bankCycles, atomCycles, dsmemOut, dsmemBack, pairOut, pairBack, smemAtomInterval,
-      tmemLatency, wgmmaOperandData, tryWaitLimit, tryWaitWake, writeBankCycles, lookahead;
+      tmemLatency, wgmmaOperandData, tryWaitLimit, tryWaitWake, lookahead;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -41,7 +41,6 @@ struct Config {
     F(gpcs); F(tpcs); F(sliceRead); F(sliceWrite); F(xbarWriteBytes); F(xbarRed); F(turnBytes); F(dramBanks);
     F(bankCycles); F(atomCycles); F(dsmemOut); F(dsmemBack); F(pairOut); F(pairBack); F(smemAtomInterval);
     F(tmemLatency); F(wgmmaOperandData); F(tryWaitLimit); F(tryWaitWake); F(lookahead);
-    writeBankCycles = j.numOr("writeBankCycles", 0);
 #undef F
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();

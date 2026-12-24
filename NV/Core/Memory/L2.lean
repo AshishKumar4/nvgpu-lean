@@ -311,16 +311,13 @@ private def bankAccess (m : L2Mem) (ch line t cycles : Nat) : Nat × L2Mem := Id
   let start := max t m.bankFree[i]!
   return (start - t, { m with bankFree := m.bankFree.set! i (start + cycles), bankRow := m.bankRow.set! i (grp + 1, start) })
 
-/-- Write a dirty line evicted from the L2 back to DRAM: its channel's time, and its bank's when it opens a row
-(`Config.writeBankCycles`, 0: none). -/
+/-- Write a dirty line evicted from the L2 back to DRAM. -/
 private def writeBack (m : L2Mem) (t : Nat) (victim : Option (Nat × Nat)) : L2Mem :=
   match victim with
   | some (line, dirty) =>
     if dirty == 0 then m else
     let bytes := popcount dirty * m.cfg.sectorBytes
-    let ch := channelOf m.cfg line
-    let (_, _, m) := m.takeChan ch t bytes true
-    let m := if m.cfg.writeBankCycles == 0 then m else (m.bankAccess ch line t m.cfg.writeBankCycles).2
+    let (_, _, m) := m.takeChan (channelOf m.cfg line) t bytes true
     { m with counters := { m.counters with dramWriteBytes := m.counters.dramWriteBytes + bytes } }
   | none => m
 
