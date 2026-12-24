@@ -702,7 +702,10 @@ class Engine {
         pc = taken ? in.target : pc + 1;
         continue;
       }
-      if (in.isSleep && in.guard < 0) {
+      // A sleep, unguarded or guarded by the wait's predicate (`@!P0 NANOSLEEP`: only while the wait fails); its
+      // length a recorded instance's.
+      if (in.isSleep && (in.guard < 0 || (Loc)in.guard == pred)) {
+        if (in.guard >= 0 && ans == in.guardNeg) ev.on = 0;
         for (auto& x : evs)
           if (x.pc == pc) { ev.sleepNs = x.sleepNs; break; }
         out.push_back(ev);
@@ -1264,7 +1267,7 @@ class Engine {
       u64 free = k < st.au->gmma.size() ? (u64)st.au->gmma[k].free : 0;
       if (free > t + queue) { s.readyAt = std::max(s.readyAt, free - queue); s.why = Stall::pipe; }
     }
-    if (in.isSleep && !in.sleepSyncs) {
+    if (in.isSleep && !in.sleepSyncs && e.on != 0) {
       u64 sleep = std::min<u64>(e.sleepNs, 1000000) * p.clockMHz / 1000;
       if (sleep > hold) { s.readyAt = std::max(s.readyAt, t + sleep); s.why = Stall::sleeping; }
     }

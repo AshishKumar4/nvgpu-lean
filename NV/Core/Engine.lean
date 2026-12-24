@@ -1814,9 +1814,10 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let free := (asyncU.gmma[si * p.smsps.value + q]?.map (·.free)).getD 0
         if free > t + queue then s := { s with readyAt := max s.readyAt (free - queue), why := .pipe }
       -- `NANOSLEEP t` suspends the warp for about `t` ns, at most 1 ms (PTX `nanosleep`: between 0
-      -- and twice `t`; the model takes `t`). `NANOSLEEP.SYNCS`, a barrier wait's backoff, wakes on
-      -- the barrier and is not held here.
-      if ins.opcode == "NANOSLEEP" && !ins.mods.contains "SYNCS" && !l.functional then
+      -- and twice `t`; the model takes `t`), when its guard lets a lane run: a spin's `@!P0 NANOSLEEP`
+      -- after a wait that succeeded sleeps not at all. `NANOSLEEP.SYNCS`, a barrier wait's backoff, wakes
+      -- on the barrier and is not held here.
+      if ins.opcode == "NANOSLEEP" && !ins.mods.contains "SYNCS" && !l.functional && on != 0 then
         let lane := (List.range 32).find? (fun i => (s.w.live >>> i.toUInt32) &&& 1 == 1) |>.getD 0
         let ns : Nat := match ins.operands[0]? with
           | some (NV.SASS.Operand.imm v) => v.toNat
