@@ -68,7 +68,7 @@ ENV
 # The accelerated mode's lifter and harness sources (NVGPU_LEAN_ACCEL; NVGPU_LEAN_LIFT names them), with the
 # special-function tables generated here, where the repository's NV/Num/MufuTables.lean is.
 mkdir -p "$b/lift"
-cp "$root/tools/lift/lift.py" "$root/tools/lift/rt.cuh" "$root/tools/lift/main.cu" "$b/lift/"
+cp "$root/tools/lift/lift.py" "$root/tools/lift/rules.json" "$root/tools/lift/rt.cuh" "$root/tools/lift/main.cu" "$b/lift/"
 (cd "$root" && python3 tools/lift/lift.py --tables "$b/lift/mufu_tables.cuh")
 git -C "$root" rev-parse HEAD > "$b/VERSION"
 rm -rf "$stage/fetch"
