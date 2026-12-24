@@ -729,6 +729,18 @@ def rules : List Rule := [
         lets := [flushF f32w (.mod ["FTZ"]) (fsrc 2), flushF f32w (.mod ["FTZ"]) (fsrc 3)] ++
           fcmpLets f32w (fun n => .mod0 n) 2 (.var 0) (.var 1),
         outs := [.p 0 (pbop (.var 5) (p 4)), .p 1 (pbop (not1 (.var 5)) (p 4))] }] },
+  { op := "FCHK", uniform := false, cases := [
+      -- `FCHK Pd, a, b`: whether a fast division a / b may be inexact. NVIDIA does not document the condition; this
+      -- is a conservative one (inferred): the fast path only for normal (or zero) a and normal b whose exponents
+      -- (biased, `e - 127` within ±100: 27…227) and their difference stay within 100. The differential tests check
+      -- the quotients, which are exact either way.
+      let normal (e : Ex) : Ex := .and (not1 (.eq e 0)) (not1 (.eq e 255))
+      let inRange (e : Ex) : Ex := .and (not1 (.lt e 27)) (not1 (.lt 227 e))
+      let (ea, eb) : Ex × Ex := (.var 2, .var 3)
+      { lets := [fsrc 1, fsrc 2, .and (.shr (.var 0) 23) 255, .and (.shr (.var 1) 23) 255],
+        outs := [.p 0 (not1 (.and (normal eb) (.or (.eq (.and (.var 0) 0x7fffffff) 0)
+          (.and (normal ea) (.and (inRange ea) (.and (inRange eb)
+            (.and (not1 (.lt (eb + 100) ea)) (not1 (.lt (ea + 100) eb)))))))))] }] },
   { op := "DSETP", uniform := false, cases := [
       -- `DSETP.cmp.bop Pd, Pq, a, b, Pc`: FSETP's on binary64, nothing flushed.
       { guards := [.mod0In (cmpNames ++ ["T", "F"]), .modAny ["AND", "OR", "XOR"]],

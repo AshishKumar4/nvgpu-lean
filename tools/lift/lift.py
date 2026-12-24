@@ -988,22 +988,6 @@ def f_dfloat(i):
     return wr64(o[0], f"(uint64_t)__double_as_longlong({e})")
 
 
-@form("FCHK")
-def f_fchk(i):
-    # The simulator's condition (`NV.SASS.Sem`, inferred there): the fast path only for normal (or
-    # zero) a and normal b whose exponents and their difference stay within 100 of 0.
-    o = i["ops"]
-    if i["mods"]:
-        raise Lift(f"FCHK modifiers {i['mods']}")
-    return (f"{{ uint32_t _a = {fsrc(o[1])}, _b = {fsrc(o[2])};"
-            f" int _ea = (int)((_a >> 23) & 255u) - 127, _eb = (int)((_b >> 23) & 255u) - 127;"
-            f" bool _na = ((_a >> 23) & 255u) != 0u && ((_a >> 23) & 255u) != 255u;"
-            f" bool _nb = ((_b >> 23) & 255u) != 0u && ((_b >> 23) & 255u) != 255u;"
-            f" bool _fast = _nb && ((_a & 0x7fffffffu) == 0u || (_na && _ea >= -100 && _ea <= 100 &&"
-            f" _eb >= -100 && _eb <= 100 && _ea - _eb <= 100 && _eb - _ea <= 100));"
-            f" {wrP(o[0], '!_fast')} }}")
-
-
 @form("MUFU")
 def f_mufu(i):
     o = i["ops"]

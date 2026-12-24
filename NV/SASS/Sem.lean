@@ -589,19 +589,6 @@ def decodeFloat (d : Dec) : Option Run :=
     else
       some <| d.res d.uniform fun x l => do
         wr (x.o 0) l (fin32 (NV.Num.fma f32 r ftz (← narrow x l 1) (← narrow x l 2) (← fs x l 3)))
-  | "FCHK" =>
-    -- `FCHK Pd, a, b`: whether a fast division of a / b may be inexact. NVIDIA does not document the condition; this is a conservative
-    -- one (inferred): the fast path only for normal (or zero) a and normal b whose exponents and
-    -- their difference stay well inside the normal range. The differential tests check the
-    -- quotients, which are exact either way.
-    some <| d.res d.uniform fun x l => do
-      let a ← fs x l 1; let b ← fs x l 2
-      let ex (v : Nat) : Int := ((v / 2 ^ 23) % 256 : Nat) - 127
-      let normal (v : Nat) : Bool := let e := (v / 2 ^ 23) % 256; e != 0 && e != 255
-      let zero (v : Nat) : Bool := v % 2 ^ 31 == 0
-      let fast := normal b && (zero a || normal a && ex a ≥ -100 && ex a ≤ 100 &&
-        ex b ≥ -100 && ex b ≤ 100 && (ex a - ex b) ≤ 100 && (ex b - ex a) ≤ 100)
-      wrP (x.o 0) l !fast
   | "DADD" | "DMUL" | "DFMA" =>
     let op := i.opcode
     some <| d.res d.uniform fun x l => do
