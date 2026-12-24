@@ -737,7 +737,7 @@ def checkFloatRules : IO (List String) := do
     let edge : List Nat := [0, 1, 2 ^ man - 1, 2 ^ man, 2 ^ man + 1, f.expMask - 1, 2 ^ (w - 2), f.expMask,
       f.expMask + 1, f.expMask + 2 ^ (man - 1), f.mag]
     let rnd := (words32 (w + f.e) 12).toList.map (·.toNat % 2 ^ w)
-    let ws := (edge ++ rnd).flatMap fun v => [v, v + f.sign]
+    let ws := (edge ++ rnd).flatMap fun v => [v % f.sign, v % f.sign + f.sign]
     for a in ws do
       for b in ws do
         for ftz in [false, true] do
