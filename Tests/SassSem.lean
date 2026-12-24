@@ -717,6 +717,49 @@ def checkCompiled : IO (List String) := do
   IO.println s!"compiled forms: {count} instructions compared"
   return out.take 20
 
+open NV.SASS.Rule NV.SASS.Rule.Ex in
+/-- The rule table's float helpers (`NV.SASS.Rule`'s `flushF`, `fmnmxF`, `fcmpLets`, which Sem and the lifter
+both take) against `NV.Num`'s `min`, `max` and `cmp`, on binary32, binary16 and bfloat16: every pair of a set of
+edge words (zeros, subnormals, normals, infinities, NaNs of both signs) and pseudo-random ones, flushed and not,
+`.NAN` and not, every comparison. -/
+def checkFloatRules : IO (List String) := do
+  let cases : List (String × FW × NV.Num.Format) :=
+    [("f32", f32w, .f32), ("f16", f16w, .f16), ("bf16", bf16w, .bf16)]
+  let ops : List (String × NV.Num.CmpOp) :=
+    [("EQ", .eq), ("NE", .ne), ("LT", .lt), ("LE", .le), ("GT", .gt), ("GE", .ge), ("EQU", .equ), ("NEU", .neu),
+     ("LTU", .ltu), ("LEU", .leu), ("GTU", .gtu), ("GEU", .geu), ("NUM", .num), ("NAN", .nan)]
+  let eval (e : Ex) (a b : Nat) : Option Nat :=
+    e.compile default (fun | .s 0 => some a | .s 1 => some b | _ => none) #[]
+  let mut out : List String := []
+  for (name, f, fmt) in cases do
+    let w := f.w
+    let man := w - 1 - f.e
+    let edge : List Nat := [0, 1, 2 ^ man - 1, 2 ^ man, 2 ^ man + 1, f.expMask - 1, 2 ^ (w - 2), f.expMask,
+      f.expMask + 1, f.expMask + 2 ^ (man - 1), f.mag]
+    let rnd := (words32 (w + f.e) 12).toList.map (·.toNat % 2 ^ w)
+    let ws := (edge ++ rnd).flatMap fun v => [v, v + f.sign]
+    for a in ws do
+      for b in ws do
+        for ftz in [false, true] do
+          let fa := flushF f (.lit (if ftz then 1 else 0)) (.src (.s 0))
+          let fb := flushF f (.lit (if ftz then 1 else 0)) (.src (.s 1))
+          for nanProp in [false, true] do
+            for isMin in [false, true] do
+              let got := eval (fmnmxF f (.lit (if isMin then 1 else 0)) (.lit (if nanProp then 1 else 0)) fa fb) a b
+              let want := if isMin then NV.Num.min fmt ftz nanProp false a b else NV.Num.max fmt ftz nanProp false a b
+              if got != some want then
+                out := out ++ [s!"{name} {if isMin then "min" else "max"} ftz={ftz} nan={nanProp} {a} {b}: {got} want {want}"]
+          for (op, c) in ops do
+            let lets := fcmpLets f (fun n => .lit (if n == op then 1 else 0)) 0 fa fb
+            -- The bindings in order, each over the earlier ones.
+            let rd : NV.SASS.Rule.Reader := fun | .s 0 => some a | .s 1 => some b | _ => none
+            let vs := lets.foldl (fun vs e => vs.push ((e.compile default rd vs).getD 0)) (#[] : Array Nat)
+            let got := vs[3]? == some 1
+            if got != NV.Num.cmp fmt c ftz a b then
+              out := out ++ [s!"{name} {op} ftz={ftz} {a} {b}: {got}"]
+  IO.println s!"float rules: {if out.isEmpty then "ok" else s!"{out.length} failures"}"
+  return out.take 20
+
 /-- `lake exe sass-sem [suite…]`: every suite, or the named ones. -/
 def main (args : List String) : IO UInt32 := do
   let mut failures : List String := []
@@ -751,6 +794,8 @@ def main (args : List String) : IO UInt32 := do
                 (← checkLateReadEdge)))
     else pure []
   IO.println s!"bounds under runs: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"
+  failures := failures ++ fs
+  let fs ← if args.isEmpty || args.contains "float-rules" then checkFloatRules else pure []
   failures := failures ++ fs
   let fs ← if args.isEmpty || args.contains "timing" then checkTiming else pure []
   IO.println s!"writeback timing: {if fs.isEmpty then "ok" else s!"{fs.length} failures"}"
