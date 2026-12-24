@@ -143,7 +143,11 @@ def decodeInt (d : Dec) : Option Run :=
       | .pr => some ((List.range 7).foldl (fun acc b =>
           if (if u then x.v.getUP b else x.v.getP b l) then acc ||| (1 <<< b) else acc) 0)
       | .low8 n => (x.low l n 8).map (·.toNat)
-      | .f n => (Float.src x.env x.v l 0x80000000 (x.o n)).map (·.toNat))
+      | .f n => (Float.src x.env x.v l 0x80000000 (x.o n)).map (·.toNat)
+      | .h2 n => do
+        let o := x.selecting n
+        let (h, lo) ← Float.halves o (← Float.src x.env x.v l 0x80008000 o)
+        pure (h.toNat * 2 ^ 16 + lo.toNat))
   else
   match op with
   | "RPCMOV" =>
@@ -601,51 +605,6 @@ def decodeFloat (d : Dec) : Option Run :=
     if i.hasMod "F64" then some <| d.res d.uniform fun x l => do
       wr64 (x.o 0) l (NV.Num.roundInt .f64 r false (← f64 x l 1)).toUInt64
     else some <| d.res d.uniform fun x l => do wr (x.o 0) l (NV.Num.roundInt f32 r ftz (← fs x l 1)).toUInt32
-  | "HSETP2" =>
-    -- `HSETP2[.BF16_V2].cmp.bop Pd, Pq, a, b, Pc`: Pd from the low halves, Pq from the high halves,
-    -- each combined with Pc (PTX `setp.{f16x2,bf16x2} p|q`, p for the low half).
-    match i.mods.findSome? Float.cmpOp, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
-    | some (some c), some bop =>
-      if i.hasMod "H_AND" then none else
-      some <| d.res d.uniform fun x l => do
-        let (ah, al) ← pair x l 2; let (bh, bl) ← pair x l 3
-        let pc ← x.p l 4
-        let ws ← wrP (x.o 0) l (← boolOp bop (NV.Num.cmp hf c ftz al bl) pc)
-        (wrP (x.o 1) l (← boolOp bop (NV.Num.cmp hf c ftz ah bh) pc)).map (ws ++ ·)
-    | _, _ => some d.fault
-  | "HSET2" =>
-    -- `HSET2[.BF].cmp[.FTZ].bop Rd, a, b, Pc` (PTX `set.cmp{.ftz}.{u32|f16x2}.f16x2`): per half the
-    -- comparison combined with Pc, as all ones, or with `.BF` as 1.0 of the halves' format, or 0.
-    match i.mods.findSome? Float.cmpOp, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
-    | some (some c), some bop =>
-      let one : Nat := if i.hasMod "BF" then (if hf == .bf16 then 0x3f80 else 0x3c00) else 0xffff
-      some <| d.res d.uniform fun x l => do
-        let (ah, al) ← pair x l 1; let (bh, bl) ← pair x l 2
-        let pc ← x.p l 3
-        let h (u v : Nat) : Option Nat := do pure (if ← boolOp bop (NV.Num.cmp hf c ftz u v) pc then one else 0)
-        wr (x.o 0) l (packed (← h ah bh) (← h al bl))
-    | _, _ => some d.fault
-  | "HMNMX2" =>
-    -- `HMNMX2 Rd, a, b, P`: per half, the minimum when P holds, else the maximum.
-    let nanProp := i.hasMod "NAN"
-    some <| d.res d.uniform fun x l => do
-      let (ah, al) ← pair x l 1; let (bh, bl) ← pair x l 2
-      let m (a b : Nat) (isMin : Bool) : Nat :=
-        if isMin then NV.Num.min hf false nanProp false a b else NV.Num.max hf false nanProp false a b
-      let isMin ← x.p l 3
-      wr (x.o 0) l (packed (m ah bh isMin) (m al bl isMin))
-  | "VHMNMX" =>
-    -- `VHMNMX[.BF16_V2][.NAN] Rd, a, b, c, P` (sm_90's three-input `min`/`max.{f16x2|bf16x2}`; an
-    -- attention kernel's `VHMNMX.BF16_V2.NAN R58, R56, R57, R58, !PT`): per half, the minimum of the
-    -- three when P holds, else the maximum, as `HMNMX2`'s of two folded (a NaN propagates with `.NAN`,
-    -- else loses to a number, either way whichever input it is).
-    let nanProp := i.hasMod "NAN"
-    some <| d.res d.uniform fun x l => do
-      let (ah, al) ← pair x l 1; let (bh, bl) ← pair x l 2; let (ch, cl) ← pair x l 3
-      let isMin ← x.p l 4
-      let m (a b : Nat) : Nat :=
-        if isMin then NV.Num.min hf false nanProp false a b else NV.Num.max hf false nanProp false a b
-      wr (x.o 0) l (packed (m (m ah bh) ch) (m (m al bl) cl))
   | "DSETP" =>
     -- `DSETP.cmp.bop Pd, Pq, a, b, Pc` (as `ISETP`; `FSETP` is the rule table's).
     if i.mods[0]? == some "MIN" || i.mods[0]? == some "MAX" then
@@ -672,19 +631,6 @@ def decodeFloat (d : Dec) : Option Run :=
         let pc ← x.p l 4
         let ws ← wrP (x.o 0) l (← boolOp bop rr pc)
         (wrP (x.o 1) l (← boolOp bop (!rr) pc)).map (ws ++ ·)
-    | _, _ => some d.fault
-  | "FSET" =>
-    -- `FSET[.BF].cmp.bop[.FTZ] Rd, a, b, Pc` (PTX `set.cmp.f32`): (a cmp b) bop Pc as 1.0 with
-    -- `.BF`, as all ones without; 0 otherwise.
-    let bf := i.hasMod "BF"
-    let ms := i.mods.filter (· != "BF")
-    match ms[0]?.bind Float.cmpOp, ms.find? (["AND", "OR", "XOR"].contains ·) with
-    | some c, some bop => some <| d.res d.uniform fun x l => do
-        let rr ← match c with
-          | some c => (do let a ← fs x l 1; let b ← fs x l 2; pure (NV.Num.cmp f32 c ftz a b))
-          | none => some (ms[0]? == some "T")
-        let v ← boolOp bop rr (← x.p l 3)
-        wr (x.o 0) l (if v then (if bf then 0x3F800000 else 0xFFFFFFFF) else 0)
     | _, _ => some d.fault
   | "DADD" | "DMUL" | "DFMA" =>
     let op := i.opcode

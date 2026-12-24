@@ -38,6 +38,9 @@ inductive Src where
   | low8 (n : Nat)
   /-- `Float.src` with `0x80000000`: a binary32 word, its sign modifiers (`-`, `|…|`) on the sign bit. -/
   | f (n : Nat)
+  /-- `Float.src` with `0x80008000` and `Float.halves`: a packed pair of 16-bit floats, high half above, its
+  sign modifiers on each half and its `.H0_H0`/`.H1_H1`/`.H1` selection applied. -/
+  | h2 (n : Nat)
   deriving Repr, BEq, Inhabited
 
 /-- An expression's value: a natural number (`Ex.eval`). -/
@@ -193,32 +196,49 @@ def icmp (signed a b : Ex) : Ex := icmpBy (lt32 signed) a b
 def pbop (a b : Ex) : Ex :=
   .ite (.mod ["AND"]) (.and a b) <| .ite (.mod ["OR"]) (.or a b) (.xor a b)
 
-/-! Binary32 words as naturals (`NV.Num` on `Format.f32`). -/
+/-! Float words as naturals (`NV.Num` on binary32, binary16 and bfloat16): exact, so the lifter's C is too. -/
+
+/-- A float format's word: `w` bits, `e` of them the exponent. -/
+structure FW where
+  w : Nat
+  e : Nat
+
+def f32w : FW := ⟨32, 8⟩
+def f16w : FW := ⟨16, 5⟩
+def bf16w : FW := ⟨16, 8⟩
+
+/-- The sign bit, the magnitude's bits (and the canonical NaN, `Format.nan`), and the exponent's bits. -/
+def FW.sign (f : FW) : Nat := 2 ^ (f.w - 1)
+def FW.mag (f : FW) : Nat := 2 ^ (f.w - 1) - 1
+def FW.expMask (f : FW) : Nat := 2 ^ (f.w - 1) - 2 ^ (f.w - 1 - f.e)
 
 def fsrc (n : Nat) : Ex := .src (.f n)
+def h2 (n : Nat) : Ex := .src (.h2 n)
 
 /-- `Format.flush` when `ftz` is 1: a subnormal (exponent 0) to its signed zero. -/
-def flush32 (ftz a : Ex) : Ex := .ite (.and ftz (.eq (.and a 0x7f800000) 0)) (.and a 0x80000000) a
+def flushF (f : FW) (ftz a : Ex) : Ex :=
+  .ite (.and ftz (.eq (.and a (.lit f.expMask)) 0)) (.and a (.lit f.sign)) a
 
 /-- 1 when the word is a NaN. -/
-def nan32 (a : Ex) : Ex := .lt 0x7f800000 (.and a 0x7fffffff)
+def nanF (f : FW) (a : Ex) : Ex := .lt (.lit f.expMask) (.and a (.lit f.mag))
 
-/-- `Format.orderKey` of a non-NaN word plus 2^31: its order by value, `-0` below `+0` when `signedZero`. -/
-def key32 (signedZero : Bool) (a : Ex) : Ex :=
-  let m := Ex.and a 0x7fffffff
-  .ite (.lt 0x7fffffff a) (.sub (.lit (if signedZero then 2 ^ 31 - 1 else 2 ^ 31)) m) (m + .lit (2 ^ 31))
+/-- `Format.orderKey` of a non-NaN word plus the sign bit: its order by value, `-0` below `+0` when
+`signedZero`. -/
+def keyF (f : FW) (signedZero : Bool) (a : Ex) : Ex :=
+  let m := Ex.and a (.lit f.mag)
+  .ite (.lt (.lit f.mag) a) (.sub (.lit (if signedZero then f.sign - 1 else f.sign)) m) (m + .lit f.sign)
 
 /-- `NV.Num.min` (`isMin` 1) or `max` of flushed words: a NaN loses to a number unless `nanProp` (then, as two
 NaNs, the canonical NaN); `-0 < +0`. -/
-def fmnmx32 (isMin nanProp a b : Ex) : Ex :=
-  .ite (.and nanProp (.or (nan32 a) (nan32 b))) 0x7fffffff <|
-  .ite (.and (nan32 a) (nan32 b)) 0x7fffffff <|
-  .ite (nan32 a) b <| .ite (nan32 b) a <|
-  .ite (.eq isMin (.lt (key32 true a) (key32 true b))) a b
+def fmnmxF (f : FW) (isMin nanProp a b : Ex) : Ex :=
+  .ite (.and nanProp (.or (nanF f a) (nanF f b))) (.lit f.mag) <|
+  .ite (.and (nanF f a) (nanF f b)) (.lit f.mag) <|
+  .ite (nanF f a) b <| .ite (nanF f b) a <|
+  .ite (.eq isMin (.lt (keyF f true a) (keyF f true b))) a b
 
-/-- `NV.Num.cmp` for the instruction's first modifier (`Float.cmpOp`'s names; `T` true, `F` false), of
-`un` (either operand a NaN) and the operands' keys `x` and `y` (`key32 false`). -/
-def fcmp32 (un x y : Ex) : Ex :=
+/-- `NV.Num.cmp` for the comparison the instruction names (`Float.cmpOp`'s names, `test` saying which; `T`
+true, `F` false), of `un` (either operand a NaN) and the operands' keys `x` and `y` (`keyF _ false`). -/
+def fcmpBy (test : String → Ex) (un x y : Ex) : Ex :=
   let ord (r : Ex) : Ex := .and (not1 un) r
   let uno (r : Ex) : Ex := .or un r
   let same := Ex.eq x y
@@ -227,8 +247,21 @@ def fcmp32 (un x y : Ex) : Ex :=
   [("EQ", ord same), ("NE", ord (not1 same)), ("LT", ord below), ("LE", ord (not1 above)), ("GT", ord above),
    ("GE", ord (not1 below)), ("EQU", uno same), ("NEU", uno (not1 same)), ("LTU", uno below),
    ("LEU", uno (not1 above)), ("GTU", uno above), ("GEU", uno (not1 below)), ("NUM", not1 un), ("NAN", un),
-   ("T", 1)].foldr
-    (fun (n, r) acc => .ite (.mod0 n) r acc) 0
+   ("T", 1)].foldr (fun (n, r) acc => .ite (test n) r acc) 0
+
+/-- The comparisons' names (`Float.cmpOp`'s), without `T` and `F`. -/
+def cmpNames : List String :=
+  ["EQ", "NE", "LT", "LE", "GT", "GE", "EQU", "NEU", "LTU", "LEU", "GTU", "GEU", "NUM", "NAN"]
+
+/-- The comparison the instruction names of flushed words `a` and `b`: the bindings from `k` on (NaN either,
+the two keys, the result), the result `.var (k + 3)`. -/
+def fcmpLets (f : FW) (test : String → Ex) (k : Nat) (a b : Ex) : List Ex :=
+  [.or (nanF f a) (nanF f b), keyF f false a, keyF f false b, fcmpBy test (.var k) (.var (k + 1)) (.var (k + 2))]
+
+/-- A packed pair's halves, and a pair from them. -/
+def hiH (v : Ex) : Ex := .shr v 16
+def loH (v : Ex) : Ex := .low v 16
+def packH (hi lo : Ex) : Ex := .add (.mul hi (.lit (2 ^ 16))) lo
 
 end Ex
 
@@ -492,25 +525,62 @@ def rules : List Rule := [
       -- `FSEL Rd, a, b, P`: a when P holds, else b, the words as the sign modifiers leave them.
       { outs := [.r 0 (.ite (p 3) (fsrc 1) (fsrc 2))] }] },
   { op := "FMNMX", uniform := false, cases := [
-      -- `FMNMX[.FTZ][.NAN] Rd, a, b, P`: the minimum when P holds, else the maximum (`fmnmx32`), the inputs
+      -- `FMNMX[.FTZ][.NAN] Rd, a, b, P`: the minimum when P holds, else the maximum (`fmnmxF`), the inputs
       -- flushed under `.FTZ`.
-      { lets := [flush32 (.mod ["FTZ"]) (fsrc 1), flush32 (.mod ["FTZ"]) (fsrc 2)],
-        outs := [.r 0 (fmnmx32 (p 3) (.mod ["NAN"]) (.var 0) (.var 1))] }] },
+      { lets := [flushF f32w (.mod ["FTZ"]) (fsrc 1), flushF f32w (.mod ["FTZ"]) (fsrc 2)],
+        outs := [.r 0 (fmnmxF f32w (p 3) (.mod ["NAN"]) (.var 0) (.var 1))] }] },
   { op := "FMNMX3", uniform := false, cases := [
       -- `FMNMX3[.FTZ][.NAN] Rd, a, b, c, P` (sm_100a): FMNMX of a and b, then of that and c (inferred;
       -- tests/sass diff-cube).
-      { lets := [flush32 (.mod ["FTZ"]) (fsrc 1), flush32 (.mod ["FTZ"]) (fsrc 2), flush32 (.mod ["FTZ"]) (fsrc 3),
-                 fmnmx32 (p 4) (.mod ["NAN"]) (.var 0) (.var 1)],
-        outs := [.r 0 (fmnmx32 (p 4) (.mod ["NAN"]) (.var 3) (.var 2))] }] },
+      { lets := [flushF f32w (.mod ["FTZ"]) (fsrc 1), flushF f32w (.mod ["FTZ"]) (fsrc 2),
+                 flushF f32w (.mod ["FTZ"]) (fsrc 3), fmnmxF f32w (p 4) (.mod ["NAN"]) (.var 0) (.var 1)],
+        outs := [.r 0 (fmnmxF f32w (p 4) (.mod ["NAN"]) (.var 3) (.var 2))] }] },
   { op := "FSETP", uniform := false, cases := [
       -- `FSETP.cmp.bop[.FTZ] Pd, Pq, a, b, Pc`: Pd = (a cmp b) bop Pc, Pq = ¬(a cmp b) bop Pc, the operands
       -- flushed under `.FTZ` (as `ISETP`'s).
-      { guards := [.mod0In ["EQ", "NE", "LT", "LE", "GT", "GE", "EQU", "NEU", "LTU", "LEU", "GTU", "GEU", "NUM",
-                            "NAN", "T", "F"], .modAny ["AND", "OR", "XOR"]],
-        lets := [flush32 (.mod ["FTZ"]) (fsrc 2), flush32 (.mod ["FTZ"]) (fsrc 3),
-                 .or (nan32 (.var 0)) (nan32 (.var 1)), key32 false (.var 0), key32 false (.var 1),
-                 fcmp32 (.var 2) (.var 3) (.var 4)],
+      { guards := [.mod0In (cmpNames ++ ["T", "F"]), .modAny ["AND", "OR", "XOR"]],
+        lets := [flushF f32w (.mod ["FTZ"]) (fsrc 2), flushF f32w (.mod ["FTZ"]) (fsrc 3)] ++
+          fcmpLets f32w (fun n => .mod0 n) 2 (.var 0) (.var 1),
         outs := [.p 0 (pbop (.var 5) (p 4)), .p 1 (pbop (not1 (.var 5)) (p 4))] }] },
+  { op := "FSET", uniform := false, cases := [
+      -- `FSET[.BF].cmp.bop[.FTZ] Rd, a, b, Pc` (PTX `set.cmp.f32`): (a cmp b) bop Pc as 1.0 with `.BF`, as all
+      -- ones without; 0 otherwise.
+      { guards := [.modAny (cmpNames ++ ["T", "F"]), .modAny ["AND", "OR", "XOR"]],
+        lets := [flushF f32w (.mod ["FTZ"]) (fsrc 1), flushF f32w (.mod ["FTZ"]) (fsrc 2)] ++
+          fcmpLets f32w (fun n => .mod [n]) 2 (.var 0) (.var 1),
+        outs := [.r 0 (.ite (pbop (.var 5) (p 3)) (.ite (.mod ["BF"]) 0x3F800000 0xFFFFFFFF) 0)] }] },
+  -- `HMNMX2[.BF16_V2][.NAN] Rd, a, b, P` and `VHMNMX[.BF16_V2][.NAN] Rd, a, b, c, P` (sm_90's three-input
+  -- `min`/`max.{f16x2|bf16x2}`): per half, the minimum (of the two, or of the three, pairwise) when P holds,
+  -- else the maximum; a NaN propagates with `.NAN`, else loses to a number.
+  { op := "HMNMX2", uniform := false, cases := [(bf16w, true), (f16w, false)].map fun (f, bf) =>
+      let m (a b : Ex) : Ex := fmnmxF f (p 3) (.mod ["NAN"]) a b
+      { need := if bf then ["BF16_V2"] else [], forbid := if bf then [] else ["BF16_V2"],
+        lets := [h2 1, h2 2],
+        outs := [.r 0 (packH (m (hiH (.var 0)) (hiH (.var 1))) (m (loH (.var 0)) (loH (.var 1))))] } },
+  { op := "VHMNMX", uniform := false, cases := [(bf16w, true), (f16w, false)].map fun (f, bf) =>
+      let m (a b : Ex) : Ex := fmnmxF f (p 4) (.mod ["NAN"]) a b
+      { need := if bf then ["BF16_V2"] else [], forbid := if bf then [] else ["BF16_V2"],
+        lets := [h2 1, h2 2, h2 3, m (hiH (.var 0)) (hiH (.var 1)), m (loH (.var 0)) (loH (.var 1))],
+        outs := [.r 0 (packH (m (.var 3) (hiH (.var 2))) (m (.var 4) (loH (.var 2))))] } },
+  -- `HSETP2[.BF16_V2].cmp[.FTZ].bop Pd, Pq, a, b, Pc` (PTX `setp.{f16x2,bf16x2} p|q`): Pd from the low halves,
+  -- Pq from the high halves, each combined with Pc. `HSET2[.BF][.BF16_V2].cmp[.FTZ].bop Rd, a, b, Pc` (PTX
+  -- `set.cmp.{u32|f16x2}.f16x2`): per half the comparison combined with Pc, as all ones, or with `.BF` as 1.0
+  -- of the halves' format, or 0. `.FTZ` flushes subnormal halves first.
+  { op := "HSETP2", uniform := false, cases := [(bf16w, true), (f16w, false)].map fun (f, bf) =>
+      let fl (v : Ex) : Ex := flushF f (.mod ["FTZ"]) v
+      { need := if bf then ["BF16_V2"] else [], forbid := ["H_AND"] ++ (if bf then [] else ["BF16_V2"]),
+        guards := [.modAny cmpNames, .modAny ["AND", "OR", "XOR"]],
+        lets := [h2 2, h2 3, fl (loH (.var 0)), fl (loH (.var 1)), fl (hiH (.var 0)), fl (hiH (.var 1))] ++
+          fcmpLets f (fun n => .mod [n]) 6 (.var 2) (.var 3) ++ fcmpLets f (fun n => .mod [n]) 10 (.var 4) (.var 5),
+        outs := [.p 0 (pbop (.var 9) (p 4)), .p 1 (pbop (.var 13) (p 4))] } },
+  { op := "HSET2", uniform := false, cases := [(bf16w, true), (f16w, false)].map fun (f, bf) =>
+      let fl (v : Ex) : Ex := flushF f (.mod ["FTZ"]) v
+      let one : Ex := .ite (.mod ["BF"]) (.lit (if bf then 0x3f80 else 0x3c00)) 0xffff
+      { need := if bf then ["BF16_V2"] else [], forbid := if bf then [] else ["BF16_V2"],
+        guards := [.modAny cmpNames, .modAny ["AND", "OR", "XOR"]],
+        lets := [h2 1, h2 2, fl (loH (.var 0)), fl (loH (.var 1)), fl (hiH (.var 0)), fl (hiH (.var 1))] ++
+          fcmpLets f (fun n => .mod [n]) 6 (.var 2) (.var 3) ++ fcmpLets f (fun n => .mod [n]) 10 (.var 4) (.var 5),
+        outs := [.r 0 (packH (.ite (pbop (.var 13) (p 3)) one 0) (.ite (pbop (.var 9) (p 3)) one 0))] } },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
   { op := "FLO", uniform := true, cases := [
@@ -641,7 +711,7 @@ def Ex.widthIn (ws : Array Nat) : Ex → Nat
   | .src (.pair _) | .src (.wide _) => 64
   | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
   | .src .pr => 7
-  | .src (.f _) => 32
+  | .src (.f _) | .src (.h2 _) => 32
   | .src (.low8 _) => 32
   | .lit v => max 1 (Nat.log2 v + 1)
   | .var k => ws.getD k 128
@@ -678,6 +748,7 @@ def Ex.toC (ws : Array Nat) : Ex → String
   | .src (.pair n) => s!"\{pair:{n}}" | .src (.wide n) => s!"\{wide:{n}}"
   | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
   | .src .pr => "{pr:}" | .src (.low8 n) => s!"\{low8:{n}}" | .src (.f n) => s!"\{f:{n}}"
+  | .src (.h2 n) => s!"\{h2:{n}}"
   | .lit v => cLit v
   | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"
   | .mod0 n => s!"(\{mod0:{n}} ? 1u : 0u)"

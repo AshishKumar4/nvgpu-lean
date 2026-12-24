@@ -1135,76 +1135,6 @@ def f_hfma2(i):
     return wr(o[0], f"{back}({f}({args}))")
 
 
-@form("HMNMX2")
-def f_hmnmx2(i):
-    # `HMNMX2[.BF16_V2][.NAN] Rd, a, b, P`: per half, the minimum where P holds, else the maximum
-    # (Sem's `HMNMX2`: `.NAN` propagates a NaN, else a NaN loses to a number). CUDA's own half and
-    # bfloat16 minimum and maximum are this instruction from sm_80 on, so the host GPU's results are it.
-    mods = i["mods"]
-    bf, nan = "BF16_V2" in mods, "NAN" in mods
-    rest = [m for m in mods if m not in ("BF16_V2", "NAN")]
-    if rest:
-        raise Lift(f"HMNMX2 modifiers {rest}")
-    o = i["ops"]
-    u2, back = ("u2bf", "bf2u") if bf else ("u2h", "h2u")
-    sfx = "_nan" if nan else ""
-    a, b = f"{u2}({hpair(o[1])})", f"{u2}({hpair(o[2])})"
-    return wr(o[0], f"({pred(o[3])} ? {back}(__hmin2{sfx}({a}, {b})) : {back}(__hmax2{sfx}({a}, {b})))")
-
-
-@form("VHMNMX")
-def f_vhmnmx(i):
-    # `VHMNMX[.BF16_V2][.NAN] Rd, a, b, c, P`: per half, the minimum of the three where P holds, else the
-    # maximum (Sem's `VHMNMX`: HMNMX2's of two folded, which a NaN either propagates or loses alike).
-    mods = i["mods"]
-    bf, nan = "BF16_V2" in mods, "NAN" in mods
-    rest = [m for m in mods if m not in ("BF16_V2", "NAN")]
-    if rest:
-        raise Lift(f"VHMNMX modifiers {rest}")
-    o = i["ops"]
-    u2, back = ("u2bf", "bf2u") if bf else ("u2h", "h2u")
-    sfx = "_nan" if nan else ""
-    a, b, c = (f"{u2}({hpair(o[k])})" for k in (1, 2, 3))
-    lo, hi = f"__hmin2{sfx}(__hmin2{sfx}({a}, {b}), {c})", f"__hmax2{sfx}(__hmax2{sfx}({a}, {b}), {c})"
-    return wr(o[0], f"({pred(o[4])} ? {back}({lo}) : {back}({hi}))")
-
-
-@form("HSETP2", "HSET2")
-def f_hsetp2(i):
-    # `HSETP2[.BF16_V2].cmp[.FTZ].bop Pd, Pq, a, b, Pc`: per half (Pd the low, Pq the high) the comparison
-    # combined with Pc; `HSET2[.BF][.BF16_V2].cmp[.FTZ].bop Rd, a, b, Pc`: per half all ones, or with
-    # `.BF` 1.0 of the halves' format, else 0 (Sem's `HSETP2`, `HSET2`; `.FTZ` flushes subnormal halves to
-    # zero first). A half is exact as binary32, so FSETP's comparison of the two decides it.
-    mods = i["mods"]
-    bf, ftz = "BF16_V2" in mods, "FTZ" in mods
-    c = next((m for m in mods if m in FCMP), None)
-    bop = next((m for m in mods if m in BOP), None)
-    rest = [m for m in mods if m not in FCMP and m not in BOP and m not in ("BF16_V2", "FTZ", "BF")]
-    if c is None or bop is None or rest or ("BF" in mods and i["op"] == "HSETP2"):
-        raise Lift(f"{i['op']} modifiers {mods}")
-    exp = "0x7f80u" if bf else "0x7c00u"
-
-    def half(x, hi):
-        u = f"(({x}) >> 16)" if hi else f"(({x}) & 0xffffu)"
-        if ftz:
-            u = f"((({u}) & {exp}) == 0u ? (({u}) & 0x8000u) : ({u}))"
-        return f"__uint_as_float(({u}) << 16)" if bf else f"__half2float(__ushort_as_half((unsigned short)({u})))"
-
-    o = i["ops"]
-    a, b, pc = (o[2], o[3], o[4]) if i["op"] == "HSETP2" else (o[1], o[2], o[3])
-    s = [f"{{ const uint32_t _x = {hpair(a)}, _y = {hpair(b)}; const bool _c = {pred(pc)};"]
-    for hi in (False, True):
-        s.append(f"{{ float _a = {half('_x', hi)}, _b = {half('_y', hi)}; bool _u = isnan(_a) || isnan(_b); "
-                 f"_r{'h' if hi else 'l'} = ({FCMP[c]}) {BOP[bop]} _c; }}")
-    s[0] += " bool _rl, _rh;"
-    if i["op"] == "HSETP2":
-        s.append(wrP(o[0], "_rl") + " " + wrP(o[1], "_rh"))
-    else:
-        one = ("0x3f80u" if bf else "0x3c00u") if "BF" in mods else "0xffffu"
-        s.append(wr(o[0], f"((_rh ? {one} : 0u) << 16 | (_rl ? {one} : 0u))"))
-    return " ".join(s) + " }"
-
-
 @form("ATOMG", "ATOMS", "RED", "REDG")
 def f_atom(i):
     # `ATOMG.E.op[.type][.STRONG.scope] [Pd,] Rd, [addr], Rb[, Rc]`, `REDG.E.op[.type] [addr], Rb`:
@@ -1295,19 +1225,6 @@ FCMP = {"EQ": "_a == _b", "NE": "(_a != _b && !_u)", "LT": "_a < _b", "LE": "_a 
         "GT": "_a > _b", "GE": "_a >= _b", "EQU": "(_a == _b || _u)", "NEU": "(_a != _b)",
         "LTU": "(_a < _b || _u)", "LEU": "(_a <= _b || _u)", "GTU": "(_a > _b || _u)",
         "GEU": "(_a >= _b || _u)", "NUM": "!_u", "NAN": "_u", "T": "true", "F": "false"}
-
-
-@form("FSET")
-def f_fset(i):
-    # `FSET[.BF].cmp.bop[.FTZ] Rd, a, b, Pc` (PTX `set.cmp.f32`): FSETP's comparison, (a cmp b) bop Pc
-    # as 1.0 with `.BF`, all ones without, else 0 (`NV.SASS.Sem`).
-    ops, mods = i["ops"], [m for m in i["mods"] if m != "BF"]
-    fl = (lambda x: f"flush32({x})") if "FTZ" in mods else (lambda x: x)
-    c, bop = mods[0], next(m for m in mods if m in BOP)
-    one = "0x3F800000u" if "BF" in i["mods"] else "0xFFFFFFFFu"
-    return (f"{{ float _a = __uint_as_float({fl(fsrc(ops[1]))}), _b = __uint_as_float({fl(fsrc(ops[2]))});"
-            f" bool _u = isnan(_a) || isnan(_b); bool _r = {FCMP[c]}; "
-            + wr(ops[0], f"((_r {BOP[bop]} {pred(ops[3])}) ? {one} : 0u)") + " }")
 
 
 @form("DSETP")
@@ -2177,7 +2094,7 @@ def guard_holds(i, g):
     raise Lift(f"rule guard {k}")
 
 
-PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low8|f|mod|mod0):([^}]*)\}")
+PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low8|f|h2|mod|mod0):([^}]*)\}")
 
 
 def rule_c(i, e):
@@ -2200,7 +2117,7 @@ def rule_c(i, e):
             # simulator never reads it, and the C never takes the branch.
             return "false" if k == "p" else "0u"
         o = ops[int(a)]
-        return {"s": val, "t": valN, "hi": hi, "pair": val64, "wide": val64w, "p": pred, "f": fsrc}[k](o)
+        return {"s": val, "t": valN, "hi": hi, "pair": val64, "wide": val64w, "p": pred, "f": fsrc, "h2": hpair}[k](o)
     return PLACE.sub(fill, e)
 
 
