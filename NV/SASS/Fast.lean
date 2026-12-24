@@ -205,7 +205,7 @@ def int? (f : Form) : Option Run := do
     let a ← v 2; let b ← v 3; let pc ← pmask? f.reads (f.o 4)
     let pd ← writeP? (f.o 0); let pq ← writeP? (f.o 1)
     let r ← if i.hasMod "EX" then do
-        -- the high-word step: lt || eq ∧ low, as `cmpEx`
+        -- the high-word step: lt || eq ∧ low, as `Rule`'s ISETP.EX
         let low ← pmask? f.reads (f.o 5)
         let lt ← icmp? "LT" signed; let gt ← icmp? "GT" signed
         let comb : (UInt32 → UInt32 → UInt32 → UInt32) ← match c with

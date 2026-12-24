@@ -157,7 +157,7 @@ def slt (a b : Ex) : Ex := .lt (.xor a 0x80000000) (.xor b 0x80000000)
 def lt32 (signed a b : Ex) : Ex := .ite signed (slt a b) (.lt a b)
 
 /-- `Exec.cmp signed op a b` for the instruction's first modifier `op`. -/
-def cmp (signed a b : Ex) : Ex :=
+def icmp (signed a b : Ex) : Ex :=
   let lt := lt32 signed a b
   let gt := lt32 signed b a
   let eq := Ex.eq a b
@@ -166,7 +166,7 @@ def cmp (signed a b : Ex) : Ex :=
   .ite (.mod0 "T") 1 0
 
 /-- The predicate combination the instruction's `AND`, `OR` or `XOR` names (`Exec.boolOp`). -/
-def bop (a b : Ex) : Ex :=
+def pbop (a b : Ex) : Ex :=
   .ite (.mod ["AND"]) (.and a b) <| .ite (.mod ["OR"]) (.or a b) (.xor a b)
 
 end Ex
@@ -289,12 +289,12 @@ def rules : List Rule := [
             .ite (.mod0 "GT") (.or (.var 2) (.and (.var 1) low)) <|
             .ite (.mod0 "GE") (.or (.var 2) (.and (.var 1) low)) <|
             .ite (.mod0 "EQ") (.and (.var 1) low) (.or (not1 (.var 1)) low)
-          [.p 0 (bop r (p 4)), .p 1 (bop (not1 r) (p 4))] },
+          [.p 0 (pbop r (p 4)), .p 1 (pbop (not1 r) (p 4))] },
       -- `ISETP.cmp[.U32].bop Pd, Pq, a, b, Pc`: Pd = (a cmp b) bop Pc, Pq = ¬(a cmp b) bop Pc.
       { forbid := ["EX", "U64", "S64"],
         guards := [.mod0In ["LT", "LE", "GT", "GE", "EQ", "NE", "T", "F"], .modAny ["AND", "OR", "XOR"]],
-        lets := [cmp (not1 (.mod ["U32"])) (s 2) (s 3)],
-        outs := [.p 0 (bop (.var 0) (p 4)), .p 1 (bop (not1 (.var 0)) (p 4))] }] },
+        lets := [icmp (not1 (.mod ["U32"])) (s 2) (s 3)],
+        outs := [.p 0 (pbop (.var 0) (p 4)), .p 1 (pbop (not1 (.var 0)) (p 4))] }] },
   { op := "VIMNMX3", uniform := false, cases := [
       -- `VIMNMX3[.U32] Rd, a, b, c, P`: the minimum of a, b and c when P holds, else the maximum.
       { lets := [.ite (.eq (p 4) (lt32 (not1 (.mod ["U32"])) (s 1) (s 2))) (s 1) (s 2)],
@@ -399,15 +399,15 @@ partial def Ex.compile (i : Instr) : Ex → (Reader → Array Nat → Option Nat
   | .lop3 a b c lut =>
     let fa := a.compile i; let fb := b.compile i; let fc := c.compile i; let fl := lut.compile i
     fun rd vs => do
-      pure (lop3 (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fc rd vs).toUInt32 (← fl rd vs).toUInt32).toNat
+      pure (Exec.lop3 (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fc rd vs).toUInt32 (← fl rd vs).toUInt32).toNat
   | .prmt a b sel =>
     let fa := a.compile i; let fb := b.compile i; let fs := sel.compile i
-    fun rd vs => do pure (prmt (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
+    fun rd vs => do pure (Exec.prmt (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
   | .shf left signed wide wrap hi lo hiw sh =>
     let flag (e : Ex) : Bool := (e.compile i (fun _ => none) #[]).getD 0 != 0
-    let (l, sg, w, wr, h) := (flag left, flag signed, flag wide, flag wrap, flag hi)
+    let (l, sg, w, wp, h) := (flag left, flag signed, flag wide, flag wrap, flag hi)
     let fa := lo.compile i; let fb := hiw.compile i; let fs := sh.compile i
-    fun rd vs => do pure (shf l sg w wr h (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
+    fun rd vs => do pure (Exec.shf l sg w wp h (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
   | .popc a => let f := a.compile i; fun rd vs => (f rd vs).map popc32
   | .brev a => let f := a.compile i; fun rd vs => (f rd vs).map brev32
   | .msb a => let f := a.compile i; fun rd vs => (f rd vs).map msb32
@@ -419,10 +419,10 @@ where
 /-- A case compiled for the instruction: from the lane's reader to its writes. -/
 def Case.compile (c : Case) (i : Instr) : Nat → Reader → Option (List Write) :=
   let lets := c.lets.map (·.compile i)
-  let outs := c.outs.map fun
-    | .r d e => let f := e.compile i; fun (l : Nat) rd vs => do wr (whole i d) l ((← f rd vs) % 2 ^ 32).toUInt32
-    | .r64 d e => let f := e.compile i; fun l rd vs => do wr64 (whole i d) l ((← f rd vs) % 2 ^ 64).toUInt64
-    | .p d e => let f := e.compile i; fun l rd vs => do wrP (whole i d) l ((← f rd vs) != 0)
+  let outs : List (Nat → Reader → Array Nat → Option (List Write)) := c.outs.map fun
+    | .r d e => let f := e.compile i; fun l rd vs => do Exec.wr (whole i d) l ((← f rd vs) % 2 ^ 32).toUInt32
+    | .r64 d e => let f := e.compile i; fun l rd vs => do Exec.wr64 (whole i d) l ((← f rd vs) % 2 ^ 64).toUInt64
+    | .p d e => let f := e.compile i; fun l rd vs => do Exec.wrP (whole i d) l ((← f rd vs) != 0)
   fun l rd => do
     let mut vs : Array Nat := #[]
     for f in lets do vs := vs.push (← f rd vs)
@@ -440,16 +440,16 @@ def Ex.widthIn (ws : Array Nat) : Ex → Nat
   | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
   | .lit v => max 1 (Nat.log2 v + 1)
   | .var k => ws.getD k 128
-  | .add a b => max a.widthIn ws b.widthIn ws + 1
-  | .mul a b => a.widthIn ws + b.widthIn ws
-  | .sub a _ => a.widthIn ws
-  | .and a b => min a.widthIn ws b.widthIn ws
-  | .or a b | .xor a b => max a.widthIn ws b.widthIn ws
-  | .shr a k => a.widthIn ws - min k (a.widthIn ws - 1)
-  | .shrBy a _ => a.widthIn ws
-  | .low a k => min a.widthIn ws k
+  | .add a b => max (a.widthIn ws) (b.widthIn ws) + 1
+  | .mul a b => (a.widthIn ws) + (b.widthIn ws)
+  | .sub a _ => (a.widthIn ws)
+  | .and a b => min (a.widthIn ws) (b.widthIn ws)
+  | .or a b | .xor a b => max (a.widthIn ws) (b.widthIn ws)
+  | .shr a k => (a.widthIn ws) - min k ((a.widthIn ws) - 1)
+  | .shrBy a _ => (a.widthIn ws)
+  | .low a k => min (a.widthIn ws) k
   | .shlLow _ _ k => k
-  | .ite _ a b => max a.widthIn ws b.widthIn ws
+  | .ite _ a b => max (a.widthIn ws) (b.widthIn ws)
   | .lop3 .. | .prmt .. | .shf .. | .brev _ | .msb _ => 32
   | .popc _ => 6
 
