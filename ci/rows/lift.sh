@@ -4,7 +4,12 @@
 # The exports, lifted, are kept as an artifact (lift-exports.tgz): on a GPU, `check.sh` over them
 # runs each launch there and compares it with the simulator's result byte for byte.
 set -eu
-lake build sim
+# The rule table's C (`lake exe lift-rules`) is the lifter's tools/lift/rules.json, as committed (kept as an
+# artifact: copy it in when a rule changes).
+lake build sim lift-rules
+lake exe lift-rules > /tmp/rules.json
+[ -n "${ARMADA_ARTIFACTS:-}" ] && cp /tmp/rules.json "$ARMADA_ARTIFACTS/rules.json"
+cmp -s /tmp/rules.json tools/lift/rules.json || { echo "tools/lift/rules.json differs from lake exe lift-rules"; exit 1; }
 out=$(mktemp -d)
 # The examples each part runs (the examples row's lists), and the special-function sweep.
 # Each export bounded (LIFT_CASE_MINUTES, default 10: the whole row, every export, its build and the lifting, ran

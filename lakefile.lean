@@ -119,5 +119,8 @@ lean_exe «ptx-audit» where
 lean_exe kept where
   root := `Tools.Kept
 
+lean_exe «lift-rules» where
+  root := `Tools.LiftRules
+
 lean_exe calibrate where
   root := `Tools.Calibrate

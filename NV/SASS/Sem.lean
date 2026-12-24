@@ -1,6 +1,7 @@
 import NV.SASS.Async
 import NV.SASS.Float
 import NV.SASS.Fast
+import NV.SASS.Rule
 import NV.SASS.Footprint
 import NV.PTX.Sem.Matrix
 import NV.PTX.Sem.Int
@@ -121,22 +122,6 @@ def fault (d : Dec) : Run := fun _ _ _ _ => .fault d.bad
 
 end Dec
 
-/-- `ISETP.cmp.EX`: the high-word step of a 64-bit comparison, `low` the low words' result. -/
-def cmpEx (op : String) (signed : Bool) (a b : UInt32) (low : Bool) : Option Bool := do
-  let lt ← cmp signed "LT" a b
-  let eq ← cmp signed "EQ" a b
-  let gt ← cmp signed "GT" a b
-  match op with
-  | "LT" | "LE" => some (lt || eq && low)
-  | "GT" | "GE" => some (gt || eq && low)
-  | "EQ" => some (eq && low)
-  | "NE" => some (!eq || low)
-  | _ => none
-
-
-/-- Bits of `v` most significant first: the index of the highest set bit. -/
-def msb? (v : UInt32) : Option Nat := (List.range 32).reverse.find? fun b => (v >>> b.toUInt32) &&& 1 == 1
-
 /-- Integer, logic, predicate and move instructions on the vector and uniform datapaths. -/
 def decodeInt (d : Dec) : Option Run :=
   let i := d.i
@@ -144,15 +129,23 @@ def decodeInt (d : Dec) : Option Run :=
   let (u, op) := if i.opcode.startsWith "U" then (true, (i.opcode.drop 1).toString) else (false, i.opcode)
   let res := d.res u
   let nP (from_ : Nat) := ((i.operands.toList.drop from_).takeWhile isPred).length
+  -- The forms of the rule table (`NV.SASS.Rule`, which the lifter prints as C).
+  if let some c := Rule.caseOf i then
+    let f := c.compile i
+    some (res fun x l => f l fun
+      | .s n => (x.s l n).map (·.toNat)
+      | .t n => x.sN l n
+      | .hi n => (srcHi x.env x.v l (x.o n)).map (·.toNat)
+      | .pair n => (src64 x.env x.v l (x.o n)).map (·.toNat)
+      | .p n => (x.p l n).map fun b => if b then 1 else 0)
+  else
   match op with
   | "MOV" =>
-    if i.operands.size > 2 && d.o 2 != .imm 0xf then some d.fault else
-    -- `MOV.64 Rd, a` (sm_100 on): a register pair, or a 64-bit immediate as written.
-    if i.hasMod "64" then
-      some (res fun x l => do
-        wr64 (x.o 0) l (← match x.o 1 with | .imm b => some b | o => src64 x.env x.v l o))
-    else
-    some (res fun x l => do wr (x.o 0) l (← x.s l 1))
+    -- `MOV.64 Rd, a` (sm_100 on): a register pair, or a 64-bit immediate as written. (`MOV Rd, a` is
+    -- the rule table's.)
+    if i.operands.size > 2 && d.o 2 != .imm 0xf || !i.hasMod "64" then some d.fault else
+    some (res fun x l => do
+      wr64 (x.o 0) l (← match x.o 1 with | .imm b => some b | o => src64 x.env x.v l o))
   | "RPCMOV" =>
     -- `RPCMOV.32 Rpc.LO, Ra` and `RPCMOV.32 Rd, Rpc.LO` (`.HI` the other half): a register to or
     -- from the lane's return-address register, where sm_100a code also keeps a value while it
@@ -164,153 +157,18 @@ def decodeInt (d : Dec) : Option Run :=
     | some hi, none => some (res fun x l => do pure [.rpc hi (lane32 l) (← x.s l 1)])
     | none, some hi => some (res fun x l => wr (x.o 0) l (x.v.get (.rpc hi) l))
     | _, _ => some d.fault
-  | "IMAD" =>
-    let signed := !i.hasMod "U32"
-    if i.hasMod "WIDE" then
-      -- `IMAD.WIDE[.U32][.X] Rd, [Pc,] a, b, c[, Pin]`: the 64-bit a·b + c (+ carry in) to the pair
-      -- at Rd, with the carry out of bit 63.
-      let n := nP 1
-      let carryIn := i.hasMod "X"
-      some (res fun x l => do
-        let a ← x.s l (1 + n); let b ← x.s l (2 + n)
-        let c := toU64 (← x.s l (3 + n)) (← srcHi x.env x.v l (x.o (3 + n)))
-        let p : UInt64 := if signed then (a.toInt32.toInt64 * b.toInt32.toInt64).toUInt64
-          else a.toUInt64 * b.toUInt64
-        let cin := if carryIn && (x.p l (4 + n)).getD false then 1 else 0
-        let t := p.toNat + c.toNat + cin
-        let ws ← wr64 (x.o 0) l t.toUInt64
-        if n ≥ 1 then (wrP (x.o 1) l (t ≥ 2 ^ 64)).map (ws ++ ·) else some ws)
-    else if i.hasMod "HI" then
-      -- `IMAD.HI[.U32][.X] Rd, [Pc,] a, b, c[, Pin]`: the high word of the 64-bit sum of the product
-      -- and the register pair `c:c+1` (`c` the low word; a constant or immediate c is the low word
-      -- alone), plus the carry in, with the carry out of the high word (the remainder of `t % 9` checks it,
-      -- tests/diff/ampere.ptx).
-      let n := nP 1
-      let carryIn := i.hasMod "X"
-      some (res fun x l => do
-        let a ← x.s l (1 + n); let b ← x.s l (2 + n)
-        let c : Nat ← match x.o (3 + n) with
-          | .reg ⟨.r, r⟩ m => do
-            let v := (toU64 (← x.s l (3 + n)) (if r == 255 then 0 else x.v.getR (r + 1) l)).toNat
-            pure (if m.neg then (2 ^ 64 - v) % 2 ^ 64 else v)
-          | _ => do pure (← x.s l (3 + n)).toNat
-        let p : Int := if signed then (a.toInt32.toInt * b.toInt32.toInt) else (a.toNat * b.toNat : Nat)
-        let cin : Nat := if carryIn && (x.p l (4 + n)).getD false then 1 else 0
-        let t := (p + c + (cin * 2 ^ 32 : Nat)) % 2 ^ 64
-        let carry := (p % 2 ^ 64).toNat + c + cin * 2 ^ 32 ≥ 2 ^ 64
-        let ws ← wr (x.o 0) l (t / 2 ^ 32).toNat.toUInt32
-        if n ≥ 1 then (wrP (x.o 1) l carry).map (ws ++ ·) else some ws)
-    else if i.hasMod "X" then some (res fun x l => do
-      -- `IMAD.X Rd, a, b, c, Pin`: the high-word step of a 64-bit multiply-add.
-      let cin : UInt32 := if (← x.p l 4) then 1 else 0
-      wr (x.o 0) l ((← x.s l 1) * (← x.s l 2) + (← x.s l 3) + cin))
-    else some (res fun x l => do wr (x.o 0) l ((← x.s l 1) * (← x.s l 2) + (← x.s l 3)))
-  | "IADD3" =>
-    -- `IADD3[.X] Rd, [Pc0, [Pc1,]] a, b, c[, Pin0, Pin1]`: the sum's carry out of the low word (0
-    -- to 2) as two predicates of weight one each, Pc0 when it is at least 1 and Pc1 when 2, so
-    -- `IADD3.X` adding Pin0 + Pin1 takes it whole;
-    -- `UIADD3.64 URd, a, b, c` adds register pairs.
-    let n := nP 1
-    let carryIn := i.hasMod "X"
-    if i.hasMod "64" then some (res fun x l => do
-      let v (k : Nat) : Option UInt64 := src64 x.env x.v l (x.o (k + n))
-      wr64 (x.o 0) l ((← v 1) + (← v 2) + (← v 3)))
-    else some (res fun x l => do
-      let a ← x.sN l (1 + n); let b ← x.sN l (2 + n); let c ← x.sN l (3 + n)
-      let cin := if carryIn then
-        [x.o (4 + n), x.o (5 + n)].foldl (fun acc q => acc + (if (pred x.v l q).getD false then 1 else 0)) 0
-        else 0
-      let t := a + b + c + cin
-      let ws ← wr (x.o 0) l (t % 2 ^ 32).toUInt32
-      let ws ← if n ≥ 1 then (wrP (x.o 1) l (t / 2 ^ 32 ≥ 1)).map (ws ++ ·) else some ws
-      if n ≥ 2 then (wrP (x.o 2) l (t / 2 ^ 32 ≥ 2)).map (ws ++ ·) else some ws)
-  | "VIADD" =>
-    -- `VIADD.S32.ISAT` (`add.sat.s32`, and integer MMA's `.satfinite` accumulation on sm_120a):
-    -- the signed sum clamped to the 32-bit range.
-    if i.hasMod "ISAT" then
-      if !i.hasMod "S32" then none else
-      some (res fun x l => do
-        let t := (← x.s l 1).toInt32.toInt + (← x.s l 2).toInt32.toInt
-        wr (x.o 0) l (Int.toInt32 (max (-2 ^ 31) (min (2 ^ 31 - 1) t))).toUInt32)
-    else some (res fun x l => do wr (x.o 0) l ((← x.s l 1) + (← x.s l 2)))
   | "IADD" =>
     -- `IADD.64 Rd, a, b` (sm_100 on): the 64-bit sum of register pairs or a pair and a
     -- sign-extended immediate; `-b` negates the pair.
     if !i.hasMod "64" then none else
     some (res fun x l => do wr64 (x.o 0) l ((← src64 x.env x.v l (x.o 1)) + (← src64 x.env x.v l (x.o 2))))
-  | "LEA" =>
-    if i.hasMod "HI" then
-      -- `LEA.HI[.X][.SX32] Rd, [Pc,] a, b, c, s[, Pin]`: b plus the high word of (c:a) << s,
-      -- where `.SX32` takes the sign extension of a for c; `.X` adds the carry in; Pc is the
-      -- carry out of the sum (as `LEA`'s). `~a` inverts the pair (c:a).
-      let sx := i.hasMod "SX32"
-      let carryIn := i.hasMod "X"
-      let n := nP 1
-      let inv := match d.o (1 + n) with | .reg _ m => m.not | .not _ => true | _ => false
-      some (res fun x l => do
-        let a ← x.s l (1 + n); let b ← x.s l (2 + n)
-        let c ← if sx then some (if a.toInt32 < 0 then 0xffffffff else 0) else x.s l (3 + n)
-        let c := if inv && !sx then ~~~c else c
-        let sh ← x.s l (if sx then 3 + n else 4 + n)
-        let hi := shf true false true false true a c sh
-        let cin : Nat :=
-          if carryIn && (x.p l (if sx then 4 + n else 5 + n)).getD false then 1 else 0
-        let t := b.toNat + hi.toNat + cin
-        let ws ← wr (x.o 0) l (t % 2 ^ 32).toUInt32
-        if n ≥ 1 then (wrP (x.o 1) l (t ≥ 2 ^ 32)).map (ws ++ ·) else some ws)
-    else
-      -- `LEA[.X] Rd, [Pc,] a, b, s[, Pin]`: (a << s) + b, with the carry out; `.X` adds the carry
-      -- in Pin, as `LEA.HI.X` does (a 64-bit shift-and-add's high half, `tests/diff/leax.ptx`).
-      -- `-a` is negated after the shift, as `IADD3`'s operands are (`Exec.srcN`): when a << s is 0
-      -- it carries out (Triton's 64-bit row bound `ULEA UR14, UP0, -UR8, 0x3c, 0x3` takes its high
-      -- word's carry from it).
-      let n := nP 1
-      let neg := match d.o (1 + n) with | .reg _ m => m.neg && !m.not | .neg _ => true | _ => false
-      let carryIn := i.hasMod "X"
-      some (res fun x l => do
-        let a ← x.sN l (1 + n); let b ← x.sN l (2 + n); let sh ← x.s l (3 + n)
-        let s := (a <<< sh.toNat) % 2 ^ 32
-        let cin : Nat := if carryIn && (x.p l (4 + n)).getD false then 1 else 0
-        let t := (if neg && s == 0 then 2 ^ 32 else s) + b + cin
-        let ws ← wr (x.o 0) l (t % 2 ^ 32).toUInt32
-        if n ≥ 1 then (wrP (x.o 1) l (t ≥ 2 ^ 32)).map (ws ++ ·) else some ws)
-  | "SHF" =>
-    let signed := i.hasMod "S32" || i.hasMod "S64"
-    let wide := i.hasMod "U64" || i.hasMod "S64"
-    let left := i.hasMod "L"; let hi := i.hasMod "HI"; let wrap := i.hasMod "W"
-    some (res fun x l => do
-      wr (x.o 0) l (shf left signed wide wrap hi (← x.s l 1) (← x.s l 3) (← x.s l 2)))
-  | "LOP3" =>
-    -- `LOP3.LUT [Pd,] Rd, a, b, c, lut, Pq`: `.PAND`/`.POR` combines
-    -- result ≠ 0 with Pq.
-    let pOut := isPred (d.o 0)
-    let b0 := if pOut then 2 else 1
-    some (res fun x l => do
-      let r := lop3 (← x.s l b0) (← x.s l (b0 + 1)) (← x.s l (b0 + 2)) (← x.s l (b0 + 3))
-      if pOut then do
-        let p ← if i.hasMod "PAND" then (x.p l (b0 + 4)).map (r != 0 && ·)
-          else if i.hasMod "POR" then (x.p l (b0 + 4)).map (r != 0 || ·)
-          else some (r != 0)
-        let ws ← wrP (x.o 0) l p
-        (wr (x.o 1) l r).map (ws ++ ·)
-      else wr (x.o 0) l r)
-  | "PLOP3" =>
-    -- `PLOP3.LUT Pd, Pq, a, b, c, lut, lut'`: Pd = lut(a, b, c), Pq = lut'(a, b, c).
-    some (res fun x l => do
-      let bit (n : Nat) : Option UInt32 := (x.p l n).map fun v => if v then 1 else 0
-      let a ← bit 2; let b ← bit 3; let c ← bit 4
-      let r1 := lop3 a b c (← x.s l 5) &&& 1; let r2 := lop3 a b c (← x.s l 6) &&& 1
-      let ws ← wrP (x.o 0) l (r1 == 1)
-      (wrP (x.o 1) l (r2 == 1)).map (ws ++ ·))
   | "ISETP" =>
-    -- `ISETP.cmp[.U32].bop[.EX] Pd, Pq, a, b, Pc[, Plow]`: Pd = (a cmp b) bop Pc, Pq = ¬(a cmp b)
-    -- bop Pc; `.EX` compares the high words of a 64-bit comparison whose low result is Plow.
-    -- `.U64`/`.S64` (sm_100 on): one comparison of register pairs.
-    let wide := i.hasMod "U64" || i.hasMod "S64"
-    let signed := if wide then i.hasMod "S64" else !i.hasMod "U32"
-    let ex := i.hasMod "EX"
+    -- `ISETP.cmp.{U64|S64}.bop Pd, Pq, a, b, Pc` (sm_100 on): one comparison of register pairs, Pd = (a cmp b)
+    -- bop Pc, Pq = ¬(a cmp b) bop Pc. (The 32-bit forms are the rule table's.)
+    if !(i.hasMod "U64" || i.hasMod "S64") then some d.fault else
+    let signed := i.hasMod "S64"
     match i.mods[0]?, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
-    | some c, some bop => if wide then some (res fun x l => do
+    | some c, some bop => some (res fun x l => do
         let a ← src64 x.env x.v l (x.o 2); let b ← src64 x.env x.v l (x.o 3)
         let (u, v) : Int × Int := if signed then (a.toInt64.toInt, b.toInt64.toInt) else (a.toNat, b.toNat)
         let r ← match c with
@@ -319,29 +177,10 @@ def decodeInt (d : Dec) : Option Run :=
         let pc ← x.p l 4
         let ws ← wrP (x.o 0) l (← boolOp bop r pc)
         (wrP (x.o 1) l (← boolOp bop (!r) pc)).map (ws ++ ·))
-      else some (res fun x l => do
-        let a ← x.s l 2; let b ← x.s l 3
-        let r ← if ex then cmpEx c signed a b (← x.p l 5) else cmp signed c a b
-        let pc ← x.p l 4
-        let ws ← wrP (x.o 0) l (← boolOp bop r pc)
-        (wrP (x.o 1) l (← boolOp bop (!r) pc)).map (ws ++ ·))
     | _, _ => some d.fault
-  | "VIMNMX3" =>
-    -- `VIMNMX3[.U32] Rd, a, b, c, P`: the minimum of a, b and c when P holds, else the maximum
-    -- (as `VIMNMX`).
-    let signed := !i.hasMod "U32"
-    some (res fun x l => do
-      let a ← x.s l 1; let b ← x.s l 2; let c ← x.s l 3
-      let isMin ← x.p l 4
-      let pick (u v : UInt32) : Option UInt32 := do
-        let lt ← cmp signed "LT" u v
-        pure (if isMin == lt then u else v)
-      wr (x.o 0) l (← pick (← pick a b) c))
-  | "IMNMX" | "VIMNMX" | "VIADDMNMX" =>
-    -- `[V]IMNMX[.U32] Rd, a, b, P` and `VIADDMNMX[.U32] Rd, a, b, c, P`: the minimum when P holds,
-    -- else the maximum, of a and b (of a + b and c).
-    let signed := !i.hasMod "U32"
-    let three := op == "VIADDMNMX"
+  | "IMNMX" | "VIMNMX" =>
+    -- `[V]IMNMX` of register pairs and of packed lanes (the 32-bit forms are the rule table's): the minimum
+    -- when P holds, else the maximum.
     -- `IMNMX.S64|U64 Pu, Pv, Rd, a, b, P, Q` (sm_100 on): of register pairs, the minimum when P
     -- holds. Pu, Pv and Q are PT and !PT in every listing seen; what they mean otherwise is unknown, so other forms fault.
     if i.hasMod "S64" || i.hasMod "U64" then
@@ -357,7 +196,7 @@ def decodeInt (d : Dec) : Option Run :=
     -- `VIMNMX[.U32] Rd, PT, PT, a, b, P` (sm_100a): two predicate operands before
     -- the sources, PT in every listing seen; what they mean otherwise is unknown, so other forms
     -- fault.
-    let preds := !three && (match d.o 1, d.o 2 with
+    let preds := (match d.o 1, d.o 2 with
       | .reg ⟨.p, _⟩ _, .reg ⟨.p, _⟩ _ => true | _, _ => false)
     let sinkPT (n : Nat) : Bool := match d.o n with
       | .reg ⟨.p, 7⟩ m => !m.not | _ => false
@@ -371,7 +210,6 @@ def decodeInt (d : Dec) : Option Run :=
       else none
     let relu := i.hasMod "RELU"
     if let some (w, sgn) := packed then
-      if three then none else
       some (res fun x l => do
         let a ← x.s l (1 + k); let b ← x.s l (2 + k)
         let isMin ← x.p l (3 + k)
@@ -384,22 +222,7 @@ def decodeInt (d : Dec) : Option Run :=
           let m := if relu then max 0 m else m
           acc ||| (((m % 2 ^ w).toNat).toUInt32 <<< (w * j).toUInt32)) (0 : UInt32)
         wr (x.o 0) l r)
-    else
-    some (res fun x l => do
-      let (a, b, pi) ← if three then (do pure ((← x.s l 1) + (← x.s l 2), ← x.s l 3, 4))
-        else (do pure (← x.s l (1 + k), ← x.s l (2 + k), 3 + k))
-      let lt ← cmp signed "LT" a b
-      let m := if (← x.p l pi) == lt then a else b
-      wr (x.o 0) l (if relu && m.toInt32 < 0 then 0 else m))
-  | "SGXT" =>
-    -- `SGXT[.U32] Rd, a, n`: the low n bits of a, sign- (or zero-) extended; n ≥ 32 keeps a.
-    let signed := !i.hasMod "U32"
-    some (res fun x l => do
-      let a ← x.s l 1; let n := (← x.s l 2).toNat % 256
-      if n ≥ 32 then wr (x.o 0) l a else
-      let low := a.toNat % 2 ^ n
-      let neg := signed && n > 0 && low / 2 ^ (n - 1) == 1
-      wr (x.o 0) l (if neg then low + (2 ^ 32 - 2 ^ n) else low).toUInt32)
+    else none
   | "BMSK" =>
     -- `BMSK[.W] Rd, pos, width` (PTX `bmsk`): `width` ones from bit `pos`; `.W` wraps both to
     -- 0–31, otherwise they clamp at 32.
@@ -476,39 +299,13 @@ def decodeInt (d : Dec) : Option Run :=
         wr (x.o 0) l (if v < 0 then (0 : UInt32) - (-v).toNat.toUInt32 else v.toNat.toUInt32))
     | _, _ => none
   | "SEL" =>
-    -- `SEL.64` (sm_100 on): of register pairs (an immediate as written).
-    if i.hasMod "64" then
-      let s64 (x : Issue) (l n : Nat) : Option UInt64 :=
-        match x.o n with | .imm b => some b | o => src64 x.env x.v l o
-      some (res fun x l => do
-        let a ← s64 x l 1; let b ← s64 x l 2
-        wr64 (x.o 0) l (if ← x.p l 3 then a else b))
-    else
+    -- `SEL.64` (sm_100 on): of register pairs (an immediate as written). (`SEL` is the rule table's.)
+    if !i.hasMod "64" then none else
+    let s64 (x : Issue) (l n : Nat) : Option UInt64 :=
+      match x.o n with | .imm b => some b | o => src64 x.env x.v l o
     some (res fun x l => do
-      let a ← x.s l 1; let b ← x.s l 2
-      wr (x.o 0) l (if ← x.p l 3 then a else b))
-  | "PRMT" =>
-    if i.mods.size > 0 then none else
-    some (res fun x l => do wr (x.o 0) l (prmt (← x.s l 1) (← x.s l 3) (← x.s l 2)))
-  | "POPC" => some (res fun x l => do
-      let v ← x.s l 1
-      wr (x.o 0) l ((List.range 32).countP (fun b => (v >>> b.toUInt32) &&& 1 == 1)).toUInt32)
-  | "BREV" => some (res fun x l => do
-      let v ← x.s l 1
-      wr (x.o 0) l ((List.range 32).foldl (fun acc b =>
-        if (v >>> b.toUInt32) &&& 1 == 1 then acc ||| ((1 : UInt32) <<< (31 - b).toUInt32) else acc) 0))
-  | "FLO" =>
-    -- `FLO.U32`: index of the highest set bit; `.SH`: its distance from bit 31; none: all ones.
-    if i.hasMod "S32" then none else
-    let sh := i.hasMod "SH"
-    some (res fun x l => do
-      let v ← x.s l 1
-      wr (x.o 0) l (match msb? v with
-        | some b => (if sh then 31 - b else b).toUInt32
-        | none => 0xffffffff))
-  | "IABS" => some (res fun x l => do
-      let v ← x.s l 1
-      wr (x.o 0) l (if v.toInt32 < 0 then 0 - v else v))
+      let a ← s64 x l 1; let b ← s64 x l 2
+      wr64 (x.o 0) l (if ← x.p l 3 then a else b))
   | "S2R" | "CS2R" | "CS2UR" =>
     -- `CS2R[.32]` reads a counter pair (or SRZ); `CS2UR[.32]` (sm_100 on) into uniform registers.
     let res := if op == "CS2UR" then d.res true else res

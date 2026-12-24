@@ -1,0 +1,507 @@
+import NV.SASS.Exec
+
+/-!
+# Integer forms as data
+
+The integer, logic and compare forms as one table (`rules`): per opcode, cases chosen by the
+instruction's modifiers and operand shapes, each a few results computed by expressions (`Ex`) over
+the instruction's operands. The simulator evaluates them (`NV.SASS.Sem`'s `decodeInt`, and
+`NV.SASS.Fast` compiled at decode); `lake exe lift-rules` prints the same cases as C for the lifter
+(`tools/lift/rules.json`), so a lifted kernel computes what the simulator does from one definition.
+
+An expression is a natural number, exact: no operation wraps unless it says so (`low`), so every
+C rendering is exact in the type its value's width bounds (`Ex.width`: 32, 64 or 128 bits).
+-/
+
+namespace NV.SASS.Rule
+
+open NV Exec
+
+/-- An operand read for one lane. -/
+inductive Src where
+  /-- `Exec.src`: the operand's 32-bit value, its modifiers applied. -/
+  | s (n : Nat)
+  /-- `Exec.srcN`: a carry term below 2^33, `-x` as `2^32 - x`. -/
+  | t (n : Nat)
+  /-- `Exec.srcHi`: the high word of the operand's pair. -/
+  | hi (n : Nat)
+  /-- `Exec.src64`: the operand's 64-bit pair, its modifiers applied to the pair. -/
+  | pair (n : Nat)
+  /-- `Exec.pred`: a predicate operand, 0 or 1. -/
+  | p (n : Nat)
+  deriving Repr, BEq, Inhabited
+
+/-- An expression's value: a natural number (`Ex.eval`). -/
+inductive Ex where
+  | src (s : Src)
+  | lit (v : Nat)
+  /-- 1 when the instruction has any of the modifiers, else 0 (fixed at decode). -/
+  | mod (names : List String)
+  /-- 1 when the instruction's first modifier is `name` (a comparison's), else 0. -/
+  | mod0 (name : String)
+  /-- The value of the case's `k`th binding (`Case.lets`). -/
+  | var (k : Nat)
+  | add (a b : Ex)
+  | mul (a b : Ex)
+  | and (a b : Ex)
+  | or (a b : Ex)
+  | xor (a b : Ex)
+  /-- `a - b`, where `a ≥ b`. -/
+  | sub (a b : Ex)
+  /-- `a / 2^k`. -/
+  | shr (a : Ex) (k : Nat)
+  /-- `a / 2^b`, `b` a runtime amount below 64. -/
+  | shrBy (a b : Ex)
+  /-- `a % 2^k`. -/
+  | low (a : Ex) (k : Nat)
+  /-- `(a << b) % 2^k`: 0 once `b ≥ k`. -/
+  | shlLow (a b : Ex) (k : Nat)
+  /-- 1 when `a < b`, else 0. -/
+  | lt (a b : Ex)
+  /-- 1 when `a = b`, else 0. -/
+  | eq (a b : Ex)
+  /-- `a` when `c ≠ 0`, else `b`. -/
+  | ite (c a b : Ex)
+  /-- `Exec.lop3 a b c lut`. -/
+  | lop3 (a b c lut : Ex)
+  /-- `Exec.prmt a b sel`. -/
+  | prmt (a b sel : Ex)
+  /-- `Exec.shf` with its flags (each 0 or 1) on 32-bit words. -/
+  | shf (left signed wide wrap hi lo hiw s : Ex)
+  /-- The number of set bits of a 32-bit word. -/
+  | popc (a : Ex)
+  /-- A 32-bit word's bits reversed. -/
+  | brev (a : Ex)
+  /-- The index of a 32-bit word's highest set bit; 2^32 - 1 when it is 0. -/
+  | msb (a : Ex)
+  deriving Repr, BEq, Inhabited
+
+/-- A result. -/
+inductive Out where
+  /-- Operand `dst`'s register takes the low 32 bits of `e`. -/
+  | r (dst : Nat) (e : Ex)
+  /-- The register pair at operand `dst` takes the low 64 bits of `e`. -/
+  | r64 (dst : Nat) (e : Ex)
+  /-- The predicate at operand `dst` holds when `e ≠ 0`. -/
+  | p (dst : Nat) (e : Ex)
+  deriving Repr, BEq, Inhabited
+
+/-- What a case needs of the instruction beyond its modifiers: operand shapes, and modifiers by kind. -/
+inductive Guard where
+  /-- Exactly `count` predicate operands from operand `from_` on (`IADD3`'s carry outs). -/
+  | preds (from_ count : Nat)
+  /-- Operand `n` is a predicate (`yes`) or not. -/
+  | isPred (n : Nat) (yes : Bool)
+  /-- Operand `n` is negated (`-R`, `-c[…]`, not `~-R`) or not. -/
+  | neg (n : Nat) (yes : Bool)
+  /-- Operand `n` is complemented (`~R`, `~c[…]`) or not. -/
+  | inv (n : Nat) (yes : Bool)
+  /-- Operand `n` is a register (`yes`) or not. -/
+  | isReg (n : Nat) (yes : Bool)
+  /-- Operand `n` is `PT` (or with `negated`, `!PT`). -/
+  | pt (n : Nat) (negated : Bool)
+  /-- Operand `n` is the immediate `v`. -/
+  | imm (n : Nat) (v : Nat)
+  /-- The instruction has exactly `n` operands. -/
+  | operands (n : Nat)
+  /-- The instruction has one of the modifiers. -/
+  | modAny (names : List String)
+  /-- The instruction's first modifier is one of these. -/
+  | mod0In (names : List String)
+  /-- The instruction has no modifiers. -/
+  | noMods
+  deriving Repr, BEq, Inhabited
+
+/-- One form: the modifiers it needs and those it refuses, its operand shapes, its bindings (each
+may use the earlier ones) and its results. -/
+structure Case where
+  need : List String := []
+  forbid : List String := []
+  guards : List Guard := []
+  lets : List Ex := []
+  outs : List Out
+  deriving Repr, Inhabited
+
+/-- An opcode's rule: its vector opcode (`U` + it, where `uniform`, its uniform-datapath form) and
+its cases, the first that fits deciding. -/
+structure Rule where
+  op : String
+  uniform : Bool
+  cases : List Case
+  deriving Repr, Inhabited
+
+/-! ## Building expressions -/
+
+namespace Ex
+
+instance : Add Ex := ⟨Ex.add⟩
+instance : Mul Ex := ⟨Ex.mul⟩
+instance : OfNat Ex n := ⟨Ex.lit n⟩
+
+def s (n : Nat) : Ex := .src (.s n)
+def t (n : Nat) : Ex := .src (.t n)
+def hi (n : Nat) : Ex := .src (.hi n)
+def pair (n : Nat) : Ex := .src (.pair n)
+def p (n : Nat) : Ex := .src (.p n)
+
+def not1 (a : Ex) : Ex := .xor a 1
+def ne (a b : Ex) : Ex := not1 (.eq a b)
+
+/-- A 32-bit word's two's complement value as a `w`-bit word (`w > 32`). -/
+def sx (w : Nat) (a : Ex) : Ex := .ite (.lt 0x7fffffff a) (a + .lit (2 ^ w - 2 ^ 32)) a
+
+/-- `a < b` as signed 32-bit words: unsigned order with the sign bits flipped (`Exec.cmp`). -/
+def slt (a b : Ex) : Ex := .lt (.xor a 0x80000000) (.xor b 0x80000000)
+
+/-- `a < b`, signed when `signed` is 1. -/
+def lt32 (signed a b : Ex) : Ex := .ite signed (slt a b) (.lt a b)
+
+/-- `Exec.cmp signed op a b` for the instruction's first modifier `op`. -/
+def cmp (signed a b : Ex) : Ex :=
+  let lt := lt32 signed a b
+  let gt := lt32 signed b a
+  let eq := Ex.eq a b
+  .ite (.mod0 "LT") lt <| .ite (.mod0 "LE") (not1 gt) <| .ite (.mod0 "GT") gt <|
+  .ite (.mod0 "GE") (not1 lt) <| .ite (.mod0 "EQ") eq <| .ite (.mod0 "NE") (not1 eq) <|
+  .ite (.mod0 "T") 1 0
+
+/-- The predicate combination the instruction's `AND`, `OR` or `XOR` names (`Exec.boolOp`). -/
+def bop (a b : Ex) : Ex :=
+  .ite (.mod ["AND"]) (.and a b) <| .ite (.mod ["OR"]) (.or a b) (.xor a b)
+
+end Ex
+
+open Ex
+
+/-! ## The table -/
+
+/-- The carry outs of `t` above bit 32 into the predicate operands `1..n` (`IADD3`'s: the first when
+the carry is at least 1, the second when 2). -/
+def carries (n : Nat) (t : Ex) : List Out :=
+  (List.range n).map fun k => .p (1 + k) (.lt (.lit k) (.shr t 32))
+
+/-- `[V]IMNMX`'s 32-bit forms, with or without the two leading predicate operands. -/
+def mnmxCases : List Case :=
+  [(false, 0), (true, 2)].map fun (preds, k) =>
+    { forbid := ["S64", "U64", "U8x4", "S8x4", "U16x2", "S16x2"],
+      guards := if preds then [.pt 1 false, .pt 2 false] else [.isPred 1 false],
+      lets := [.ite (.eq (p (3 + k)) (lt32 (not1 (.mod ["U32"])) (s (1 + k)) (s (2 + k)))) (s (1 + k)) (s (2 + k))],
+      outs := [.r 0 (.ite (.and (.mod ["RELU"]) (.lt 0x7fffffff (.var 0))) 0 (.var 0))] }
+
+def rules : List Rule := [
+  { op := "MOV", uniform := true, cases := [
+      -- `MOV Rd, a[, 0xf]`: the lane mask operand, when written, is all lanes'.
+      { forbid := ["64"], guards := [.operands 2], outs := [.r 0 (s 1)] },
+      { forbid := ["64"], guards := [.operands 3, .imm 2 0xf], outs := [.r 0 (s 1)] }] },
+  { op := "IMAD", uniform := true, cases :=
+      -- `IMAD.WIDE[.U32][.X] Rd, [Pc,] a, b, c[, Pin]`: the 64-bit a·b + c (+ carry in) to the pair,
+      -- the carry out of bit 63 to Pc.
+      ((List.range 2).map fun n =>
+        let prod : Ex := .ite (.mod ["U32"]) (s (1 + n) * s (2 + n))
+          (.low (sx 64 (s (1 + n)) * sx 64 (s (2 + n))) 64)
+        let cin : Ex := .ite (.mod ["X"]) (p (4 + n)) 0
+        { need := ["WIDE"], guards := [.preds 1 n],
+          lets := [prod + (s (3 + n) + .mul (hi (3 + n)) (.lit (2 ^ 32))) + cin],
+          outs := .r64 0 (.var 0) :: (if n == 1 then [.p 1 (.shr (.var 0) 64)] else []) }) ++
+      -- `IMAD.HI[.U32][.X] Rd, [Pc,] a, b, c[, Pin]`: the high word of the product plus the register
+      -- pair `c:c+1` (a constant or immediate c is the low word alone), plus the carry in at bit 32;
+      -- the carry out of the high word to Pc.
+      ((List.range 2).flatMap fun n => [true, false].map fun reg =>
+        let prod : Ex := .ite (.mod ["U32"]) (s (1 + n) * s (2 + n))
+          (.low (sx 64 (s (1 + n)) * sx 64 (s (2 + n))) 64)
+        let c : Ex := if reg then pair (3 + n) else s (3 + n)
+        let cin : Ex := .ite (.mod ["X"]) (.mul (p (4 + n)) (.lit (2 ^ 32))) 0
+        { need := ["HI"], guards := [.preds 1 n, .isReg (3 + n) reg],
+          lets := [prod + c + cin],
+          outs := .r 0 (.shr (.var 0) 32) :: (if n == 1 then [.p 1 (.shr (.var 0) 64)] else []) }) ++
+      [-- `IMAD.X Rd, a, b, c, Pin`: the high-word step of a 64-bit multiply-add.
+       { need := ["X"], outs := [.r 0 (s 1 * s 2 + s 3 + p 4)] },
+       { outs := [.r 0 (s 1 * s 2 + s 3)] }] },
+  { op := "VIADD", uniform := false, cases := [
+      -- `VIADD.S32.ISAT`: the signed sum clamped to the 32-bit range.
+      { need := ["S32", "ISAT"],
+        -- the operands biased by 2^31 (`a xor 2^31`): their sum is the signed sum plus 2^32
+        lets := [.xor (s 1) 0x80000000 + .xor (s 2) 0x80000000],
+        outs := [.r 0 (.ite (.lt (.var 0) (.lit (2 ^ 31))) 0x80000000
+          (.ite (.lt (.lit (2 ^ 32 + 2 ^ 31 - 1)) (.var 0)) 0x7fffffff (.low (.var 0) 32)))] },
+      { forbid := ["ISAT"], outs := [.r 0 (s 1 + s 2)] }] },
+  { op := "IADD3", uniform := true, cases :=
+      -- `UIADD3.64 URd, a, b, c`: register pairs; carry predicates not written.
+      ((List.range 3).map fun n =>
+        { need := ["64"], guards := [.preds 1 n], outs := [.r64 0 (pair (1 + n) + pair (2 + n) + pair (3 + n))] }) ++
+      -- `IADD3[.X] Rd, [Pc0, [Pc1,]] a, b, c[, Pin0, Pin1]`: the sum's carry out of the low word (0 to 2)
+      -- as two predicates of weight one each; `.X` adds Pin0 + Pin1.
+      ((List.range 3).map fun n =>
+        let cin : Ex := .ite (.mod ["X"]) (p (4 + n) + p (5 + n)) 0
+        { forbid := ["64"], guards := [.preds 1 n],
+          lets := [t (1 + n) + t (2 + n) + t (3 + n) + cin],
+          outs := .r 0 (.var 0) :: carries n (.var 0) }) },
+  { op := "LEA", uniform := true, cases :=
+      -- `LEA.HI[.X][.SX32] Rd, [Pc,] a, b, c, s[, Pin]`: b plus the high word of (c:a) << s, `.SX32` taking
+      -- a's sign extension for c; `~a` inverts the pair; the carry out to Pc.
+      ((List.range 2).flatMap fun n => [(true, false), (false, true), (false, false)].map fun (sx32, inv) =>
+        let a := s (1 + n)
+        let c : Ex := if sx32 then .ite (.lt 0x7fffffff a) 0xffffffff 0
+          else if inv then .xor (s (3 + n)) 0xffffffff else s (3 + n)
+        let sh := s (if sx32 then 3 + n else 4 + n)
+        let cin : Ex := .ite (.mod ["X"]) (p (if sx32 then 4 + n else 5 + n)) 0
+        { need := ["HI"] ++ (if sx32 then ["SX32"] else []), forbid := if sx32 then [] else ["SX32"],
+          guards := [.preds 1 n] ++ (if sx32 then [] else [.inv (1 + n) inv]),
+          lets := [s (2 + n) + .shf 1 0 1 0 1 a c sh + cin],
+          outs := .r 0 (.var 0) :: carries n (.var 0) }) ++
+      -- `LEA[.X] Rd, [Pc,] a, b, s[, Pin]`: (a << s) + b with the carry out; `-a` is negated after the
+      -- shift (`Exec.srcN`), so a shifted 0 carries out.
+      ((List.range 2).flatMap fun n => [true, false].map fun neg =>
+        let shifted := Ex.shlLow (t (1 + n)) (s (3 + n)) 32
+        let cin : Ex := .ite (.mod ["X"]) (p (4 + n)) 0
+        { forbid := ["HI"], guards := [.preds 1 n, .neg (1 + n) neg],
+          lets := [(if neg then .ite (.eq shifted 0) (.lit (2 ^ 32)) shifted else shifted) + t (2 + n) + cin],
+          outs := .r 0 (.var 0) :: carries n (.var 0) }) },
+  { op := "SHF", uniform := true, cases := [
+      -- `SHF.{L|R}[.W][.HI].{U32|S32|U64|S64} Rd, lo, s, hi` (`Exec.shf`).
+      { outs := [.r 0 (.shf (.mod ["L"]) (.mod ["S32", "S64"]) (.mod ["U64", "S64"]) (.mod ["W"]) (.mod ["HI"])
+          (s 1) (s 3) (s 2))] }] },
+  { op := "LOP3", uniform := true, cases := [
+      -- `LOP3.LUT Pd, Rd, a, b, c, lut, Pq`: `.PAND`/`.POR` combine the result ≠ 0 with Pq.
+      { guards := [.isPred 0 true],
+        lets := [.lop3 (s 2) (s 3) (s 4) (s 5)],
+        outs := [.p 0 (.ite (.mod ["PAND"]) (.and (ne (.var 0) 0) (p 6))
+                   (.ite (.mod ["POR"]) (.or (ne (.var 0) 0) (p 6)) (ne (.var 0) 0))),
+                 .r 1 (.var 0)] },
+      { guards := [.isPred 0 false], outs := [.r 0 (.lop3 (s 1) (s 2) (s 3) (s 4))] }] },
+  { op := "PLOP3", uniform := true, cases := [
+      -- `PLOP3.LUT Pd, Pq, a, b, c, lut, lut'`: Pd = lut(a, b, c), Pq = lut'(a, b, c).
+      { outs := [.p 0 (.low (.lop3 (p 2) (p 3) (p 4) (s 5)) 1), .p 1 (.low (.lop3 (p 2) (p 3) (p 4) (s 6)) 1)] }] },
+  { op := "PRMT", uniform := true, cases := [
+      { guards := [.noMods], outs := [.r 0 (.prmt (s 1) (s 3) (s 2))] }] },
+  { op := "SEL", uniform := true, cases := [
+      { forbid := ["64"], outs := [.r 0 (.ite (p 3) (s 1) (s 2))] }] },
+  { op := "ISETP", uniform := true, cases := [
+      -- `ISETP.cmp[.U32].bop.EX Pd, Pq, a, b, Pc, Plow`: the high-word step of a 64-bit comparison whose
+      -- low words' result is Plow: lt ∨ eq ∧ low for LT and LE, gt ∨ eq ∧ low for GT and GE.
+      { need := ["EX"], forbid := ["U64", "S64"],
+        guards := [.mod0In ["LT", "LE", "GT", "GE", "EQ", "NE"], .modAny ["AND", "OR", "XOR"]],
+        lets := [lt32 (not1 (.mod ["U32"])) (s 2) (s 3), .eq (s 2) (s 3), lt32 (not1 (.mod ["U32"])) (s 3) (s 2)],
+        outs :=
+          let low := p 5
+          let r : Ex := .ite (.mod0 "LT") (.or (.var 0) (.and (.var 1) low)) <|
+            .ite (.mod0 "LE") (.or (.var 0) (.and (.var 1) low)) <|
+            .ite (.mod0 "GT") (.or (.var 2) (.and (.var 1) low)) <|
+            .ite (.mod0 "GE") (.or (.var 2) (.and (.var 1) low)) <|
+            .ite (.mod0 "EQ") (.and (.var 1) low) (.or (not1 (.var 1)) low)
+          [.p 0 (bop r (p 4)), .p 1 (bop (not1 r) (p 4))] },
+      -- `ISETP.cmp[.U32].bop Pd, Pq, a, b, Pc`: Pd = (a cmp b) bop Pc, Pq = ¬(a cmp b) bop Pc.
+      { forbid := ["EX", "U64", "S64"],
+        guards := [.mod0In ["LT", "LE", "GT", "GE", "EQ", "NE", "T", "F"], .modAny ["AND", "OR", "XOR"]],
+        lets := [cmp (not1 (.mod ["U32"])) (s 2) (s 3)],
+        outs := [.p 0 (bop (.var 0) (p 4)), .p 1 (bop (not1 (.var 0)) (p 4))] }] },
+  { op := "VIMNMX3", uniform := false, cases := [
+      -- `VIMNMX3[.U32] Rd, a, b, c, P`: the minimum of a, b and c when P holds, else the maximum.
+      { lets := [.ite (.eq (p 4) (lt32 (not1 (.mod ["U32"])) (s 1) (s 2))) (s 1) (s 2)],
+        outs := [.r 0 (.ite (.eq (p 4) (lt32 (not1 (.mod ["U32"])) (.var 0) (s 3))) (.var 0) (s 3))] }] },
+  { op := "VIADDMNMX", uniform := false, cases := [
+      -- `VIADDMNMX[.U32] Rd, a, b, c, P`: of a + b and c, the minimum when P holds, else the maximum.
+      { lets := [.low (s 1 + s 2) 32, .ite (.eq (p 4) (lt32 (not1 (.mod ["U32"])) (.var 0) (s 3))) (.var 0) (s 3)],
+        -- `.RELU` clamps a negative result at 0
+        outs := [.r 0 (.ite (.and (.mod ["RELU"]) (.lt 0x7fffffff (.var 1))) 0 (.var 1))] }] },
+  -- `[V]IMNMX[.U32][.RELU] Rd, [PT, PT,] a, b, P`: the minimum when P holds, else the maximum; `.RELU` clamps
+  -- at 0. sm_100a's two predicate operands are PT in every listing seen; what they mean otherwise is unknown,
+  -- so other forms fault.
+  { op := "IMNMX", uniform := false, cases := mnmxCases },
+  { op := "VIMNMX", uniform := false, cases := mnmxCases },
+  { op := "SGXT", uniform := true, cases := [
+      -- `SGXT[.U32] Rd, a, n`: the low n bits of a (n the low byte of the operand), sign- (or zero-)
+      -- extended; n ≥ 32 keeps a.
+      { lets := [.low (s 2) 8, .shlLow 1 (.var 0) 33, .and (s 1) (.sub (.var 1) 1)],
+        outs := [.r 0 (.ite (.lt 31 (.var 0)) (s 1)
+          (.ite (.and (.and (not1 (.mod ["U32"])) (.lt 0 (.var 0)))
+                  (.and (.shrBy (.var 2) (.ite (.lt 0 (.var 0)) (.sub (.var 0) 1) 0)) 1))
+            (.var 2 + .sub (.lit (2 ^ 32)) (.var 1)) (.var 2)))] }] },
+  { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
+  { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
+  { op := "FLO", uniform := true, cases := [
+      -- `FLO.U32[.SH]`: the index of the highest set bit, or (`.SH`) its distance from bit 31; all ones
+      -- when there is none.
+      { forbid := ["S32"], lets := [.msb (s 1)],
+        outs := [.r 0 (.ite (.eq (.var 0) 0xffffffff) 0xffffffff
+          (.ite (.mod ["SH"]) (.xor (.var 0) 31) (.var 0)))] }] },
+  { op := "IABS", uniform := false, cases := [
+      { outs := [.r 0 (.ite (.lt 0x7fffffff (s 1)) (.low (.add (.xor (s 1) 0xffffffff) 1) 32) (s 1))] }] }]
+
+/-! ## Choosing a case -/
+
+/-- Whether the instruction meets the guard. -/
+def Guard.holds (i : Instr) : Guard → Bool
+  | .preds from_ count => ((i.operands.toList.drop from_).takeWhile isPred).length == count
+  | .isPred n yes => (i.operands[n]?.map isPred).getD false == yes
+  | .neg n yes =>
+    (match i.operands[n]? with | some (.reg _ m) => m.neg && !m.not | some (.neg _) => true | _ => false) == yes
+  | .inv n yes =>
+    (match i.operands[n]? with | some (.reg _ m) => m.not | some (.not _) => true | _ => false) == yes
+  | .isReg n yes =>
+    (match i.operands[n]? with | some (.reg ⟨.r, _⟩ _) | some (.reg ⟨.ur, _⟩ _) => true | _ => false) == yes
+  | .pt n negated =>
+    match i.operands[n]? with
+    | some (.reg ⟨.p, 7⟩ m) | some (.reg ⟨.up, 7⟩ m) => m.not == negated
+    | _ => false
+  | .imm n v => i.operands[n]? == some (.imm v.toUInt64)
+  | .operands n => i.operands.size == n
+  | .modAny names => names.any i.hasMod
+  | .mod0In names => names.contains (i.mods[0]?.getD "")
+  | .noMods => i.mods.isEmpty
+
+def Case.fits (c : Case) (i : Instr) : Bool :=
+  c.need.all i.hasMod && !c.forbid.any i.hasMod && c.guards.all (·.holds i)
+
+/-- The rule of the instruction's opcode (a `U` opcode, its vector form's where that has one). -/
+def ruleOf (opcode : String) : Option Rule :=
+  match rules.find? (·.op == opcode) with
+  | some r => some r
+  | none => if opcode.startsWith "U" then
+      (rules.find? (·.op == (opcode.drop 1).toString)).filter (·.uniform) else none
+
+/-- The case that decides the instruction, if a rule covers it. -/
+def caseOf (i : Instr) : Option Case := do
+  (← ruleOf i.opcode).cases.find? (·.fits i)
+
+/-! ## Evaluation -/
+
+/-- An operand read for one lane. -/
+abbrev Reader := Src → Option Nat
+
+def popc32 (v : Nat) : Nat := (List.range 32).countP fun b => (v >>> b) % 2 == 1
+def brev32 (v : Nat) : Nat := (List.range 32).foldl (fun acc b => if (v >>> b) % 2 == 1 then acc ||| (1 <<< (31 - b)) else acc) 0
+def msb32 (v : Nat) : Nat := ((List.range 32).reverse.find? fun b => (v >>> b) % 2 == 1).getD (2 ^ 32 - 1)
+
+/-- An expression compiled for the instruction (its modifier tests fixed): from the lane's reader and
+the case's earlier bindings to the value. -/
+partial def Ex.compile (i : Instr) : Ex → (Reader → Array Nat → Option Nat)
+  | .src s => fun rd _ => rd s
+  | .lit v => fun _ _ => some v
+  | .mod ns => let v := if ns.any i.hasMod then 1 else 0; fun _ _ => some v
+  | .mod0 n => let v := if i.mods[0]? == some n then 1 else 0; fun _ _ => some v
+  | .var k => fun _ vs => vs[k]?
+  | .add a b => bin (· + ·) a b
+  | .mul a b => bin (· * ·) a b
+  | .sub a b => bin (· - ·) a b
+  | .and a b => bin (· &&& ·) a b
+  | .or a b => bin (· ||| ·) a b
+  | .xor a b => bin (· ^^^ ·) a b
+  | .shr a k => let f := a.compile i; fun rd vs => (f rd vs).map (· >>> k)
+  | .shrBy a b => bin (fun x y => if y ≥ 64 then 0 else x >>> y) a b
+  | .low a k => let f := a.compile i; fun rd vs => (f rd vs).map (· % 2 ^ k)
+  | .shlLow a b k => bin (fun x y => if y ≥ k then 0 else (x <<< y) % 2 ^ k) a b
+  | .lt a b => bin (fun x y => if x < y then 1 else 0) a b
+  | .eq a b => bin (fun x y => if x == y then 1 else 0) a b
+  | .ite c a b =>
+    let fc := c.compile i; let fa := a.compile i; let fb := b.compile i
+    fun rd vs => do if (← fc rd vs) != 0 then fa rd vs else fb rd vs
+  | .lop3 a b c lut =>
+    let fa := a.compile i; let fb := b.compile i; let fc := c.compile i; let fl := lut.compile i
+    fun rd vs => do
+      pure (lop3 (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fc rd vs).toUInt32 (← fl rd vs).toUInt32).toNat
+  | .prmt a b sel =>
+    let fa := a.compile i; let fb := b.compile i; let fs := sel.compile i
+    fun rd vs => do pure (prmt (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
+  | .shf left signed wide wrap hi lo hiw sh =>
+    let flag (e : Ex) : Bool := (e.compile i (fun _ => none) #[]).getD 0 != 0
+    let (l, sg, w, wr, h) := (flag left, flag signed, flag wide, flag wrap, flag hi)
+    let fa := lo.compile i; let fb := hiw.compile i; let fs := sh.compile i
+    fun rd vs => do pure (shf l sg w wr h (← fa rd vs).toUInt32 (← fb rd vs).toUInt32 (← fs rd vs).toUInt32).toNat
+  | .popc a => let f := a.compile i; fun rd vs => (f rd vs).map popc32
+  | .brev a => let f := a.compile i; fun rd vs => (f rd vs).map brev32
+  | .msb a => let f := a.compile i; fun rd vs => (f rd vs).map msb32
+where
+  bin (op : Nat → Nat → Nat) (a b : Ex) : Reader → Array Nat → Option Nat :=
+    let fa := a.compile i; let fb := b.compile i
+    fun rd vs => do pure (op (← fa rd vs) (← fb rd vs))
+
+/-- A case compiled for the instruction: from the lane's reader to its writes. -/
+def Case.compile (c : Case) (i : Instr) : Nat → Reader → Option (List Write) :=
+  let lets := c.lets.map (·.compile i)
+  let outs := c.outs.map fun
+    | .r d e => let f := e.compile i; fun (l : Nat) rd vs => do wr (whole i d) l ((← f rd vs) % 2 ^ 32).toUInt32
+    | .r64 d e => let f := e.compile i; fun l rd vs => do wr64 (whole i d) l ((← f rd vs) % 2 ^ 64).toUInt64
+    | .p d e => let f := e.compile i; fun l rd vs => do wrP (whole i d) l ((← f rd vs) != 0)
+  fun l rd => do
+    let mut vs : Array Nat := #[]
+    for f in lets do vs := vs.push (← f rd vs)
+    let mut ws : List Write := []
+    for f in outs do ws := ws ++ (← f l rd vs)
+    return ws
+
+/-! ## The lifter's C -/
+
+/-- The bits an expression's value needs at most, its case's bindings of the widths `ws`. -/
+def Ex.widthIn (ws : Array Nat) : Ex → Nat
+  | .src (.s _) | .src (.hi _) => 32
+  | .src (.t _) => 33
+  | .src (.pair _) => 64
+  | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
+  | .lit v => max 1 (Nat.log2 v + 1)
+  | .var k => ws.getD k 128
+  | .add a b => max a.widthIn ws b.widthIn ws + 1
+  | .mul a b => a.widthIn ws + b.widthIn ws
+  | .sub a _ => a.widthIn ws
+  | .and a b => min a.widthIn ws b.widthIn ws
+  | .or a b | .xor a b => max a.widthIn ws b.widthIn ws
+  | .shr a k => a.widthIn ws - min k (a.widthIn ws - 1)
+  | .shrBy a _ => a.widthIn ws
+  | .low a k => min a.widthIn ws k
+  | .shlLow _ _ k => k
+  | .ite _ a b => max a.widthIn ws b.widthIn ws
+  | .lop3 .. | .prmt .. | .shf .. | .brev _ | .msb _ => 32
+  | .popc _ => 6
+
+/-- The C type of a value of `w` bits. -/
+def cType (w : Nat) : String :=
+  if w ≤ 32 then "uint32_t" else if w ≤ 64 then "uint64_t" else "unsigned __int128"
+
+def cLit (v : Nat) : String :=
+  if v < 2 ^ 32 then s!"{v}u" else if v < 2 ^ 64 then s!"{v}ull"
+  else s!"((unsigned __int128){v / 2 ^ 64}ull << 64 | {v % 2 ^ 64}ull)"
+
+/-- The expression as C, its value in `cType` of its width (bindings `_v0`… of the widths `ws`): operands
+are `{s:N}`, `{t:N}`, `{hi:N}`, `{pair:N}`, `{p:N}` and modifier tests `{mod:A,B}`, `{mod0:A}`, which the
+lifter fills (`tools/lift/lift.py`'s `rule_form`). -/
+partial def Ex.toC (ws : Array Nat) : Ex → String
+  | .src (.s n) => s!"\{s:{n}}" | .src (.t n) => s!"\{t:{n}}" | .src (.hi n) => s!"\{hi:{n}}"
+  | .src (.pair n) => s!"\{pair:{n}}" | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
+  | .lit v => cLit v
+  | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"
+  | .mod0 n => s!"(\{mod0:{n}} ? 1u : 0u)"
+  | .var k => s!"_v{k}"
+  | e@(.add a b) => bin e "+" a b
+  | e@(.mul a b) => bin e "*" a b
+  | e@(.sub a b) => bin e "-" a b
+  | e@(.and a b) => bin e "&" a b
+  | e@(.or a b) => bin e "|" a b
+  | e@(.xor a b) => bin e "^" a b
+  | e@(.shr a k) => s!"(({cType (e.widthIn ws)})({a.toC ws} >> {k}))"
+  | .shrBy a b =>
+    let t := cType (a.widthIn ws)
+    s!"(({b.toC ws}) >= 64u ? ({t})0 : ({t})({a.toC ws} >> ({b.toC ws})))"
+  | e@(.low a k) => s!"(({cType (e.widthIn ws)})({a.toC ws} & {cLit (2 ^ k - 1)}))"
+  | .shlLow a b k =>
+      let t := cType (k + 64)
+      s!"({b.toC ws} >= {k}u ? ({cType k})0 : ({cType k})((({t}){a.toC ws} << {b.toC ws}) & {cLit (2 ^ k - 1)}))"
+  | .lt a b => s!"(({wide a b}){a.toC ws} < ({wide a b}){b.toC ws} ? 1u : 0u)"
+  | .eq a b => s!"(({wide a b}){a.toC ws} == ({wide a b}){b.toC ws} ? 1u : 0u)"
+  | e@(.ite c a b) =>
+    let t := cType (e.widthIn ws)
+    s!"({c.toC ws} ? ({t}){a.toC ws} : ({t}){b.toC ws})"
+  | .lop3 a b c l => s!"lop3((uint32_t){a.toC ws}, (uint32_t){b.toC ws}, (uint32_t){c.toC ws}, (uint32_t){l.toC ws})"
+  | .prmt a b sel => s!"prmt((uint32_t){a.toC ws}, (uint32_t){b.toC ws}, (uint32_t){sel.toC ws})"
+  | .shf l sg w wr h lo hiw sh =>
+    s!"shf({l.toC ws} != 0u, {sg.toC ws} != 0u, {w.toC ws} != 0u, {wr.toC ws} != 0u, {h.toC ws} != 0u, " ++
+      s!"(uint32_t){lo.toC ws}, (uint32_t){hiw.toC ws}, (uint32_t){sh.toC ws})"
+  | .popc a => s!"(uint32_t)__popc((uint32_t){a.toC ws})"
+  | .brev a => s!"__brev((uint32_t){a.toC ws})"
+  | .msb a => s!"(((uint32_t){a.toC ws}) == 0u ? 0xffffffffu : 31u - (uint32_t)__clz((uint32_t){a.toC ws}))"
+where
+  wide (a b : Ex) : String := cType (max (a.widthIn ws) (b.widthIn ws))
+  bin (e : Ex) (op : String) (a b : Ex) : String :=
+    let t := cType (e.widthIn ws)
+    s!"(({t}){a.toC ws} {op} ({t}){b.toC ws})"
+
+end NV.SASS.Rule

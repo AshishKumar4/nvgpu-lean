@@ -705,10 +705,11 @@ def f_b2r(i):
 
 @form("MOV", "UMOV")
 def f_mov(i):
+    # `MOV.64` (`MOV` is the rule table's).
     ops = i["ops"]
-    if "64" in i["mods"]:
-        return wr64(ops[0], val64(ops[1]))
-    return wr(ops[0], val(ops[1]))
+    if "64" not in i["mods"]:
+        raise Lift(f"MOV {i['mods']}")
+    return wr64(ops[0], val64(ops[1]))
 
 
 @form("S2R", "S2UR", "R2UR")
@@ -780,202 +781,17 @@ def f_ldc(i):
     return wr(ops[0], val(ops[1]))
 
 
-@form("IMAD", "UIMAD")
-def f_imad(i):
-    ops, mods = i["ops"], i["mods"]
-    signed = "U32" not in mods
-    if "WIDE" in mods:
-        n = nP(ops, 1)
-        a, b, c = ops[1 + n], ops[2 + n], ops[3 + n]
-        prod = (f"(uint64_t)((int64_t)(int32_t){val(a)} * (int64_t)(int32_t){val(b)})" if signed
-                else f"((uint64_t){val(a)} * (uint64_t){val(b)})")
-        cin = f" + ({pred(ops[4 + n])} ? 1ull : 0ull)" if "X" in mods else ""
-        s = [f"{{ unsigned __int128 _t = (unsigned __int128){prod} + (unsigned __int128)U64({val(c)}, {hi(c)}){cin};",
-             wr64(ops[0], "(uint64_t)_t")]
-        if n >= 1:
-            s.append(wrP(ops[1], "(_t >> 64) != 0"))
-        return " ".join(s) + " }"
-    if "HI" in mods:
-        # `IMAD.HI`: the high word of a·b plus the pair c:c+1 (a constant or immediate c is the low
-        # word alone) plus the carry in, with the carry out of the high word.
-        n = nP(ops, 1)
-        a, b, c = ops[1 + n], ops[2 + n], ops[3 + n]
-        prod = (f"(unsigned __int128)(uint64_t)((int64_t)(int32_t){val(a)} * (int64_t)(int32_t){val(b)})" if signed
-                else f"(unsigned __int128)((uint64_t){val(a)} * (uint64_t){val(b)})")
-        if c["k"] == "reg":
-            cv = f"U64({rname(c['r'])}, {rhi(c['r'])})"
-            if c["neg"]:
-                cv = f"(0ull - {cv})"
-        else:
-            cv = f"(uint64_t){val(c)}"
-        cin = f"(({pred(ops[4 + n])}) ? (1ull << 32) : 0ull)" if "X" in mods else "0ull"
-        s = [f"{{ unsigned __int128 _t = (unsigned __int128)(uint64_t){prod} + (unsigned __int128){cv} + {cin};",
-             wr(ops[0], "(uint32_t)((uint64_t)_t >> 32)")]
-        if n >= 1:
-            s.append(wrP(ops[1], "(_t >> 64) != 0"))
-        return " ".join(s) + " }"
-    if "X" in mods:
-        return wr(ops[0], f"{val(ops[1])} * {val(ops[2])} + {val(ops[3])} + ({pred(ops[4])} ? 1u : 0u)")
-    return wr(ops[0], f"{val(ops[1])} * {val(ops[2])} + {val(ops[3])}")
 
 
-@form("VIADD")
-def f_viadd(i):
-    # `VIADD.S32.ISAT` (`NV.SASS.Sem`): the signed sum clamped to the 32-bit range.
-    ops, mods = i["ops"], i["mods"]
-    if mods == ["S32", "ISAT"]:
-        s = f"(int64_t)(int32_t){val(ops[1])} + (int64_t)(int32_t){val(ops[2])}"
-        return wr(ops[0], f"(uint32_t)(int32_t)max((int64_t)INT32_MIN, min((int64_t)INT32_MAX, {s}))")
-    if mods:
-        raise Lift(f"VIADD {mods}")
-    return wr(ops[0], f"{val(ops[1])} + {val(ops[2])}")
 
 
-@form("IADD3", "UIADD3")
-def f_iadd3(i):
-    ops, mods = i["ops"], i["mods"]
-    n = nP(ops, 1)
-    if "64" in mods:
-        # `UIADD3.64 URd, [UPc0, [UPc1,]] a, b, c`: register pairs; the carry predicates are not written
-        # (`Sem`'s IADD3).
-        return wr64(ops[0], f"{val64(ops[1 + n])} + {val64(ops[2 + n])} + {val64(ops[3 + n])}")
-    cin = ""
-    if "X" in mods:
-        cin = f" + ({pred(ops[4 + n])} ? 1ull : 0ull) + ({pred(ops[5 + n])} ? 1ull : 0ull)"
-    s = [f"{{ uint64_t _t = {valN(ops[1 + n])} + {valN(ops[2 + n])} + {valN(ops[3 + n])}{cin};",
-         wr(ops[0], "(uint32_t)_t")]
-    if n >= 1:
-        s.append(wrP(ops[1], "(_t >> 32) >= 1"))
-    if n >= 2:
-        s.append(wrP(ops[2], "(_t >> 32) >= 2"))
-    return " ".join(s) + " }"
 
 
-@form("LEA", "ULEA")
-def f_lea(i):
-    ops, mods = i["ops"], i["mods"]
-    n = nP(ops, 1)
-    if "HI" in mods:
-        sx = "SX32" in mods
-        a, b = ops[1 + n], ops[2 + n]
-        c = f"(((int32_t){val(a)} < 0) ? 0xffffffffu : 0u)" if sx else val(ops[3 + n])
-        sh = val(ops[3 + n] if sx else ops[4 + n])
-        cin = ""
-        if "X" in mods:
-            cin = f" + ({pred(ops[4 + n] if sx else ops[5 + n])} ? 1ull : 0ull)"
-        s = [f"{{ uint64_t _t = (uint64_t){val(b)} + (uint64_t)shf(true, false, true, false, true, {val(a)}, {c}, {sh}){cin};",
-             wr(ops[0], "(uint32_t)_t")]
-        if n >= 1:
-            s.append(wrP(ops[1], "(_t >> 32) != 0"))
-        return " ".join(s) + " }"
-    # `.X`: the carry in, the operand after the shift (`NV.SASS.Sem`'s LEA).
-    cin = ""
-    if "X" in mods:
-        if len(ops) <= 4 + n:
-            raise Lift("LEA.X without a carry in")
-        cin = f" + ({pred(ops[4 + n])} ? 1ull : 0ull)"
-    # `-a` is negated after the shift (`Exec.srcN`): a shifted 0 carries out.
-    a = ops[1 + n]
-    neg = (a["k"] == "reg" and a["neg"] and not a["not"]) or a["k"] == "neg"
-    shifted = f"(uint64_t)(uint32_t)(_k >= 64u ? 0ull : ({valN(a)} << _k))"
-    if neg:
-        shifted = f"(({shifted}) == 0ull ? 0x100000000ull : ({shifted}))"
-    s = [f"{{ uint32_t _k = {val(ops[3 + n])}; uint64_t _t = {shifted} + {valN(ops[2 + n])}{cin};",
-         wr(ops[0], "(uint32_t)_t")]
-    if n >= 1:
-        s.append(wrP(ops[1], "(_t >> 32) != 0"))
-    return " ".join(s) + " }"
 
-
-@form("SHF", "USHF")
-def f_shf(i):
-    ops, mods = i["ops"], i["mods"]
-    # A modifier outside these is refused, not ignored (`.W` was, once: its amount clamped).
-    if [m for m in mods if m not in ("L", "R", "U32", "S32", "U64", "S64", "HI", "W")]:
-        raise Lift(f"{i['op']} {mods}")
-    signed = "S32" in mods or "S64" in mods
-    wide = "U64" in mods or "S64" in mods
-    left = "L" in mods
-    hiw = "HI" in mods
-    b = lambda x: "true" if x else "false"
-    return wr(ops[0], f"shf({b(left)}, {b(signed)}, {b(wide)}, {b('W' in mods)}, {b(hiw)}, {val(ops[1])}, {val(ops[3])}, "
-                      f"{val(ops[2])})")
-
-
-@form("LOP3", "ULOP3")
-def f_lop3(i):
-    ops, mods = i["ops"], i["mods"]
-    if is_pred(ops[0]):
-        # `LOP3.LUT Pd, Rd, a, b, c, lut, Pq`: `.PAND`/`.POR` combine result != 0 with Pq (Sem's `LOP3`);
-        # cuBLASLt's producer warps elect their one arriving lane so.
-        p = "_r != 0u"
-        if "PAND" in mods:
-            p = f"(_r != 0u && {pred(ops[6])})"
-        elif "POR" in mods:
-            p = f"(_r != 0u || {pred(ops[6])})"
-        return (f"{{ uint32_t _r = lop3({val(ops[2])}, {val(ops[3])}, {val(ops[4])}, {val(ops[5])}); "
-                + wrP(ops[0], p) + " " + wr(ops[1], "_r") + " }")
-    return wr(ops[0], f"lop3({val(ops[1])}, {val(ops[2])}, {val(ops[3])}, {val(ops[4])})")
-
-
-@form("PLOP3", "UPLOP3")
-def f_plop3(i):
-    ops = i["ops"]
-    bit = lambda o: f"({pred(o)} ? 1u : 0u)"
-    a, b, c = bit(ops[2]), bit(ops[3]), bit(ops[4])
-    return (f"{{ uint32_t _a = {a}, _b = {b}, _c = {c}; "
-            + wrP(ops[0], f"(lop3(_a, _b, _c, {val(ops[5])}) & 1u) == 1u") + " "
-            + wrP(ops[1], f"(lop3(_a, _b, _c, {val(ops[6])}) & 1u) == 1u") + " }")
-
-
-@form("SEL", "USEL")
-def f_sel(i):
-    ops = i["ops"]
-    if "64" in i["mods"]:
-        raise Lift("SEL.64")
-    return wr(ops[0], f"({pred(ops[3])} ? {val(ops[1])} : {val(ops[2])})")
-
-
-@form("PRMT", "UPRMT")
-def f_prmt(i):
-    ops = i["ops"]
-    if i["mods"]:
-        raise Lift("PRMT mode")
-    return wr(ops[0], f"prmt({val(ops[1])}, {val(ops[3])}, {val(ops[2])})")
-
-
-def cmp_expr(c, signed, a, b):
-    if signed:
-        a, b = f"(int32_t){a}", f"(int32_t){b}"
-    return {"EQ": f"({a} == {b})", "NE": f"({a} != {b})", "LT": f"({a} < {b})",
-            "LE": f"({a} <= {b})", "GT": f"({a} > {b})", "GE": f"({a} >= {b})",
-            "T": "true", "F": "false"}[c]
 
 
 BOP = {"AND": "&&", "OR": "||", "XOR": "!="}
 
-
-@form("ISETP", "UISETP")
-def f_isetp(i):
-    ops, mods = i["ops"], i["mods"]
-    if "U64" in mods or "S64" in mods:
-        raise Lift("ISETP.64")
-    c = mods[0]
-    bop = next(m for m in mods if m in BOP)
-    signed = "U32" not in mods
-    a, b = val(ops[2]), val(ops[3])
-    if "EX" in mods:
-        low = pred(ops[5])
-        lt, eq, gt = cmp_expr("LT", signed, "_a", "_b"), "(_a == _b)", cmp_expr("GT", signed, "_a", "_b")
-        r = {"LT": f"({lt} || ({eq} && {low}))", "LE": f"({lt} || ({eq} && {low}))",
-             "GT": f"({gt} || ({eq} && {low}))", "GE": f"({gt} || ({eq} && {low}))",
-             "EQ": f"({eq} && {low})", "NE": f"(!{eq} || {low})"}[c]
-    else:
-        r = cmp_expr(c, signed, "_a", "_b")
-    pc = pred(ops[4])
-    o = BOP[bop]
-    return (f"{{ uint32_t _a = {a}, _b = {b}; bool _r = {r}, _c = {pc}; "
-            + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
 @form("ELECT")
@@ -1330,11 +1146,6 @@ def f_r2p(i):
     return (f"{{ uint32_t _a = {low(o[1], 8)}, _m = {val(o[2])}; "
             + " ".join(f"if ((_m >> {b}) & 1u) p[{b}] = ((_a >> {b}) & 1u) != 0u;" for b in range(7)) + " }")
 
-
-@form("BREV")
-def f_brev(i):
-    o = i["ops"]
-    return wr(o[0], f"__brev({val(o[1])})")
 
 
 @form("YIELD", "PREEXIT", "ACQBULK", "UTMAPF", "PMTRIG")
@@ -1733,37 +1544,12 @@ def f_i2f(i):
     return wr(o[0], f"({{ uint32_t _v; asm(\"cvt.{rnd}.f32.{ty} %0, %1;\" : \"=r\"(_v) : \"{rc}\"({src})); _v; }})")
 
 
-@form("VIADDMNMX")
-def f_viaddmnmx(i):
-    # `VIADDMNMX[.U32] Rd, a, b, c, P`: the minimum when P holds, else the maximum, of a + b
-    # (wrapping) and c.
-    ops, mods = i["ops"], i["mods"]
-    if [m for m in mods if m not in ("U32", "S32")] or len(ops) != 5:
-        raise Lift(f"VIADDMNMX {mods}")
-    t = "uint32_t" if "U32" in mods else "int32_t"
-    s, c = f"({t})({val(ops[1])} + {val(ops[2])})", f"({t}){val(ops[3])}"
-    return wr(ops[0], f"(uint32_t)({pred(ops[4])} ? min({s}, {c}) : max({s}, {c}))")
-
-
-@form("VIMNMX3")
-def f_vimnmx3(i):
-    # `VIMNMX3[.U32] Rd, a, b, c, P` (`NV.SASS.Sem`): the minimum of the three when P holds, else
-    # the maximum, pairwise as `VIMNMX`: of u and v, u when P equals u < v (so v on a tie).
-    ops, mods = i["ops"], i["mods"]
-    if [m for m in mods if m not in ("U32", "S32")]:
-        raise Lift(f"VIMNMX3 {mods}")
-    lt = (lambda u, v: f"({u} < {v})") if "U32" in mods else (lambda u, v: f"((int32_t){u} < (int32_t){v})")
-    first = f"((_m == {lt('_a', '_b')}) ? _a : _b)"
-    last = f"((_m == {lt('_x', '_c')}) ? _x : _c)"
-    return (f"{{ const uint32_t _a = {val(ops[1])}, _b = {val(ops[2])}, _c = {val(ops[3])}; const bool _m = {pred(ops[4])};"
-            f" const uint32_t _x = {first}; {wr(ops[0], last)} }}")
 
 
 @form("VIMNMX", "IMNMX")
 def f_vimnmx(i):
-    # `[V]IMNMX[.U32] Rd, a, b, P` (`IMNMX` before sm_90) and sm_100a's `VIMNMX[.U32] Rd, PT, PT,
-    # a, b, P` (`NV.SASS.Sem`): the minimum when P holds, else the maximum.
-    # Packed forms (`.U16x2`, `.S16x2`, `.U8x4`, `.S8x4`) lane by lane; `.RELU` clamps each lane's
+    # `[V]IMNMX`'s packed forms (the 32-bit ones are the rule table's): the minimum when P holds, else the
+    # maximum. Packed forms (`.U16x2`, `.S16x2`, `.U8x4`, `.S8x4`) lane by lane; `.RELU` clamps each lane's
     # result, or the word, at zero.
     ops, mods = i["ops"], i["mods"]
     packed = {"U16x2": (16, False), "S16x2": (16, True), "U8x4": (8, False), "S8x4": (8, True)}
@@ -1787,51 +1573,11 @@ def f_vimnmx(i):
             parts.append(f"(((uint32_t){m} & {(1 << w) - 1}u) << {w * j})")
         return (f"{{ const uint32_t _a = {val(ops[1 + k])}, _b = {val(ops[2 + k])}; const bool _p = {pred(ops[3 + k])}; "
                 f"{wr(ops[0], ' | '.join(parts))} }}")
-    t = "uint32_t" if "U32" in mods else "int32_t"
-    a, b = f"({t}){val(ops[1 + k])}", f"({t}){val(ops[2 + k])}"
-    r = f"({pred(ops[3 + k])} ? min({a}, {b}) : max({a}, {b}))"
-    if relu:
-        r = f"max((int32_t)0, (int32_t){r})"
-    return wr(ops[0], f"(uint32_t){r}")
+    raise Lift(f"{i['op']} {mods}: the 32-bit forms are the rule table's")
 
 
-@form("IABS")
-def f_iabs(i):
-    # `IABS Rd, a`: |a| as a signed word, wrapping (INT_MIN stays INT_MIN).
-    o = i["ops"]
-    if i["mods"]:
-        raise Lift(f"IABS {i['mods']}")
-    return f"{{ const uint32_t _v = {val(o[1])}; {wr(o[0], '((int32_t)_v < 0 ? 0u - _v : _v)')} }}"
 
 
-@form("SGXT", "USGXT")
-def f_sgxt(i):
-    # `SGXT[.U32] Rd, a, n` (`NV.SASS.Sem`): the low n bits of a, sign- (or zero-) extended; n of 32
-    # or more (of its low 8 bits) keeps a.
-    mods = i["mods"]
-    if [m for m in mods if m != "U32"]:
-        raise Lift(f"{i['op']} {mods}")
-    o = i["ops"]
-    return wr(o[0], f"sgxt({'false' if 'U32' in mods else 'true'}, {val(o[1])}, {val(o[2])})")
-
-
-@form("POPC", "UPOPC")
-def f_popc(i):
-    # `POPC Rd, Rb`: the number of set bits.
-    o = i["ops"]
-    return wr(o[0], f"(uint32_t)__popc({val(o[1])})")
-
-
-@form("FLO", "UFLO")
-def f_flo(i):
-    # `FLO.U32[.SH]`: the highest set bit's index (`.SH`: its distance from bit 31); all ones for 0.
-    mods = i["mods"]
-    if "S32" in mods:
-        raise Lift("FLO.S32")
-    o = i["ops"]
-    v = val(o[1])
-    e = f"({v} == 0u ? 0xffffffffu : (uint32_t)(31 - __clz({v})))" if "SH" not in mods else f"({v} == 0u ? 0xffffffffu : (uint32_t)__clz({v}))"
-    return wr(o[0], e)
 
 
 @form("REDUX", "CREDUX")
@@ -2501,14 +2247,95 @@ def wide_e(i):
     return dict(i, ops=ops)
 
 
+# The integer, logic and compare forms (`NV.SASS.Rule`): the simulator's own cases as C, printed by
+# `lake exe lift-rules` into rules.json. An instruction one of them fits takes it; others take their form here.
+RULES = {}
+for _r in json.loads((Path(__file__).parent / "rules.json").read_text()):
+    RULES[_r["op"]] = _r["cases"]
+    if _r["uniform"]:
+        RULES["U" + _r["op"]] = _r["cases"]
+
+
+def guard_holds(i, g):
+    """`Rule.Guard.holds`."""
+    ops, mods, k = i["ops"], i["mods"], g["g"]
+    o = ops[g["n"]] if "n" in g and g["n"] < len(ops) else None
+    if k == "preds":
+        return nP(ops, g["from"]) == g["count"]
+    if k == "isPred":
+        return (o is not None and is_pred(o)) == g["yes"]
+    if k == "neg":
+        neg = o is not None and ((o["k"] == "reg" and o["neg"] and not o["not"]) or o["k"] == "neg")
+        return neg == g["yes"]
+    if k == "inv":
+        inv = o is not None and ((o["k"] == "reg" and o["not"]) or o["k"] == "not")
+        return inv == g["yes"]
+    if k == "isReg":
+        return (o is not None and o["k"] == "reg" and o["r"]["f"] in ("r", "ur")) == g["yes"]
+    if k == "pt":
+        return (o is not None and o["k"] == "reg" and o["r"]["f"] in ("p", "up") and o["r"]["i"] == 7
+                and o["not"] == g["negated"])
+    if k == "imm":
+        return o is not None and o["k"] == "imm" and o["v"] == g["v"]
+    if k == "operands":
+        return len(ops) == g["n"]
+    if k == "modAny":
+        return any(m in mods for m in g["names"])
+    if k == "mod0In":
+        return (mods[0] if mods else "") in g["names"]
+    if k == "noMods":
+        return not mods
+    raise Lift(f"rule guard {k}")
+
+
+PLACE = re.compile(r"\{(s|t|hi|pair|p|mod|mod0):([^}]*)\}")
+
+
+def rule_c(i, e):
+    """A case's C expression with the instruction's operands and modifier tests filled in."""
+    ops, mods = i["ops"], i["mods"]
+
+    def fill(m):
+        k, a = m.group(1), m.group(2)
+        if k == "mod":
+            return "true" if any(x in mods for x in a.split(",")) else "false"
+        if k == "mod0":
+            return "true" if mods and mods[0] == a else "false"
+        o = ops[int(a)]
+        return {"s": val, "t": valN, "hi": hi, "pair": val64, "p": pred}[k](o)
+    return PLACE.sub(fill, e)
+
+
+def rule_form(i):
+    """The rule's case that fits the instruction, as C; None where no case fits."""
+    cases = RULES.get(i["op"])
+    if cases is None:
+        return None
+    for c in cases:
+        if (all(m in i["mods"] for m in c["need"]) and not any(m in i["mods"] for m in c["forbid"])
+                and all(guard_holds(i, g) for g in c["guards"])):
+            s = [f"{v['t']} _v{k} = {rule_c(i, v['e'])};" for k, v in enumerate(c["lets"])]
+            for o in c["outs"]:
+                e = rule_c(i, o["e"])
+                d = i["ops"][o["o"]]
+                s.append(wr(d, f"(uint32_t)({e})") if o["k"] == "r" else
+                         wr64(d, f"(uint64_t)({e})") if o["k"] == "r64" else wrP(d, f"(({e}) != 0u)"))
+            return "{ " + " ".join(s) + " }"
+    return None
+
+
 def emit(i):
     i = wide_e(i)
     fn = H.get(i["op"])
-    if fn is None:
+    if fn is None and i["op"] not in RULES:
         raise Lift(f"opcode {i['op']}{''.join('.' + m for m in i['mods'])} at {i['pc']:#x}")
     i = dict(i, ops=[whole(o) for o in i["ops"]])
     try:
-        body = fn(i)
+        body = rule_form(i)
+        if body is None:
+            if fn is None:
+                raise Lift("no rule case fits")
+            body = fn(i)
     except Lift as e:
         raise Lift(f"{i['op']}{''.join('.' + m for m in i['mods'])} at {i['pc']:#x}: {e}")
     except (KeyError, IndexError, StopIteration) as e:
