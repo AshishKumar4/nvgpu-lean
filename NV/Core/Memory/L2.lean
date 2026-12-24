@@ -334,6 +334,8 @@ private def queueRead (m : L2Mem) (t sm s line mask after : Nat) (waiter : Nat Ã
   let m := if m.chanTurn.size > ch then m else
     { m with chanTurn := m.chanTurn ++ Array.replicate (ch + 1 - m.chanTurn.size) Std.Queue.empty,
              chanArmed := m.chanArmed ++ Array.replicate (ch + 1 - m.chanArmed.size) false }
+  -- One queue a channel: its reads in the order they reach it, whichever SM's.
+  let sm := 0 * sm
   let q := m.chanQ.getD (ch, sm) Std.Queue.empty
   let m := if q.isEmpty then { m with chanTurn := m.chanTurn.modify ch (Â·.enqueue sm) } else m
   let m := { m with chanQ := m.chanQ.insert (ch, sm) (q.enqueue id), dramOf := m.dramOf.insert (s, line) id }
