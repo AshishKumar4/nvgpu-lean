@@ -1,4 +1,4 @@
-// What tsim reads: a launch as the Lean engine's functional mode wrote it (`NVGPU_LEAN_TSIM=FILE`,
+// What tsim reads: a launch as the Lean engine's functional mode wrote it (`lake exe sim SPEC --tsim DIR`,
 // `NV.Core.Tsim`). Lean stays the one source of what instructions do: the file holds the derived
 // configuration (`Memory.Config` and the engine's parameters, as JSON), each instruction's static timing
 // facts, and each warp's dynamic issue sequence with what its effects asked of the machine. tsim decides only
@@ -67,9 +67,10 @@ struct Req {
   Space space = Space::global;
   Op op = Op::ld;
   uint8_t sub = 0;      // AtomOp, or MBar
-  uint8_t bytes = 4;    // per lane
+  uint16_t bytes = 4;   // per lane
   uint8_t sem = 0;      // NV.Sem: weak relaxed acquire release acqRel volatile
-  uint8_t scope = 0;    // NV.PTX.Scope's code
+  uint8_t scope = 0;    // NV.PTX.Scope: thread cta cluster gpu sys
+  uint8_t proxy = 0;    // NV.PTX.Proxy: generic async texture surface constant tensormap
   uint8_t words = 1;    // an atomic's value words per lane (AtomType.words)
   std::vector<std::string> hint;
   std::vector<Lane> lanes;
@@ -89,7 +90,9 @@ struct Event {
   Kind kind = Kind::next;
   Req req;          // mem
   SyncKind sync = SyncKind::bar;
-  uint32_t barId = 0, barCount = 0, group = 0, waitN = 0;  // sync operands (barCount 0: the whole CTA)
+  // Sync operands: a barrier's id and count (0: the CTA's); an async group, a fence's scope or a proxy fence's
+  // proxy; an async wait's count; a barrier's arrive or a fence's sc; an async wait's read.
+  uint32_t barId = 0, barCount = 0, group = 0, waitN = 0;
   bool arrive = false, waitRead = false;
   uint32_t constLine = 0;  // an indexed constant operand's line (Static.constIndexedBank >= 0)
   uint32_t sleepNs = 0;    // NANOSLEEP's operand
@@ -172,8 +175,8 @@ class Reader {
     switch (e.kind) {
       case Kind::mem: {
         Req& r = e.req;
-        r.space = (Space)u8(); r.op = (Op)u8(); r.sub = u8(); r.bytes = u8();
-        r.sem = u8(); r.scope = u8(); r.words = u8();
+        r.space = (Space)u8(); r.op = (Op)u8(); r.sub = u8(); r.bytes = u16();
+        r.sem = u8(); r.scope = u8(); r.proxy = u8(); r.words = u8();
         r.hint = strs();
         r.lanes = lanes();
         r.sharedPart = lanes();

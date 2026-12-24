@@ -26,7 +26,7 @@ def u32 (b : ByteArray) (v : Nat) : ByteArray := u16 (u16 b (v % 65536)) (v / 65
 def u64 (b : ByteArray) (v : Nat) : ByteArray := u32 (u32 b (v % 2 ^ 32)) (v / 2 ^ 32 % 2 ^ 32)
 def str (b : ByteArray) (s : String) : ByteArray := let bs := s.toUTF8; u32 b bs.size ++ bs
 def strs (b : ByteArray) (ss : Array String) : ByteArray := ss.foldl str (u8 b ss.size)
-def locs (b : ByteArray) (ls : Array Loc) : ByteArray := ls.foldl (fun b l => u16 b l.index) (u16 b ls.size)
+def locs (b : ByteArray) (ls : Array NV.SASS.Loc) : ByteArray := ls.foldl (fun b l => u16 b l.index) (u16 b ls.size)
 
 /-- Per lane an address or none: the mask of lanes with one, then their addresses. -/
 def lanes (b : ByteArray) (as : Array (Option UInt64)) : ByteArray :=
@@ -48,6 +48,9 @@ def atomCode : AtomOp → Nat
   | .add => 0 | .min => 1 | .max => 2 | .inc => 3 | .dec => 4 | .and => 5 | .or => 6 | .xor => 7
   | .exch => 8 | .cas => 9 | .findSetAlign => 10 | .findSet => 11 | .arrive80 => 12
 
+def proxyCode : NV.PTX.Proxy → Nat
+  | .generic => 0 | .async => 1 | .texture => 2 | .surface => 3 | .constant => 4 | .tensormap => 5
+
 def groupCode : NV.Async.Group → Nat
   | .cpAsync => 0 | .bulk => 1 | .wgmma => 2 | .tcgen05 => 3
 
@@ -62,22 +65,27 @@ def req (b : ByteArray) (r : Req) : ByteArray :=
     | .mbar (.arrive n tx drop) => (4, 1, 2, n, tx, if drop then 1 else 0)
     | .mbar (.completeTx n) => (4, 2, 2, n, 0, 0)
     | .mbar .inval => (4, 3, 2, 0, 0, 0)
-  let b := u8 (u8 (u8 (u8 b (spaceCode r.space)) op) sub) r.bytes
-  let b := u8 (u8 (u8 b (semCode r.sem)) (scopeCode r.scope)) words
+  let b := u16 (u8 (u8 (u8 b (spaceCode r.space)) op) sub) r.bytes
+  let b := u8 (u8 (u8 (u8 b (semCode r.sem)) (scopeCode r.scope)) (proxyCode r.proxy)) words
   let b := strs b r.hint.ops
   let b := lanes (lanes b r.addrs) r.sharedPart
   u32 (u32 (u32 b a) b') c
 
-/-- The effect's kind (`trace.h`'s `Kind`) and, for a synchronizing one, its operands. -/
+/-- A synchronizing operation (`trace.h`'s `SyncKind` and operands): the code, a barrier's id and count
+(0: the CTA's), a group (an async group; a fence's scope; a proxy fence's proxy), a count, two flags (a
+barrier's arrive; a fence's `sc`) and (an async wait's read). -/
+def sync (b : ByteArray) (code id count group n : Nat) (flag read : Bool) : ByteArray :=
+  u8 (u8 (u32 (u32 (u32 (u32 (u8 b code) id) count) group) n) (if flag then 1 else 0)) (if read then 1 else 0)
+
 def syncOp (b : ByteArray) : SyncOp → ByteArray
-  | .bar id cnt arrive => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 0) id) (cnt.getD 0)) 0) 0) (if arrive then 1 else 0)) 0
-  | .clusterArrive => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 1) 0) 0) 0) 0) 0) 0
-  | .clusterWait => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 2) 0) 0) 0) 0) 0) 0
-  | .fence .. => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 3) 0) 0) 0) 0) 0) 0
-  | .proxyFence _ => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 4) 0) 0) 0) 0) 0) 0
-  | .aliasFence => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 5) 0) 0) 0) 0) 0) 0
-  | .asyncCommit g => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 6) 0) 0) (groupCode g)) 0) 0) 0
-  | .asyncWait g n read => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 7) 0) 0) (groupCode g)) n) 0) (if read then 1 else 0)
+  | .bar id cnt arrive => sync b 0 id (cnt.getD 0) 0 0 arrive false
+  | .clusterArrive => sync b 1 0 0 0 0 false false
+  | .clusterWait => sync b 2 0 0 0 0 false false
+  | .fence sc scope => sync b 3 0 0 (scopeCode scope) 0 sc false
+  | .proxyFence p => sync b 4 0 0 (proxyCode p) 0 false false
+  | .aliasFence => sync b 5 0 0 0 0 false false
+  | .asyncCommit g => sync b 6 0 0 (groupCode g) 0 false false
+  | .asyncWait g n read => sync b 7 0 0 (groupCode g) n false read
 
 /-- What an issue's effect asked of the machine, for `trace.h`'s `readEvent`: `r` the request a memory
 effect builds from the warp as it is at issue. -/
@@ -97,7 +105,7 @@ def event (b : ByteArray) (pc m on : Nat) (a : Asked) (tryWaitTrue : Bool := fal
   match a with
   | .mem r => req b r
   | .sync op => syncOp b op
-  | .barRed id cnt => u8 (u8 (u32 (u32 (u32 (u32 (u8 b 0) id) (cnt.getD 0)) 0) 0) 0) 0
+  | .barRed id cnt => sync b 0 id (cnt.getD 0) 0 0 false false
   | _ => b
 
 /-! ## Static facts -/

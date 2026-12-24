@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "json.h"
+#include "l2.h"
 #include "trace.h"
 
 int main(int argc, char** argv) {

@@ -1398,6 +1398,16 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       -- The race check counts a proxy fence as it issues: a `MEMBAR.ALL.CTA` precedes
       -- `FENCE.VIEW.ASYNC.S`, so the warp's earlier requests have reached memory by then.
       if l.races && ins.opcode == "FENCE" && ins.mods.contains "ASYNC" then mem := mem.raceProxyFence si pick
+      -- `tools/tsim`'s extras of the issue, from the warp before it: an indexed constant operand's line, a
+      -- `NANOSLEEP`'s nanoseconds (as the timed engine reads them).
+      let tsimLine : Option Nat := if !l.tsim then none else
+        (constIndexed[pc]!).map fun (_, r, off) => ((s.w.getUR r).toNat + off).toNat / constLine
+      let tsimSleep : Option Nat := if !l.tsim || ins.opcode != "NANOSLEEP" then none else
+        let lane := (List.range 32).find? (fun i => (s.w.live >>> i.toUInt32) &&& 1 == 1) |>.getD 0
+        some (match ins.operands[0]? with
+          | some (NV.SASS.Operand.imm v) => v.toNat
+          | some (NV.SASS.Operand.reg ⟨.r, r⟩ _) => (s.w.getR r lane).toNat
+          | _ => 0)
       let (w, s0) := takeField s (·.w) (fun x => { x with w := default })
       s := s0
       let on := guarded ins w m
@@ -1460,17 +1470,10 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         | .sync (.asyncCommit _) w => ex := .next w
         | _ => pure ()
       if let some a := asked then
-        let line := (constIndexed[pc]!).map fun (_, r, off) => ((w.getUR r).toNat + off).toNat / constLine
-        let sleepNs : Option Nat := if ins.opcode != "NANOSLEEP" then none else
-          let lane := (List.range 32).find? (fun i => (w.live >>> i.toUInt32) &&& 1 == 1) |>.getD 0
-          some (match ins.operands[0]? with
-            | some (NV.SASS.Operand.imm v) => v.toNat
-            | some (NV.SASS.Operand.reg ⟨.r, r⟩ _) => (w.getR r lane).toNat
-            | _ => 0)
         let key := tkey s.env.ctx
         let (cta, wi, count, evs) := (tsimEvs.get? key).getD (ctaLinear s.env.ctx, s.env.ctx.warp, 0, ByteArray.empty)
         tsimEvs := tsimEvs.insert key (cta, wi, count + 1,
-          Tsim.event evs pc m.toNat on.toNat a tryWaitTrue line sleepNs)
+          Tsim.event evs pc m.toNat on.toNat a tryWaitTrue tsimLine tsimSleep)
       let isMem := match ex with | .mem .. => true | _ => false
       let viaMio := match ex with | .mem .. | .async .. => true | _ => false
       -- Asynchronous MMAs chain on their accumulators in the tensor unit, in issue order: one
@@ -2743,7 +2746,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                            let launch := Lean.Json.mkObj [
                              ("grid", Lean.toJson [gx, gy, gz]), ("block", Lean.toJson [bx, by_, bz]),
                              ("cluster", Lean.toJson [cx, cy, cz]), ("threads", Lean.toJson threads),
-                             ("ctasPerSM", Lean.toJson ctasPerSM), ("ctaBytes", Lean.toJson ctaBytes),
+                             ("ctasPerSM", Lean.toJson ctasPerSM), ("ctaBytes", Lean.toJson smemPerCta), ("warps", Lean.toJson nWarps), ("regsPerWarp", Lean.toJson regsPerWarp),
                              ("codeBase", Lean.toJson l.codeBase), ("codeLines", Lean.toJson codeLines),
                              ("firstLoad", Lean.toJson firstLoad), ("paramAddr", Lean.toJson paramAddr.toNat),
                              ("paramBytes", Lean.toJson l.params.size), ("clock", Lean.toJson kit.codeEpoch)]

@@ -1,0 +1,462 @@
+// The L2 side of the memory system: NV.Core.Memory.L2, its timing. The crossbar's far side, the slices and
+// their partitions, the DRAM channels and banks, the slices' atomic units, the GPC and TPC links and the
+// SM-to-SM network. The request machine (data, and its checks) is Lean's: tsim keeps no data.
+#pragma once
+#include <deque>
+#include <map>
+#include <stdexcept>
+#include <unordered_map>
+
+#include "mem.h"
+
+namespace tsim {
+
+struct L2Txn {
+  u64 sm = 0;
+  LineReq x;
+  bool far = false, forwarded = false;
+  bool crosses() const { return far && (x.copy < 0 || forwarded); }
+};
+
+struct L2Ev {
+  enum Kind { enter, slice, atom, filled, ret, chan } kind = enter;
+  u64 sm = 0;  // enter
+  LineReq x;   // enter
+  u64 id = 0;  // slice, atom, ret; filled: slice; chan: channel
+  u64 line = 0, ready = 0;  // filled
+};
+
+struct DramRead {
+  u64 slice = 0, line = 0, mask = 0, after = 0;
+  std::vector<std::pair<u64, L2Ev>> waiters;
+};
+
+inline u64 pairKey(u64 a, u64 b) { return a * 0x100000000ull + b; }
+
+struct L2Mem {
+  const Config& c;
+  std::vector<Port> ports;
+  std::vector<Rate> rates;
+  std::vector<Tags> l2;
+  std::vector<std::unordered_map<u64, std::pair<u64, u64>>> l2Fill;  // per slice: line -> (mask, ready)
+  struct CopyFill {
+    u64 coming = 0, leaders = 0;
+    std::vector<u64> waiting;
+  };
+  std::unordered_map<u64, CopyFill> copyFill;  // (copy slice, line)
+  std::vector<L2Txn> txns;
+  std::vector<u64> freeTxns;
+  Heap<L2Ev> events;
+  std::vector<Stamped> outbox;
+  u64 seq = 0;
+  MemCounters counters;
+  std::vector<bool> chanWrite;
+  std::vector<DramRead> dram;
+  std::vector<u64> freeDram;
+  std::unordered_map<u64, u64> dramOf;  // (slice, line) -> dram read
+  std::map<std::pair<u64, u64>, std::deque<u64>> chanQ;  // (channel, sm) -> reads
+  std::vector<std::deque<u64>> chanTurn;
+  std::vector<bool> chanArmed;
+  std::vector<u64> bankFree;
+  std::vector<std::pair<u64, u64>> bankRow;
+  std::unordered_map<u64, std::vector<u64>> codeDram;
+  std::vector<u64> sliceSectors;
+  std::map<u64, u64> gpcBytes;
+
+  u64 atomBase() const { return c.slices; }
+  u64 chanBase() const { return 2 * c.slices; }
+  u64 farBase() const { return 2 * c.slices + c.channels; }
+  u64 gpcBase() const { return farBase() + 2; }
+  u64 tpcBase() const { return gpcBase() + c.gpcs; }
+
+  // L2Mem.init: the slices' tags as an earlier launch left them (empty if they do not fit).
+  L2Mem(const Config& c, std::vector<Tags> tags) : c(c) {
+    for (u64 i = 0; i < c.slices; ++i) rates.push_back(c.slice);
+    for (u64 i = 0; i < c.slices; ++i) rates.push_back(c.atom);
+    for (u64 i = 0; i < c.channels; ++i) rates.push_back(c.channel);
+    rates.push_back(c.far);
+    rates.push_back(c.far);
+    for (u64 i = 0; i < c.gpcs; ++i) rates.push_back(c.gpcLink);
+    for (u64 i = 0; i < c.tpcs; ++i) rates.push_back(c.tpcLink);
+    ports.assign(rates.size(), Port{});
+    if (tags.size() == c.slices) l2 = std::move(tags);
+    else l2.assign(c.slices, Tags(c.l2Sets, c.l2Ways));
+    l2Fill.resize(c.slices);
+    chanTurn.resize(c.channels);
+    chanArmed.assign(c.channels, false);
+    sliceSectors.assign(c.slices, 0);
+  }
+
+  MemCounters countersNow() const {
+    MemCounters k = counters;
+    for (u64 v : sliceSectors) k.l2SliceMaxSectors = std::max(k.l2SliceMaxSectors, v);
+    for (auto& [g, v] : gpcBytes) k.gpcLinkMaxBytes = std::max(k.gpcLinkMaxBytes, v);
+    return k;
+  }
+
+  bool next(u64& t) const { return events.minKey(t); }
+
+  // busyUntil: the last cycle any port is busy with work already taken.
+  u64 busyUntil() const {
+    u64 last = 0;
+    for (size_t i = 0; i < ports.size(); ++i) {
+      const Rate& r = rates[i];
+      u128 f = ports[i].free;
+      if (f > 0) {
+        u64 un = std::max<u64>(r.units, 1);
+        u64 v = (u64)((f + r.units - 1) / un);
+        last = std::max(last, v == 0 ? 0 : v - 1);
+      }
+    }
+    return last;
+  }
+
+  std::pair<u64, u64> take(u64 i, u64 t, u64 n) { return tsim::take(ports[i], rates[i], t, n); }
+  void push(u64 t, L2Ev e) { events.push(t, std::move(e)); }
+  void send(u64 t, u64 sm, Msg m) {
+    Stamped s;
+    s.stamp = t; s.sm = sm; s.seq = seq++; s.body = std::move(m);
+    outbox.push_back(std::move(s));
+  }
+
+  u64 allocTxn(L2Txn x) {
+    if (!freeTxns.empty()) {
+      u64 i = freeTxns.back();
+      freeTxns.pop_back();
+      txns[i] = std::move(x);
+      return i;
+    }
+    txns.push_back(std::move(x));
+    return txns.size() - 1;
+  }
+
+  void enterStage(u64 t, u64 sm, const LineReq& x) {
+    bool far = x.slice * c.partitions / c.slices != c.nearPartition.at(sm);
+    L2Txn y;
+    y.sm = sm; y.x = x; y.far = far;
+    u64 id = allocTxn(std::move(y));
+    L2Ev e;
+    e.kind = L2Ev::slice; e.id = id;
+    if (far && x.copy < 0) {
+      u64 last = take(farBase(), t, x.bytes).second;
+      counters.l2FarSectors += popcount(x.sectors);
+      push(last + c.out[1], e);
+    } else push(t + c.out[0], e);
+  }
+
+  u64 channelOf(u64 line) const { return spread(line >> 2, c.channels); }
+
+  std::pair<u64, u64> takeChan(u64 ch, u64 t, u64 bytes, bool write) {
+    bool prev = ch < chanWrite.size() ? chanWrite[ch] : false;
+    bool turn = prev != write;
+    if (turn) counters.dramTurns += 1;
+    if (chanWrite.size() <= ch) chanWrite.resize(ch + 1, false);
+    chanWrite[ch] = write;
+    return take(chanBase() + ch, t, bytes + (turn ? c.turnBytes : 0));
+  }
+
+  void writeBack(u64 t, bool evicted, u64 line, u64 dirty) {
+    if (!evicted || dirty == 0) return;
+    u64 bytes = popcount(dirty) * c.sectorBytes;
+    takeChan(channelOf(line), t, bytes, true);
+    counters.dramWriteBytes += bytes;
+  }
+
+  void fillL2(u64 t, u64 s, u64 line, u64 mask, bool write) {
+    u64 vl = 0, vd = 0;
+    bool ev = l2[s].fill(line, mask, write, vl, vd);
+    writeBack(t, ev, vl, vd);
+  }
+
+  static constexpr u64 queuedFill = 1000000000000000ull;
+
+  void armChan(u64 ch, u64 t) {
+    if (ch < chanArmed.size() && chanArmed[ch]) return;
+    if (chanArmed.size() <= ch) chanArmed.resize(ch + 1, false);
+    chanArmed[ch] = true;
+    L2Ev e;
+    e.kind = L2Ev::chan; e.id = ch;
+    push(t, e);
+  }
+
+  void queueRead(u64 t, u64 sm, u64 s, u64 line, u64 mask, u64 after, std::pair<u64, L2Ev> waiter) {
+    DramRead d;
+    d.slice = s; d.line = line; d.mask = mask; d.after = after;
+    d.waiters.push_back(std::move(waiter));
+    u64 id;
+    if (!freeDram.empty()) { id = freeDram.back(); freeDram.pop_back(); dram[id] = std::move(d); }
+    else { id = dram.size(); dram.push_back(std::move(d)); }
+    u64 ch = channelOf(line);
+    if (chanTurn.size() <= ch) chanTurn.resize(ch + 1);
+    if (chanArmed.size() <= ch) chanArmed.resize(ch + 1, false);
+    auto& q = chanQ[{ch, sm}];
+    if (q.empty()) chanTurn[ch].push_back(sm);
+    q.push_back(id);
+    dramOf[pairKey(s, line)] = id;
+    armChan(ch, t);
+  }
+
+  void chanStage(u64 t, u64 ch) {
+    chanArmed[ch] = false;
+    u64 ci = chanBase() + ch;
+    auto freeIn = [&]() { return (u64)(ports[ci].free / std::max<u64>(c.channel.units, 1)); };
+    if (freeIn() > t) { armChan(ch, freeIn()); return; }
+    if (ch >= chanTurn.size() || chanTurn[ch].empty()) return;
+    u64 sm = chanTurn[ch].front();
+    chanTurn[ch].pop_front();
+    auto it = chanQ.find({ch, sm});
+    if (it == chanQ.end() || it->second.empty()) {
+      // The SM's queue was empty: the turn is dropped (Lean puts the dequeued turn back).
+      return;
+    }
+    u64 id = it->second.front();
+    it->second.pop_front();
+    if (!it->second.empty()) chanTurn[ch].push_back(sm);
+    else chanQ.erase(it);
+    DramRead d = std::move(dram[id]);
+    u64 cLast = takeChan(ch, t, popcount(d.mask) * c.sectorBytes, false).second;
+    u64 wait = 0;
+    if (c.dramBanks > 0) {
+      u64 grp = (d.line >> 2) / c.channels;
+      u64 i = ch * c.dramBanks + spread(grp, c.dramBanks);
+      u64 n = c.channels * c.dramBanks;
+      if (bankFree.size() <= i) { bankFree.resize(n, 0); bankRow.resize(n, {0, 0}); }
+      auto [row, opened] = bankRow[i];
+      if (row == grp + 1) wait = opened - std::min(opened, t);
+      else {
+        u64 start = std::max(t, bankFree[i]);
+        bankFree[i] = start + c.bankCycles;
+        bankRow[i] = {grp + 1, start};
+        wait = start - t;
+      }
+    }
+    u64 fill = std::max(d.after, cLast + wait + c.dramExtra);
+    auto& f = l2Fill[d.slice];
+    auto fe = f.find(d.line);
+    u64 m = fe != f.end() ? fe->second.first : d.mask;
+    f[d.line] = {m, fill};
+    dramOf.erase(pairKey(d.slice, d.line));
+    freeDram.push_back(id);
+    L2Ev e;
+    e.kind = L2Ev::filled; e.id = d.slice; e.line = d.line; e.ready = fill;
+    push(fill, e);
+    for (auto& [ready, ev] : d.waiters) push(std::max(ready, fill), ev);
+    if (!chanTurn[ch].empty()) armChan(ch, std::max(t, freeIn()));
+  }
+
+  void dropCopies(const LineReq& x) {
+    if (!c.farCopies) return;
+    u64 home = x.slice * c.partitions / c.slices;
+    for (u64 q = 0; q < c.partitions; ++q)
+      if (q != home) l2[copySlice(c, x.line, q)].invalidate(x.line, x.sectors);
+  }
+
+  void copyStage(u64 t, u64 id, u64 cs) {
+    L2Txn& y = txns[id];
+    u64 n = popcount(y.x.sectors);
+    u64 sLast = take(cs, t, n * c.sectorBytes).second;
+    u64 present = l2[cs].present(y.x.line, y.x.sectors);
+    u64 key = pairKey(cs, y.x.line);
+    auto cf = copyFill.find(key);
+    CopyFill cur = cf != copyFill.end() ? cf->second : CopyFill{};
+    u64 lack = y.x.sectors ^ present;
+    if (present != y.x.sectors && (lack & cur.coming) == lack) {
+      cur.waiting.push_back(id);
+      copyFill[key] = std::move(cur);
+      return;
+    }
+    if (present == y.x.sectors) {
+      l2[cs].touch(y.x.line);
+      counters.l2HitSectors += n;
+      counters.l2ReadSectors += n;
+      sliceSectors[cs] += n;
+      L2Ev e; e.kind = L2Ev::ret; e.id = id;
+      push(sLast, e);
+      return;
+    }
+    u64 last = take(farBase(), sLast, y.x.bytes).second;
+    y.forwarded = true;
+    cur.coming |= y.x.sectors;
+    cur.leaders += 1;
+    copyFill[key] = std::move(cur);
+    counters.l2FarSectors += n;
+    L2Ev e; e.kind = L2Ev::slice; e.id = id;
+    push(last + c.out[1] - c.out[0], e);
+  }
+
+  void sliceStage(u64 t, u64 id) {
+    {
+      L2Txn& y = txns[id];
+      if (y.x.copy >= 0 && !y.forwarded) { copyStage(t, id, (u64)y.x.copy); return; }
+    }
+    const LineReq x = txns[id].x;
+    u64 sm = txns[id].sm;
+    u64 n = popcount(x.sectors);
+    u64 bytes = n * c.sectorBytes;
+    u64 cost = x.op == Op::ld ? bytes : (bytes * c.sliceRead + c.sliceWrite - 1) / std::max<u64>(c.sliceWrite, 1);
+    u64 missing = x.op == Op::ld ? x.sectors ^ l2[x.slice].present(x.line, x.sectors) : 0;
+    u64 mb = popcount(missing) * c.sectorBytes;
+    u64 sLast = take(x.slice, t, cost > mb ? cost - mb : 0).second;
+    if (missing != 0) {
+      Port fresh;
+      sLast = std::max(sLast, tsim::take(fresh, c.slice, t, cost).second);
+    }
+    u64 pmask = 0, pready = 0;
+    {
+      auto& f = l2Fill[x.slice];
+      auto it = f.find(x.line);
+      if (it != f.end()) { pmask = it->second.first; pready = it->second.second; }
+      if (pready <= t) { pmask = 0; pready = 0; }
+    }
+    u64 ready = sLast;
+    L2Ev ret; ret.kind = L2Ev::ret; ret.id = id;
+    if (x.op == Op::st) {
+      counters.l2WriteSectors += n;
+      sliceSectors[x.slice] += n;
+      fillL2(sLast, x.slice, x.line, x.sectors, true);
+      dropCopies(x);
+      push(ready, ret);
+      return;
+    }
+    u64 miss = x.sectors ^ l2[x.slice].present(x.line, x.sectors);
+    bool queued = pready == queuedFill;
+    if ((x.sectors & pmask) != 0 && !queued) ready = std::max(ready, pready);
+    counters.l2HitSectors += n - popcount(miss);
+    counters.l2MissSectors += popcount(miss);
+    if (x.op == Op::ld) counters.l2ReadSectors += n;
+    else counters.l2AtomSectors += n;
+    sliceSectors[x.slice] += n;
+    bool write = x.op != Op::ld;
+    fillL2(sLast, x.slice, x.line, x.sectors, write);
+    L2Ev ev;
+    ev.kind = write ? L2Ev::atom : L2Ev::ret;
+    ev.id = id;
+    if (write) dropCopies(x);
+    if (miss != 0) {
+      u64 mbytes = popcount(miss) * c.sectorBytes;
+      counters.dramReadBytes += mbytes;
+      l2Fill[x.slice][x.line] = {pmask | miss, queuedFill};
+      auto q = dramOf.find(pairKey(x.slice, x.line));
+      if (q != dramOf.end()) {
+        DramRead& d = dram[q->second];
+        d.mask |= miss;
+        d.waiters.push_back({ready, ev});
+        return;
+      }
+      u64 after = queued ? 0 : pready;
+      if (!x.code || c.codeDramReads == 0) { queueRead(sLast, sm, x.slice, x.line, miss, after, {ready, ev}); return; }
+      std::vector<u64> reading;
+      for (u64 r : codeDram[sm])
+        if (r > sLast) reading.push_back(r);
+      if (reading.size() >= c.codeDramReads) {
+        u64 mn = reading[0];
+        for (u64 r : reading) mn = std::min(mn, r);
+        after = std::max(after, mn + c.dramExtra);
+      }
+      reading.push_back(std::max(after, sLast + c.dramExtra));
+      codeDram[sm] = std::move(reading);
+      queueRead(sLast, sm, x.slice, x.line, miss, after, {ready, ev});
+      return;
+    }
+    if ((x.sectors & pmask) != 0 && queued) {
+      auto q = dramOf.find(pairKey(x.slice, x.line));
+      if (q != dramOf.end()) { dram[q->second].waiters.push_back({ready, ev}); return; }
+    }
+    push(ready, ev);
+  }
+
+  void atomStage(u64 t, u64 id) {
+    const L2Txn& y = txns[id];
+    u64 last = take(atomBase() + y.x.slice, t, y.x.nLanes).second;
+    L2Ev e; e.kind = L2Ev::ret; e.id = id;
+    push(last + c.atomCycles, e);
+  }
+
+  void filledStage(u64 s, u64 line, u64 ready) {
+    auto& f = l2Fill[s];
+    auto it = f.find(line);
+    if (it != f.end() && it->second.second == ready) f.erase(it);
+  }
+
+  void retStage(u64 t, u64 id) {
+    freeTxns.push_back(id);
+    const L2Txn y = txns[id];
+    const LineReq& x = y.x;
+    u64 bytes = x.op == Op::ld ? popcount(x.sectors) * c.sectorBytes : x.op == Op::atom ? x.nLanes * x.reqBytes : 0;
+    u64 last = t;
+    if (y.crosses()) last = take(farBase() + 1, t, bytes).second;
+    u64 atCopy = last + c.back[y.crosses() ? 1 : 0] - c.back[0];
+    if (bytes > 0 && c.gpcLink.units > 0 && y.sm < c.gpcOf.size()) {
+      u64 g = c.gpcOf[y.sm];
+      last = take(gpcBase() + g, last, bytes).second;
+      gpcBytes[g] += bytes;
+    }
+    if (bytes > 0 && c.tpcLink.units > 0 && y.sm / 2 < c.tpcs) last = take(tpcBase() + y.sm / 2, last, bytes).second;
+    u64 answer = last + c.back[y.crosses() ? 1 : 0];
+    if (x.copy >= 0 && y.forwarded && x.op == Op::ld) {
+      u64 cs = (u64)x.copy;
+      fillL2(t, cs, x.line, x.sectors, false);
+      auto it = copyFill.find(pairKey(cs, x.line));
+      if (it != copyFill.end()) {
+        std::vector<u64> waiting = std::move(it->second.waiting);
+        if (it->second.leaders <= 1) copyFill.erase(it);
+        else { it->second.leaders -= 1; it->second.waiting.clear(); }
+        for (u64 w : waiting) {
+          L2Ev e; e.kind = L2Ev::slice; e.id = w;
+          push(atCopy, e);
+        }
+      }
+    }
+    // The answer: the lanes performed when the request returns data.
+    Msg m;
+    m.kind = Msg::answer;
+    m.txn = x.txn;
+    bool returns = x.op == Op::ld || x.op == Op::atom || x.op == Op::mbar;
+    m.nResp = returns ? x.nLanes : 0;
+    send(answer, y.sm, std::move(m));
+  }
+
+  void step(u64 t, L2Ev e) {
+    switch (e.kind) {
+      case L2Ev::enter: enterStage(t, e.sm, e.x); break;
+      case L2Ev::slice: sliceStage(t, e.id); break;
+      case L2Ev::atom: atomStage(t, e.id); break;
+      case L2Ev::filled: filledStage(e.id, e.line, e.ready); break;
+      case L2Ev::ret: retStage(t, e.id); break;
+      case L2Ev::chan: chanStage(t, e.id); break;
+    }
+  }
+
+  // run: phase B of the quantum ending at stop. The messages for the SMs.
+  std::vector<Stamped> run(std::vector<Stamped>& msgs, u64 stop) {
+    std::stable_sort(msgs.begin(), msgs.end(), [](const Stamped& a, const Stamped& b) { return a.before(b); });
+    for (auto& msg : msgs) {
+      switch (msg.body.kind) {
+        case Msg::line: {
+          L2Ev e; e.kind = L2Ev::enter; e.sm = msg.sm; e.x = msg.body.x;
+          push(msg.stamp, std::move(e));
+          break;
+        }
+        case Msg::peer: {
+          u64 to = msg.body.p.to;
+          u64 d = pairTensor(msg.body.p.req) && c.pairOut > 0 ? c.pairOut : c.dsmemOut;
+          send(msg.stamp + d, to, msg.body);
+          break;
+        }
+        case Msg::peerAnswer: {
+          u64 d = msg.body.pair && c.pairBack > 0 ? c.pairBack : c.dsmemBack;
+          send(msg.stamp + d, msg.body.key.sm, msg.body);
+          break;
+        }
+        case Msg::answer: throw std::runtime_error("an answer sent to the L2");
+      }
+    }
+    u64 at;
+    while (events.minKey(at) && at < stop) step(at, events.pop());
+    std::vector<Stamped> out;
+    out.swap(outbox);
+    return out;
+  }
+};
+
+}  // namespace tsim
