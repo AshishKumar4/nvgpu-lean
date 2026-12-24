@@ -136,7 +136,7 @@ namespace Ex
 
 instance : Add Ex := ⟨Ex.add⟩
 instance : Mul Ex := ⟨Ex.mul⟩
-instance : OfNat Ex n := ⟨Ex.lit n⟩
+instance (n : Nat) : OfNat Ex n := ⟨Ex.lit n⟩
 
 def s (n : Nat) : Ex := .src (.s n)
 def t (n : Nat) : Ex := .src (.t n)
@@ -317,6 +317,29 @@ def rules : List Rule := [
           (.ite (.and (.and (not1 (.mod ["U32"])) (.lt 0 (.var 0)))
                   (.and (.shrBy (.var 2) (.ite (.lt 0 (.var 0)) (.sub (.var 0) 1) 0)) 1))
             (.var 2 + .sub (.lit (2 ^ 32)) (.var 1)) (.var 2)))] }] },
+  { op := "IADD", uniform := false, cases := [
+      -- `IADD.64 Rd, a, b` (sm_100 on): the 64-bit sum of register pairs, or a pair and a sign-extended immediate.
+      { need := ["64"], outs := [.r64 0 (pair 1 + pair 2)] }] },
+  { op := "BMSK", uniform := true, cases := [
+      -- `BMSK[.W] Rd, pos, width` (PTX `bmsk`): `width` ones from bit `pos`; `.W` wraps both to 0-31,
+      -- otherwise they clamp at 32.
+      { lets := [.ite (.mod ["W"]) (.low (s 1) 5) (.ite (.lt 32 (s 1)) 32 (s 1)),
+                 .ite (.mod ["W"]) (.low (s 2) 5) (.ite (.lt 32 (s 2)) 32 (s 2)),
+                 .ite (.lt 32 (.var 0 + .var 1)) 32 (.var 0 + .var 1)],
+        outs := [.r 0 (.low (.sub (.shlLow 1 (.var 2) 33) (.shlLow 1 (.var 0) 33)) 32)] }] },
+  { op := "VABSDIFF", uniform := false, cases := [
+      -- `VABSDIFF.{U32|S32} Rd, a, b, c`: |a − b| + c (PTX `sad`); signed, the operands biased by 2^31.
+      { lets := [.ite (.mod ["S32"]) (.xor (s 1) 0x80000000) (s 1), .ite (.mod ["S32"]) (.xor (s 2) 0x80000000) (s 2)],
+        outs := [.r 0 (.ite (.lt (.var 0) (.var 1)) (.sub (.var 1) (.var 0)) (.sub (.var 0) (.var 1)) + s 3)] }] },
+  { op := "VABSDIFF4", uniform := false, cases := [
+      -- `VABSDIFF4.U8[.ACC] Rd, a, b, c`: per byte |a − b| (PTX `vabsdiff4`, every byte selected); `.ACC`, the
+      -- four summed and added to c (inferred, checked by tests/diff misc).
+      { need := ["U8"],
+        lets := (List.range 4).map fun k =>
+          let x := Ex.low (.shr (s 1) (8 * k)) 8; let y := Ex.low (.shr (s 2) (8 * k)) 8
+          .ite (.lt x y) (.sub y x) (.sub x y),
+        outs := [.r 0 (.ite (.mod ["ACC"]) (s 3 + .var 0 + .var 1 + .var 2 + .var 3)
+          (.var 0 + .mul (.var 1) (.lit (2 ^ 8)) + .mul (.var 2) (.lit (2 ^ 16)) + .mul (.var 3) (.lit (2 ^ 24))))] }] },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
   { op := "FLO", uniform := true, cases := [
@@ -332,8 +355,8 @@ def rules : List Rule := [
 
 /-- Whether the instruction meets the guard. -/
 def Guard.holds (i : Instr) : Guard → Bool
-  | .preds from_ count => ((i.operands.toList.drop from_).takeWhile isPred).length == count
-  | .isPred n yes => (i.operands[n]?.map isPred).getD false == yes
+  | .preds from_ count => ((i.operands.toList.drop from_).takeWhile Exec.isPred).length == count
+  | .isPred n yes => (i.operands[n]?.map Exec.isPred).getD false == yes
   | .neg n yes =>
     (match i.operands[n]? with | some (.reg _ m) => m.neg && !m.not | some (.neg _) => true | _ => false) == yes
   | .inv n yes =>

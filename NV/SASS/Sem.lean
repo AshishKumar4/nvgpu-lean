@@ -157,11 +157,6 @@ def decodeInt (d : Dec) : Option Run :=
     | some hi, none => some (res fun x l => do pure [.rpc hi (lane32 l) (← x.s l 1)])
     | none, some hi => some (res fun x l => wr (x.o 0) l (x.v.get (.rpc hi) l))
     | _, _ => some d.fault
-  | "IADD" =>
-    -- `IADD.64 Rd, a, b` (sm_100 on): the 64-bit sum of register pairs or a pair and a
-    -- sign-extended immediate; `-b` negates the pair.
-    if !i.hasMod "64" then none else
-    some (res fun x l => do wr64 (x.o 0) l ((← src64 x.env x.v l (x.o 1)) + (← src64 x.env x.v l (x.o 2))))
   | "ISETP" =>
     -- `ISETP.cmp.{U64|S64}.bop Pd, Pq, a, b, Pc` (sm_100 on): one comparison of register pairs, Pd = (a cmp b)
     -- bop Pc, Pq = ¬(a cmp b) bop Pc. (The 32-bit forms are the rule table's.)
@@ -223,14 +218,6 @@ def decodeInt (d : Dec) : Option Run :=
           acc ||| (((m % 2 ^ w).toNat).toUInt32 <<< (w * j).toUInt32)) (0 : UInt32)
         wr (x.o 0) l r)
     else none
-  | "BMSK" =>
-    -- `BMSK[.W] Rd, pos, width` (PTX `bmsk`): `width` ones from bit `pos`; `.W` wraps both to
-    -- 0–31, otherwise they clamp at 32.
-    let wrap := i.hasMod "W"
-    some (res fun x l => do
-      let a := (← x.s l 1).toNat; let b := (← x.s l 2).toNat
-      let (a, b) := if wrap then (a % 32, b % 32) else (min a 32, min b 32)
-      wr (x.o 0) l ((2 ^ (min (a + b) 32) - 2 ^ a) % 2 ^ 32).toUInt32)
   | "IDP" =>
     -- `IDP.4A.{S8|U8}.{S8|U8} Rd, a, b, c` and `IDP.2A.{LO|HI}.{S16|U16}.{S8|U8} Rd, a, b, c`:
     -- PTX `dp4a` and `dp2a` (§9.7.1.24–25).
@@ -242,29 +229,6 @@ def decodeInt (d : Dec) : Option Run :=
       wr (x.o 0) l (NV.PTX.Sem.Int.dp2a (signed 2) (signed 3) (i.hasMod "HI") (← x.s l 1).toUInt64
         (← x.s l 2).toUInt64 (← x.s l 3).toUInt64).toUInt32)
     else none
-  | "VABSDIFF" =>
-    -- `VABSDIFF.{U32|S32} Rd, a, b, c`: |a − b| + c (PTX `sad`).
-    let signed := i.hasMod "S32"
-    some (res fun x l => do
-      let a ← x.s l 1; let b ← x.s l 2; let c ← x.s l 3
-      let d : UInt32 := if signed then (a.toInt32.toInt - b.toInt32.toInt).natAbs.toUInt32
-        else if a ≥ b then a - b else b - a
-      wr (x.o 0) l (d + c))
-  | "VABSDIFF4" =>
-    -- `VABSDIFF4.U8 Rd, a, b, c`: per byte |a − b| (PTX `vabsdiff4` with every byte selected and
-    -- no accumulation; c is not read in this form — inferred, checked by the differential test).
-    -- `.ACC`: the four differences summed and added to c (PTX `vabsdiff4….add`, the `__sad`-like
-    -- sum of absolute differences; inferred, checked by tests/diff misc).
-    if !i.hasMod "U8" then none else
-    let acc := i.hasMod "ACC"
-    some (res fun x l => do
-      let a ← x.s l 1; let b ← x.s l 2
-      let diff (k : Nat) : UInt32 :=
-        let sh := (8 * k).toUInt32
-        let p := (a >>> sh) &&& 0xff; let q := (b >>> sh) &&& 0xff
-        if p ≥ q then p - q else q - p
-      if acc then wr (x.o 0) l ((List.range 4).foldl (fun s k => s + diff k) (← x.s l 3))
-      else wr (x.o 0) l ((List.range 4).foldl (fun r k => r ||| (diff k <<< (8 * k).toUInt32)) 0))
   | "I2IP" =>
     -- `I2IP.{S8|U8|S16|U16}.S32.SAT Rd, a, b, c` (PTX `cvt.pack.sat`, §9.7.10.24): a and b clamped
     -- to the narrow type, b in the low bits and a above it, the rest of the word c's low bits (no
