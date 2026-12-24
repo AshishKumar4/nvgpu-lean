@@ -476,9 +476,11 @@ def mnMajorSwizzles (f : Failures) : Failures := Id.run do
   let mut f := f
   let desc (sw : Swizzle) : Desc := { start := 0, lbo := 128, sbo := 1024, baseOffset := 0, swizzle := sw }
   let refused (k : Tcgen05.Kind) (ty : Nat) (sw : Swizzle) : Bool :=
-    let x : Tcgen05.Inst := { kind := k, a := .smem (desc .b128), b := desc sw, d := 0, accumulate := false,
-      idesc := { sparse := false, saturate := false, dtype := 1, atype := ty, btype := ty, negA := false,
-                 negB := false, transA := false, transB := true, n := 64, m := 128, maxShift := 0 } }
+    let idesc : Tcgen05.IDesc :=
+      { sparse := false, saturate := false, dtype := 1, atype := ty, btype := ty, negA := false, negB := false,
+        transA := false, transB := true, n := 64, m := 128, maxShift := 0 }
+    let x : Tcgen05.Inst :=
+      { kind := k, idesc, a := .smem (desc .b128), b := desc sw, d := 0, accumulate := false }
     match x.op (fun a => a.toUInt64) with
     | .error e => (e.splitOn "MN-major").length > 1
     | .ok _ => false
