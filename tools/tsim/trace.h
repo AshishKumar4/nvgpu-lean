@@ -51,6 +51,24 @@ struct Static {
   // A branch's target's code index (0xFFFFFFFF: none), its guard's negation, predicate operands of its own.
   uint32_t target = 0xFFFFFFFF;
   bool guardNeg = false, predOperands = false;
+  // Derived once (`derive`), for the engine's hot paths: what the opcode and modifiers say.
+  bool isDepbar = false, isBar = false, isWarpgroup = false, isTryWait = false, isShfl = false, isLdsLike = false,
+       isUtcbar = false, isArrives = false, isSleep = false, sleepSyncs = false, isIndirect = false, isTransfer = false,
+       isErrbar = false, isBra = false, braPlain = false, bothQueues = false, sharedQueue = false;
+  std::string form;  // opcode.mod.mod…, a fence's name in the parameters
+  void derive() {
+    isDepbar = opcode == "DEPBAR"; isBar = opcode == "BAR"; isWarpgroup = opcode == "WARPGROUP";
+    isTryWait = opcode == "SYNCS" && hasMod("TRYWAIT"); isShfl = opcode == "SHFL";
+    isLdsLike = opcode == "LDS" || opcode == "LDSM"; isUtcbar = opcode == "UTCBAR"; isArrives = opcode == "ARRIVES";
+    isSleep = opcode == "NANOSLEEP"; sleepSyncs = hasMod("SYNCS"); isIndirect = opcode == "BRX" || opcode == "JMX";
+    isTransfer = opcode == "BRA" || opcode == "BRX" || opcode == "JMP" || opcode == "JMX" || opcode == "CALL" || opcode == "RET";
+    isErrbar = opcode == "ERRBAR"; isBra = opcode == "BRA"; braPlain = isBra && !hasMod("DIV") && !hasMod("ANY");
+    bothQueues = opcode == "LD" || opcode == "ST" || opcode == "ATOM" || opcode == "RED";
+    sharedQueue = (!opcode.empty() && opcode.back() == 'S') || opcode.rfind("LDS", 0) == 0 || opcode.rfind("STS", 0) == 0 ||
+                  opcode == "SYNCS";
+    form = opcode;
+    for (auto& m : mods) form += "." + m;
+  }
   bool hasMod(const char* m) const {
     for (auto& x : mods)
       if (x == m) return true;

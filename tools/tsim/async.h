@@ -662,6 +662,7 @@ struct State {
 
   // deliver: the agents' deliveries answered, the others returned for the engine.
   std::vector<Delivery> deliver(const std::vector<Delivery>& ds, std::vector<Out>& outs) {
+    if (ds.empty() || reqs.empty()) return ds;
     std::vector<std::optional<std::pair<u64, std::pair<Role, u64>>>> tagged;
     for (auto& d : ds) {
       auto it = reqs.find(d.id);

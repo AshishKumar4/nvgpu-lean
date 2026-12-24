@@ -366,6 +366,7 @@ class Engine {
   // holds, for every instruction of that opcode with a timing class.
   static std::vector<Static> withTiming(const std::vector<Static>& code, const std::vector<std::string>& sets) {
     std::vector<Static> out = code;
+    for (auto& in : out) in.derive();
     for (auto& s : sets) {
       if (s.rfind("timing.", 0) != 0) continue;
       auto d1 = s.find('.', 7), eq = s.find('=');
@@ -517,7 +518,7 @@ class Engine {
       if ((in.wait >> b) & 1)
         for (u64 x : s.sb[b])
           if (x > waitC) { waitC = x; why = counterWhy(b); }
-    if (in.opcode == "DEPBAR" && in.depbarSb != 255) {
+    if (in.isDepbar && in.depbarSb != 255) {
       int b = in.depbarSb;
       std::vector<u64> pend;
       for (u64 x : s.sb[b])
@@ -534,7 +535,7 @@ class Engine {
       std::sort(pend.begin(), pend.end());
       if (pend.size() > n && pend[pend.size() - 1 - n] > waitC) { waitC = pend[pend.size() - 1 - n]; why = Stall::shortScoreboard; }
     }
-    if (in.opcode == "BAR") {
+    if (in.isBar) {
       u64 nx;
       u64 drained;
       if (s.lastMem > t) drained = s.lastMem;
@@ -545,13 +546,8 @@ class Engine {
     if (in.hasTiming) {
       u64 free = (u64)sm.pipes[q * pipeCount + in.pipe].free;
       if (free > waitC) { waitC = free; why = Stall::pipe; }
-      const std::string& op = in.opcode;
-      bool full;
-      if (op == "LD" || op == "ST" || op == "ATOM" || op == "RED") full = !smem[si].accepts(q, 0) || !smem[si].accepts(q, 1);
-      else {
-        bool sh = (!op.empty() && op.back() == 'S') || op.rfind("LDS", 0) == 0 || op.rfind("STS", 0) == 0 || op == "SYNCS";
-        full = !smem[si].accepts(q, sh ? 0 : 1);
-      }
+      bool full = in.bothQueues ? !smem[si].accepts(q, 0) || !smem[si].accepts(q, 1)
+                                : !smem[si].accepts(q, in.sharedQueue ? 0 : 1);
       if (in.pipe == pipeLsu && full) {
         u64 nx;
         u64 nxt = std::max(t + 1, memNextSm(si, nx) ? nx : t + 1);
@@ -644,7 +640,7 @@ class Engine {
         // The recording spun: it goes on after its wait's first completed try.
         size_t k = s.cur;
         while (k < evs.size() && !(evs[k].kind == Kind::mem && evs[k].tryWaitTrue && barrier(evs[k]) == barrier(tw) &&
-                                   ins(evs[k].pc).opcode == "SYNCS" && ins(evs[k].pc).hasMod("TRYWAIT")))
+                                   ins(evs[k].pc).isTryWait))
           ++k;
         if (k == evs.size()) throw std::runtime_error("tsim: a try_wait's spin the recording never completes");
         s.rejoinFrom = k + 1;
@@ -667,7 +663,7 @@ class Engine {
       const Static& in = ins(pc);
       Event ev;
       ev.pc = (uint32_t)pc; ev.m = tw.m; ev.on = tw.m; ev.kind = Kind::next;
-      if (in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) {
+      if (in.isTryWait) {
         if (ans) break;
         ev = tw;
         ev.pc = (uint32_t)pc;
@@ -676,7 +672,7 @@ class Engine {
         s.synth = std::move(out);
         return;
       }
-      if (in.opcode == "BRA" && !in.hasMod("DIV") && !in.hasMod("ANY") && !in.predOperands && in.target != 0xFFFFFFFFu) {
+      if (in.braPlain && !in.predOperands && in.target != 0xFFFFFFFFu) {
         bool taken = true;
         if (in.guard >= 0) {
           if ((Loc)in.guard != pred) break;
@@ -687,7 +683,7 @@ class Engine {
         pc = taken ? in.target : pc + 1;
         continue;
       }
-      if (in.opcode == "NANOSLEEP" && in.guard < 0) {
+      if (in.isSleep && in.guard < 0) {
         for (auto& x : evs)
           if (x.pc == pc) { ev.sleepNs = x.sleepNs; break; }
         out.push_back(ev);
@@ -792,7 +788,7 @@ class Engine {
         MemWb mw = mi->second;
         st.memWbs.erase(mi);
         const Static& in = ins(mw.pc);
-        if (s.atTryWait && in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) {
+        if (s.atTryWait && in.isTryWait) {
           s.atTryWait = false;
           s.readyAt = std::max(s.readyAt, d.at);
           if (d.answer >= 0) splice(s, d.answer == 1);
@@ -871,7 +867,8 @@ class Engine {
     u64 wake = t + never;
     for (u64 q = 0; q < smsps; ++q) {
       if (sm.smspHold[q] > t) { wake = std::min(wake, sm.smspHold[q]); continue; }
-      std::vector<u64> cands;
+      std::vector<u64>& cands = candsBuf;
+      cands.clear();
       for (u64 i : sm.bySmsp[q]) {
         Slot& s = sm.slots[i];
         if (s.atBar >= 0 || s.atFence || s.atTryWait || s.atClusterWait || s.readyAt > t) {
@@ -915,7 +912,8 @@ class Engine {
         if (const Event* e = s.current()) {
           const Static& in = ins(e->pc);
           u64 late = t;
-          std::vector<std::pair<u64, u64>> refs;
+          std::vector<std::pair<u64, u64>>& refs = refsBuf;
+          refs.clear();
           for (auto& r : in.constRefs) refs.push_back({r.first, r.second});
           if (in.constIndexedBank >= 0) refs.push_back({(u64)in.constIndexedBank, e->constLine});
           for (auto& key : refs) {
@@ -1019,7 +1017,7 @@ class Engine {
     bool isMem = e.kind == Kind::mem;
     bool isAsync = e.kind == Kind::async;
     bool viaMio = isMem || isAsync;
-    bool shfl = in.opcode == "SHFL" && in.lateRead == 0;
+    bool shfl = in.isShfl && in.lateRead == 0;
     std::vector<u64> behindShared;
     if (shfl)
       for (u64 x : s.sharedLoads)
@@ -1092,7 +1090,7 @@ class Engine {
           s.loads = load + 1;
           s.inflight.insert(load);
           for (Loc l : in.writes) s.loadOf[l] = load;
-          if (in.opcode == "LDS" || in.opcode == "LDSM") s.sharedLoads.insert(load);
+          if (in.isLdsLike) s.sharedLoads.insert(load);
         }
         Ev m;
         m.kind = Ev::mem; m.req = req; m.bar = in.wbar; m.issued = t; m.pc = (long)pc; m.load = load; m.after = after;
@@ -1102,7 +1100,7 @@ class Engine {
         if (in.rbar >= 0) pr.add(vectorRegs(in.reads), on);
         pw.add(in.writes, on);
         if (req->space == Space::global && !s.accessed) { s.accessed = true; s.firstAccessUnfenced = true; }
-        if (in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) { s.atTryWait = true; s.why = Stall::longScoreboard; }
+        if (in.isTryWait) { s.atTryWait = true; s.why = Stall::longScoreboard; }
         break;
       }
       case Kind::sync: case Kind::collect: {
@@ -1131,8 +1129,7 @@ class Engine {
             break;
           }
           case SyncKind::fence: case SyncKind::proxyFence: case SyncKind::aliasFence: {
-            std::string form = in.opcode;
-            for (auto& m : in.mods) form += "." + m;
+            const std::string& form = in.form;
             auto fc = p.fenceCycles.find(form);
             u64 own = fc != p.fenceCycles.end() ? fc->second : 0;
             auto fd = p.fenceDrainCycles.find(form);
@@ -1184,10 +1181,10 @@ class Engine {
       }
       case Kind::async: {
         const AsyncRec* x = e.async.get();
-        if (in.opcode == "UTCBAR") s.lastMem = std::max(s.lastMem, t + p.commitCycles);
+        if (in.isUtcbar) s.lastMem = std::max(s.lastMem, t + p.commitCycles);
         Ev a;
         a.kind = Ev::async; a.op = x; a.pc = (long)pc;
-        if (in.opcode == "ARRIVES" && (s.lastMem > t || !s.held.empty())) {
+        if (in.isArrives && (s.lastMem > t || !s.held.empty())) {
           st.wbs.push(std::max(t, s.lastMem), Wb{si, pick, std::move(a)});
           pr.add(vectorRegs(in.reads), on);
         } else if (in.rbar >= 0) {
@@ -1210,11 +1207,8 @@ class Engine {
       u64 release = isMem || !behindShared.empty() ? pendingAt : std::max(t + std::max<u64>(latency, 1), shflLands);
       if (commitBar == in.wbar) release = commitAt;
       auto& v = s.sb[in.wbar];
-      std::vector<u64> keep;
-      for (u64 x : v)
-        if (x > t) keep.push_back(x);
-      keep.push_back(release);
-      v = std::move(keep);
+      v.erase(std::remove_if(v.begin(), v.end(), [t](u64 x) { return x <= t; }), v.end());
+      v.push_back(release);
       if (isMem) s.sbMem |= u64(1) << in.wbar;
       else s.sbMem &= ~(u64(1) << in.wbar);
     }
@@ -1222,30 +1216,26 @@ class Engine {
       u64 rr = in.readRelease == 0 ? p.readRelease : in.readRelease;
       u64 release = t + rr;
       auto& v = s.sb[in.rbar];
-      std::vector<u64> keep;
-      for (u64 x : v)
-        if (x > t) keep.push_back(x);
-      keep.push_back(release);
-      v = std::move(keep);
+      v.erase(std::remove_if(v.begin(), v.end(), [t](u64 x) { return x <= t; }), v.end());
+      v.push_back(release);
     }
-    if (e.kind == Kind::mem && in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) {
+    if (e.kind == Kind::mem && in.isTryWait) {
       s.lastTry = e;
       s.lastTrySynth = synthetic;
     }
-    bool indirect = in.opcode == "BRX" || in.opcode == "JMX";
-    static const std::set<std::string> transfers = {"BRA", "BRX", "JMP", "JMX", "CALL", "RET"};
+    bool indirect = in.isIndirect;
     u64 redirect = 0;
     const Event* nx = s.live ? s.current() : nullptr;
     if (nx) {
       u64 next = nx->pc;
-      if (next == pc + 1 || !transfers.count(in.opcode)) redirect = 0;
+      if (next == pc + 1 || !in.isTransfer) redirect = 0;
       else if (indirect && (!s.indirectLast.count(pc) || s.indirectLast[pc] != next)) redirect = p.indirectMissCycles;
       else if (next > pc) redirect = std::min<u64>(next - pc - 1, p.forwardBranchCycles);
       else redirect = p.takenBranchCycles;
       if (indirect) s.indirectLast[pc] = next;
     }
     u64 hold = std::max<u64>(in.yield ? std::max<u64>(in.stall, 2) : std::max<u64>(in.stall, 1), holds ? latency : 0) +
-               redirect + (in.opcode == "ERRBAR" ? p.errbarCycles : 0);
+               redirect + (in.isErrbar ? p.errbarCycles : 0);
     s.readyAt = std::max(s.readyAt, t + hold);
     s.live = s.live && !s.done();
     s.interlock = in.stall == 0 && p.stallZeroInterlocks;
@@ -1255,7 +1245,7 @@ class Engine {
       u64 free = k < st.au->gmma.size() ? (u64)st.au->gmma[k].free : 0;
       if (free > t + queue) { s.readyAt = std::max(s.readyAt, free - queue); s.why = Stall::pipe; }
     }
-    if (in.opcode == "NANOSLEEP" && !in.hasMod("SYNCS")) {
+    if (in.isSleep && !in.sleepSyncs) {
       u64 sleep = std::min<u64>(e.sleepNs, 1000000) * p.clockMHz / 1000;
       if (sleep > hold) { s.readyAt = std::max(s.readyAt, t + sleep); s.why = Stall::sleeping; }
     }
@@ -1323,7 +1313,7 @@ class Engine {
     }
     // A barrier whose expected warps have all arrived releases its waiters.
     Cta& ct = sm.ctas[ci];
-    bool moved = exited || in.opcode == "BAR" || in.opcode == "WARPGROUP";
+    bool moved = exited || in.isBar || in.isWarpgroup;
     for (u64 id = 0; id < (moved ? ctaBarriers : 0); ++id) {
       u64 expected = ct.expected[id] == 0 ? ct.live : ct.expected[id];
       if (ct.arrived[id] > 0 && ct.arrived[id] >= expected) {
@@ -1346,6 +1336,10 @@ class Engine {
       }
     }
   }
+
+  // Buffers the scheduler reuses every cycle.
+  std::vector<u64> candsBuf;
+  std::vector<std::pair<u64, u64>> refsBuf;
 
   // ---- runOnWith ----
   Counters run(Machine& machine, bool fresh) {
