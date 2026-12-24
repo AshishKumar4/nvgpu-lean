@@ -362,7 +362,7 @@ class Engine {
       std::string name = s.substr(dot + 1, eq - dot - 1);
       auto it = sec.o.find(name);
       if (it == sec.o.end()) {
-        // A field the recording predates (`dirtyLines`): added, said.
+        // A field the recording predates (`writeBankCycles`): added, said.
         fprintf(stderr, "tsim: --set %s: the recording has no such field; added\n", s.c_str());
         Json v;
         v.type = Json::Num;

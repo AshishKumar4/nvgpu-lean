@@ -161,11 +161,6 @@ structure L2Mem where
   sliceSectors : Array Nat := #[]
   /-- Per GPC, the bytes its link carried back to its SMs (`Counters.gpcLinkMaxBytes`). -/
   gpcBytes : Std.HashMap Nat Nat := {}
-  /-- Per slice, under `Config.dirtyLines`: its dirty lines, each with the number of the write that made it dirty,
-  and those in the order they became dirty (an entry whose number is no longer the line's is stale). -/
-  dirtyAt : Array (Std.HashMap Nat Nat) := #[]
-  dirtyQ : Array (Std.Queue (Nat × Nat)) := #[]
-  dirtySeq : Nat := 0
   deriving Inhabited
 
 namespace L2Mem
@@ -179,8 +174,7 @@ def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
   { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {}, rates := L2Res.rates c,
     l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Tags.empty c.l2Sets c.l2Ways),
     l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
-    chanArmed := Array.replicate c.channels false, sliceSectors := Array.replicate c.slices 0,
-    dirtyAt := Array.replicate c.slices {}, dirtyQ := Array.replicate c.slices Std.Queue.empty }
+    chanArmed := Array.replicate c.channels false, sliceSectors := Array.replicate c.slices 0 }
 
 /-- The counters, the busiest slice's sectors and the busiest GPC link's bytes among them. -/
 def countersNow (m : L2Mem) : Counters :=
@@ -300,13 +294,33 @@ private def takeChan (m : L2Mem) (ch t bytes : Nat) (write : Bool) : Nat × Nat 
       else m.chanWrite ++ Array.replicate (ch + 1 - m.chanWrite.size) false).set! ch write }
   m.take (.chan ch) t (bytes + if turn then m.cfg.turnBytes else 0)
 
-/-- Write a dirty line evicted from the L2 back to DRAM. -/
+/-- An access at `t` to `line`'s DRAM bank (`Config.dramBanks`; its 512-byte group's, `channelOf`'s) on channel
+`ch`: with the group's row open it waits only for the row's activation to start; another group's waits for the bank
+to free, then opens its row and holds the bank `cycles`. The access's wait, and the banks after it. -/
+private def bankAccess (m : L2Mem) (ch line t cycles : Nat) : Nat × L2Mem := Id.run do
+  let c := m.cfg
+  if c.dramBanks == 0 then return (0, m)
+  let grp := (line >>> 2) / c.channels
+  let i := ch * c.dramBanks + spread grp c.dramBanks
+  let n := c.channels * c.dramBanks
+  let m := if m.bankFree.size > i then m else
+    { m with bankFree := m.bankFree ++ Array.replicate (n - m.bankFree.size) 0,
+             bankRow := m.bankRow ++ Array.replicate (n - m.bankRow.size) (0, 0) }
+  let (row, opened) := m.bankRow[i]!
+  if row == grp + 1 then return (opened - min opened t, m)
+  let start := max t m.bankFree[i]!
+  return (start - t, { m with bankFree := m.bankFree.set! i (start + cycles), bankRow := m.bankRow.set! i (grp + 1, start) })
+
+/-- Write a dirty line evicted from the L2 back to DRAM: its channel's time, and its bank's when it opens a row
+(`Config.writeBankCycles`, 0: none). -/
 private def writeBack (m : L2Mem) (t : Nat) (victim : Option (Nat × Nat)) : L2Mem :=
   match victim with
   | some (line, dirty) =>
     if dirty == 0 then m else
     let bytes := popcount dirty * m.cfg.sectorBytes
-    let (_, _, m) := m.takeChan (channelOf m.cfg line) t bytes true
+    let ch := channelOf m.cfg line
+    let (_, _, m) := m.takeChan ch t bytes true
+    let m := if m.cfg.writeBankCycles == 0 then m else (m.bankAccess ch line t m.cfg.writeBankCycles).2
     { m with counters := { m.counters with dramWriteBytes := m.counters.dramWriteBytes + bytes } }
   | none => m
 
@@ -315,32 +329,11 @@ private def writeBack (m : L2Mem) (t : Nat) (victim : Option (Nat × Nat)) : L2M
 
 /-- Fill sectors of a line in slice `s` (dirty for a write), writing back what it evicts. The slice's
 tags are taken out, so they are filled in place. -/
-private def fillL2 (m : L2Mem) (t s line mask : Nat) (write : Bool) : L2Mem := Id.run do
+private def fillL2 (m : L2Mem) (t s line mask : Nat) (write : Bool) : L2Mem :=
   let (l2, m) := detachTags m
   let (tags, l2) := takeAt l2 s default
-  let wasDirty := tags.dirtyOf line != 0
   let (tags, victim) := tags.fill line mask write
-  let mut m := { m with l2 := l2.set! s tags }.writeBack t victim
-  let cap := m.cfg.dirtyLines
-  if cap == 0 then return m
-  -- A dirty line evicted went back with its eviction; a line newly dirty joins the slice's order; past the cap,
-  -- the oldest still dirty goes back now and stays, clean.
-  if let some (v, d) := victim then
-    if d != 0 then m := { m with dirtyAt := m.dirtyAt.modify s (·.erase v) }
-  if write && !wasDirty then
-    let q := m.dirtySeq
-    m := { m with dirtySeq := q + 1, dirtyAt := m.dirtyAt.modify s (·.insert line q),
-                  dirtyQ := m.dirtyQ.modify s (·.enqueue (line, q)) }
-  -- Each pass takes one entry off the order; the bound only guards a defect.
-  for _ in [0:1000000000] do
-    if m.dirtyAt[s]!.size ≤ cap then break
-    let some ((l, q), rest) := m.dirtyQ[s]!.dequeue? | break
-    m := { m with dirtyQ := m.dirtyQ.set! s rest }
-    if m.dirtyAt[s]!.get? l != some q then continue
-    let d := m.l2[s]!.dirtyOf l
-    m := { m with l2 := m.l2.modify s (·.clean l), dirtyAt := m.dirtyAt.modify s (·.erase l) }
-    m := m.writeBack t (some (l, d))
-  return m
+  { m with l2 := l2.set! s tags }.writeBack t victim
 
 /-- The cycle a fill still queued for its channel arrives at: none yet. -/
 private def queuedFill : Nat := 1000000000000000
@@ -382,24 +375,9 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
   let d := m.dram[id]!
   let (_, cLast, m') := m.takeChan ch t (popcount d.mask * c.sectorBytes) false
   m := m'
-  -- The read's bank (of its 512-byte group's, `channelOf`'s): it waits while another read holds it.
-  let mut wait := 0
-  if c.dramBanks > 0 then
-    -- The bank's row open: a read of its group waits only for the row's activation to start; a read of
-    -- another group waits for the bank to free, and holds it a row cycle.
-    let grp := (d.line >>> 2) / c.channels
-    let i := ch * c.dramBanks + spread grp c.dramBanks
-    let n := c.channels * c.dramBanks
-    let m0 := if m.bankFree.size > i then m else
-      { m with bankFree := m.bankFree ++ Array.replicate (n - m.bankFree.size) 0,
-               bankRow := m.bankRow ++ Array.replicate (n - m.bankRow.size) (0, 0) }
-    m := m0
-    let (row, opened) := m.bankRow[i]!
-    if row == grp + 1 then wait := opened - min opened t
-    else
-      let start := max t m.bankFree[i]!
-      m := { m with bankFree := m.bankFree.set! i (start + c.bankCycles), bankRow := m.bankRow.set! i (grp + 1, start) }
-      wait := start - t
+  -- The read's bank: it waits while another access holds it, and holds it a row cycle when it opens a row.
+  let (wait, m') := m.bankAccess ch d.line t c.bankCycles
+  m := m'
   let fill := max d.after (cLast + wait + c.dramExtra)
   m := { m with l2Fill := m.l2Fill.modify d.slice fun f =>
                   f.insert d.line (((f.get? d.line).map (·.1)).getD d.mask, fill),

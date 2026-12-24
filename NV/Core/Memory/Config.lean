@@ -110,11 +110,11 @@ structure Config where
   channel : Rate
   /-- Bytes of a channel's time a turn between reading and writing costs (`dramTurnaroundPs`). -/
   turnBytes : Nat := 0
-  /-- A DRAM channel's banks (`MemoryParams.dramBanks`, 0: none) and the cycles a read holds one. -/
+  /-- A DRAM channel's banks (`MemoryParams.dramBanks`, 0: none), the cycles a read holds one, and the cycles a
+  write-back opening a row holds one (`MemoryParams.dramWriteBankPs`). -/
   dramBanks : Nat := 0
   bankCycles : Nat := 0
-  /-- The dirty lines a slice keeps before writing its oldest back (`MemoryParams.l2DirtyLines`, 0: no limit). -/
-  dirtyLines : Nat := 0
+  writeBankCycles : Nat := 0
   /-- Atomic operations per slice. -/
   atom : Rate
   /-- Cycles an atomic spends in the atomic unit beyond a hit (`MemParams.l2AtomicCycles`). -/
@@ -231,7 +231,7 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     turnBytes := m.dramTurnaroundPs.value * (m.dramBytesPerSec.value / channels) / 1000000000000
     dramBanks := m.dramBanks.value
     bankCycles := m.dramBankPs.value * p.clockMHz.value / 1000000
-    dirtyLines := m.l2DirtyLines.value
+    writeBankCycles := m.dramWriteBankPs.value * p.clockMHz.value / 1000000
     atom := Rate.perSecond (m.l2RedF32BytesPerSec.value / 4) (p.clockMHz.value * slices)
     atomCycles := m.l2AtomicCycles.value
     dsmem := { units := m.dsmemBytesPerCycle.value }

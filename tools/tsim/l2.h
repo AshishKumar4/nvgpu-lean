@@ -62,11 +62,6 @@ struct L2Mem {
   std::unordered_map<u64, std::vector<u64>> codeDram;
   std::vector<u64> sliceSectors;
   std::map<u64, u64> gpcBytes;
-  // Per slice, under Config::dirtyLines: its dirty lines with the number of the write that made each dirty, and
-  // those in the order they became dirty.
-  std::vector<std::unordered_map<u64, u64>> dirtyAt;
-  std::vector<std::deque<std::pair<u64, u64>>> dirtyQ;
-  u64 dirtySeq = 0;
 
   u64 atomBase() const { return c.slices; }
   u64 chanBase() const { return 2 * c.slices; }
@@ -90,8 +85,6 @@ struct L2Mem {
     chanTurn.resize(c.channels);
     chanArmed.assign(c.channels, false);
     sliceSectors.assign(c.slices, 0);
-    dirtyAt.resize(c.slices);
-    dirtyQ.resize(c.slices);
   }
 
   MemCounters countersNow() const {
@@ -162,35 +155,36 @@ struct L2Mem {
     return take(chanBase() + ch, t, bytes + (turn ? c.turnBytes : 0));
   }
 
+  // L2Mem.bankAccess: an access at t to line's bank on channel ch; with its group's row open it waits for the
+  // row's activation to start, else for the bank to free, then opens the row and holds the bank `cycles`. Its wait.
+  u64 bankAccess(u64 ch, u64 line, u64 t, u64 cycles) {
+    if (c.dramBanks == 0) return 0;
+    u64 grp = (line >> 2) / c.channels;
+    u64 i = ch * c.dramBanks + spread(grp, c.dramBanks);
+    u64 n = c.channels * c.dramBanks;
+    if (bankFree.size() <= i) { bankFree.resize(n, 0); bankRow.resize(n, {0, 0}); }
+    auto [row, opened] = bankRow[i];
+    if (row == grp + 1) return opened - std::min(opened, t);
+    u64 start = std::max(t, bankFree[i]);
+    bankFree[i] = start + cycles;
+    bankRow[i] = {grp + 1, start};
+    return start - t;
+  }
+
+  // L2Mem.writeBack: the channel's time, and the bank's when the write opens a row (writeBankCycles, 0: none).
   void writeBack(u64 t, bool evicted, u64 line, u64 dirty) {
     if (!evicted || dirty == 0) return;
     u64 bytes = popcount(dirty) * c.sectorBytes;
-    takeChan(channelOf(line), t, bytes, true);
+    u64 ch = channelOf(line);
+    takeChan(ch, t, bytes, true);
+    if (c.writeBankCycles != 0) bankAccess(ch, line, t, c.writeBankCycles);
     counters.dramWriteBytes += bytes;
   }
 
   void fillL2(u64 t, u64 s, u64 line, u64 mask, bool write) {
-    bool wasDirty = l2[s].dirtyOf(line) != 0;
     u64 vl = 0, vd = 0;
     bool ev = l2[s].fill(line, mask, write, vl, vd);
     writeBack(t, ev, vl, vd);
-    if (c.dirtyLines == 0) return;
-    if (ev && vd != 0) dirtyAt[s].erase(vl);
-    if (write && !wasDirty) {
-      u64 q = dirtySeq++;
-      dirtyAt[s][line] = q;
-      dirtyQ[s].push_back({line, q});
-    }
-    for (size_t n = dirtyQ[s].size(); n > 0 && dirtyAt[s].size() > c.dirtyLines; --n) {
-      auto [l, q] = dirtyQ[s].front();
-      dirtyQ[s].pop_front();
-      auto it = dirtyAt[s].find(l);
-      if (it == dirtyAt[s].end() || it->second != q) continue;
-      u64 d = l2[s].dirtyOf(l);
-      l2[s].clean(l);
-      dirtyAt[s].erase(it);
-      writeBack(t, true, l, d);
-    }
   }
 
   static constexpr u64 queuedFill = 1000000000000000ull;
@@ -240,21 +234,7 @@ struct L2Mem {
     else chanQ.erase(it);
     DramRead d = std::move(dram[id]);
     u64 cLast = takeChan(ch, t, popcount(d.mask) * c.sectorBytes, false).second;
-    u64 wait = 0;
-    if (c.dramBanks > 0) {
-      u64 grp = (d.line >> 2) / c.channels;
-      u64 i = ch * c.dramBanks + spread(grp, c.dramBanks);
-      u64 n = c.channels * c.dramBanks;
-      if (bankFree.size() <= i) { bankFree.resize(n, 0); bankRow.resize(n, {0, 0}); }
-      auto [row, opened] = bankRow[i];
-      if (row == grp + 1) wait = opened - std::min(opened, t);
-      else {
-        u64 start = std::max(t, bankFree[i]);
-        bankFree[i] = start + c.bankCycles;
-        bankRow[i] = {grp + 1, start};
-        wait = start - t;
-      }
-    }
+    u64 wait = bankAccess(ch, d.line, t, c.bankCycles);
     u64 fill = std::max(d.after, cLast + wait + c.dramExtra);
     auto& f = l2Fill[d.slice];
     auto fe = f.find(d.line);
