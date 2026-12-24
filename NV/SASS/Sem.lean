@@ -602,33 +602,6 @@ def decodeFloat (d : Dec) : Option Run :=
       let fast := normal b && (zero a || normal a && ex a ≥ -100 && ex a ≤ 100 &&
         ex b ≥ -100 && ex b ≤ 100 && (ex a - ex b) ≤ 100 && (ex b - ex a) ≤ 100)
       wrP (x.o 0) l !fast
-  | "DSETP" =>
-    -- `DSETP.cmp.bop Pd, Pq, a, b, Pc` (as `ISETP`; `FSETP` is the rule table's).
-    if i.mods[0]? == some "MIN" || i.mods[0]? == some "MAX" then
-      -- `DSETP.MIN|MAX.AND Pd, Pq, a, b, PT` (`min`/`max.f64` before sm_100): Pd selects a (the
-      -- minimum or maximum; a NaN loses to a number; -0 is below +0), Pq = both are NaN (checked
-      -- by tests/diff f64ops).
-      let isMax := i.mods[0]? == some "MAX"
-      some <| d.res d.uniform fun x l => do
-        let a ← f64 x l 2; let b ← f64 x l 3
-        let nan (v : Nat) := NV.Num.Format.f64.isNaN v
-        let neg (v : Nat) := v ≥ 2 ^ 63
-        let pickA : Bool :=
-          if nan b then true else if nan a then false
-          else if NV.Num.cmp .f64 .eq false a b then (if isMax then !neg a else neg a)
-          else NV.Num.cmp .f64 (if isMax then .gt else .lt) false a b
-        let ws ← wrP (x.o 0) l pickA
-        (wrP (x.o 1) l (nan a && nan b)).map (ws ++ ·)
-    else
-    match i.mods[0]?.bind Float.cmpOp, i.mods.find? (["AND", "OR", "XOR"].contains ·) with
-    | some c, some bop => some <| d.res d.uniform fun x l => do
-        let rr ← match c with
-          | some c => do let a ← f64 x l 2; let b ← f64 x l 3; pure (NV.Num.cmp .f64 c false a b)
-          | none => some (i.mods[0]? == some "T")
-        let pc ← x.p l 4
-        let ws ← wrP (x.o 0) l (← boolOp bop rr pc)
-        (wrP (x.o 1) l (← boolOp bop (!rr) pc)).map (ws ++ ·)
-    | _, _ => some d.fault
   | "DADD" | "DMUL" | "DFMA" =>
     let op := i.opcode
     some <| d.res d.uniform fun x l => do

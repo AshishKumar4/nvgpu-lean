@@ -719,12 +719,12 @@ def checkCompiled : IO (List String) := do
 
 open NV.SASS.Rule NV.SASS.Rule.Ex in
 /-- The rule table's float helpers (`NV.SASS.Rule`'s `flushF`, `fmnmxF`, `fcmpLets`, which Sem and the lifter
-both take) against `NV.Num`'s `min`, `max` and `cmp`, on binary32, binary16 and bfloat16: every pair of a set of
+both take) against `NV.Num`'s `min`, `max` and `cmp`, on binary32, binary16, bfloat16 and binary64 (`DSETP`'s): every pair of a set of
 edge words (zeros, subnormals, normals, infinities, NaNs of both signs) and pseudo-random ones, flushed and not,
 `.NAN` and not, every comparison. -/
 def checkFloatRules : IO (List String) := do
   let cases : List (String × FW × NV.Num.Format) :=
-    [("f32", f32w, .f32), ("f16", f16w, .f16), ("bf16", bf16w, .bf16)]
+    [("f32", f32w, .f32), ("f16", f16w, .f16), ("bf16", bf16w, .bf16), ("f64", f64w, .f64)]
   let ops : List (String × NV.Num.CmpOp) :=
     [("EQ", .eq), ("NE", .ne), ("LT", .lt), ("LE", .le), ("GT", .gt), ("GE", .ge), ("EQU", .equ), ("NEU", .neu),
      ("LTU", .ltu), ("LEU", .leu), ("GTU", .gtu), ("GEU", .geu), ("NUM", .num), ("NAN", .nan)]

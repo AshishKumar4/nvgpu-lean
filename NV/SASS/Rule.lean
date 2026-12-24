@@ -212,6 +212,7 @@ structure FW where
 def f32w : FW := ⟨32, 8⟩
 def f16w : FW := ⟨16, 5⟩
 def bf16w : FW := ⟨16, 8⟩
+def f64w : FW := ⟨64, 11⟩
 
 /-- The sign bit, the magnitude's bits (and the canonical NaN, `Format.nan`), and the exponent's bits. -/
 def FW.sign (f : FW) : Nat := 2 ^ (f.w - 1)
@@ -728,6 +729,21 @@ def rules : List Rule := [
         lets := [flushF f32w (.mod ["FTZ"]) (fsrc 2), flushF f32w (.mod ["FTZ"]) (fsrc 3)] ++
           fcmpLets f32w (fun n => .mod0 n) 2 (.var 0) (.var 1),
         outs := [.p 0 (pbop (.var 5) (p 4)), .p 1 (pbop (not1 (.var 5)) (p 4))] }] },
+  { op := "DSETP", uniform := false, cases := [
+      -- `DSETP.cmp.bop Pd, Pq, a, b, Pc`: FSETP's on binary64, nothing flushed.
+      { guards := [.mod0In (cmpNames ++ ["T", "F"]), .modAny ["AND", "OR", "XOR"]],
+        lets := [.src (.d 2), .src (.d 3)] ++ fcmpLets f64w (fun n => .mod0 n) 2 (.var 0) (.var 1),
+        outs := [.p 0 (pbop (.var 5) (p 4)), .p 1 (pbop (not1 (.var 5)) (p 4))] }] ++
+      -- `DSETP.MIN|MAX.AND Pd, Pq, a, b, PT` (`min`/`max.f64` before sm_100): Pd selects a (a NaN loses to a number;
+      -- of equals, max takes a unless it is -0, min only when it is), Pq that both are NaN (tests/diff f64ops).
+      [("MAX", true), ("MIN", false)].map fun (m, isMax) =>
+        let neg : Ex := .lt (.lit (2 ^ 63 - 1)) (.var 0)
+        { guards := [.mod0In [m]],
+          lets := [.src (.d 2), .src (.d 3), keyF f64w false (.var 0), keyF f64w false (.var 1)],
+          outs := [.p 0 (.ite (nanF f64w (.var 1)) 1 <| .ite (nanF f64w (.var 0)) 0 <|
+                          .ite (.eq (.var 2) (.var 3)) (if isMax then not1 neg else neg)
+                            (if isMax then .lt (.var 3) (.var 2) else .lt (.var 2) (.var 3))),
+                   .p 1 (.and (nanF f64w (.var 0)) (nanF f64w (.var 1)))] } },
   { op := "FSET", uniform := false, cases := [
       -- `FSET[.BF].cmp.bop[.FTZ] Rd, a, b, Pc` (PTX `set.cmp.f32`): (a cmp b) bop Pc as 1.0 with `.BF`, as all
       -- ones without; 0 otherwise.

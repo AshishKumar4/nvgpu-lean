@@ -777,19 +777,6 @@ def f_ldc(i):
     return wr(ops[0], val(ops[1]))
 
 
-
-
-
-
-
-
-
-
-
-BOP = {"AND": "&&", "OR": "||", "XOR": "!="}
-
-
-
 @form("ELECT")
 def f_elect(i):
     ops = i["ops"]
@@ -1077,9 +1064,6 @@ def f_f2fp(i):
     return wr(o[0], f"(((uint32_t){cv.format(fsrc(o[1]))} << 16) | (uint32_t){cv.format(fsrc(o[2]))})")
 
 
-
-
-
 @form("YIELD", "PREEXIT", "ACQBULK", "UTMAPF", "PMTRIG")
 def f_yield(i):
     # Scheduling hints, programmatic dependent launch's trigger (`PREEXIT`, `griddepcontrol.
@@ -1219,32 +1203,6 @@ def f_cctl(i):
     if i["mods"] != ["IVALL"]:
         raise Lift(f"CCTL {i['mods']}")
     return ""
-
-
-FCMP = {"EQ": "_a == _b", "NE": "(_a != _b && !_u)", "LT": "_a < _b", "LE": "_a <= _b",
-        "GT": "_a > _b", "GE": "_a >= _b", "EQU": "(_a == _b || _u)", "NEU": "(_a != _b)",
-        "LTU": "(_a < _b || _u)", "LEU": "(_a <= _b || _u)", "GTU": "(_a > _b || _u)",
-        "GEU": "(_a >= _b || _u)", "NUM": "!_u", "NAN": "_u", "T": "true", "F": "false"}
-
-
-@form("DSETP")
-def f_dsetp(i):
-    # `DSETP.cmp.bop Pd, Pq, a, b, Pc`: FSETP's on binary64 (no flushing). `DSETP.MIN|MAX.AND Pd, Pq,
-    # a, b, PT` (`min`/`max.f64` before sm_100, `NV.SASS.Sem`): Pd selects a (a NaN loses to a number,
-    # -0 is below +0), Pq whether both are NaN.
-    ops, mods = i["ops"], i["mods"]
-    head = f"double _a = {dsrc(ops[2])}, _b = {dsrc(ops[3])}; bool _na = isnan(_a), _nb = isnan(_b);"
-    if mods[:1] in (["MIN"], ["MAX"]):
-        mx = mods[0] == "MAX"
-        # As the simulator: on a tie (±0 against ∓0, or equal), max picks a unless a is -0, min picks
-        # a only when it is -0.
-        pick = (f"(_nb ? true : _na ? false : _a == _b ? {'!signbit(_a)' if mx else 'signbit(_a)'} : "
-                f"_a {'>' if mx else '<'} _b)")
-        return f"{{ {head} " + wrP(ops[0], pick) + " " + wrP(ops[1], "(_na && _nb)") + " }"
-    c, bop = mods[0], next(m for m in mods if m in BOP)
-    o = BOP[bop]
-    return (f"{{ {head} bool _u = _na || _nb; bool _r = {FCMP[c]}, _c = {pred(ops[4])}; "
-            + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
 @form("REDUX", "CREDUX")
