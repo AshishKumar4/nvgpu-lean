@@ -206,7 +206,7 @@ struct L2Mem {
     chanTurn[ch].pop_front();
     auto it = chanQ.find({ch, sm});
     if (it == chanQ.end() || it->second.empty()) {
-      // The SM's queue was empty: the turn is dropped (Lean puts the dequeued turn back).
+      // The SM's queue was empty: its turn is dropped.
       return;
     }
     u64 id = it->second.front();
@@ -254,8 +254,14 @@ struct L2Mem {
   void copyStage(u64 t, u64 id, u64 cs) {
     L2Txn& y = txns[id];
     u64 n = popcount(y.x.sectors);
-    u64 sLast = take(cs, t, n * c.sectorBytes).second;
     u64 present = l2[cs].present(y.x.line, y.x.sectors);
+    // The copy slice's port serves the reads it holds; one it sends on or holds passes as an idle port would.
+    u64 sLast;
+    if (present == y.x.sectors) sLast = take(cs, t, n * c.sectorBytes).second;
+    else {
+      Port fresh;
+      sLast = tsim::take(fresh, c.slice, t, n * c.sectorBytes).second;
+    }
     u64 key = pairKey(cs, y.x.line);
     auto cf = copyFill.find(key);
     CopyFill cur = cf != copyFill.end() ? cf->second : CopyFill{};

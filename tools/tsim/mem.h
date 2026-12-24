@@ -88,6 +88,7 @@ struct MReq {
   uint32_t sharedMask = 0;      // Req.sharedPart
   std::array<u64, 32> sharedAddr{};
   uint32_t a = 0, b = 0, c = 0;  // an mbarrier operation's operands
+  int8_t expect = -1;            // a try_wait's answer in the recorded run (1: it returned true)
 
   bool has(int l) const { return mask >> l & 1; }
   bool returns() const { return op == Op::ld || op == Op::atom || op == Op::mbar; }

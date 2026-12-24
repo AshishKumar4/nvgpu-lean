@@ -1327,8 +1327,10 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             if sm.constReady.contains (bank, line) then
               let mut lines := sm.constLines
               if lines.size ≥ constCapacity then
+                -- The least recently used, the lowest line on a tie (whatever order the map holds them in).
                 let victim := lines.fold (fun (b : Option ((Nat × Nat) × Nat)) key u => match b with
-                  | some (_, bu) => if u < bu then some (key, u) else b
+                  | some (bk, bu) =>
+                    if u < bu || (u == bu && (key.1 < bk.1 || (key.1 == bk.1 && key.2 < bk.2))) then some (key, u) else b
                   | none => some (key, u)) none
                 if let some (key, _) := victim then lines := lines.erase key
               sm := { sm with constLines := lines.insert (bank, line) t,
@@ -1453,7 +1455,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             match (perform r).run m0 with
             | .ok (resp, m') =>
               mem := m'
-              if ins.opcode == "SYNCS" && ins.hasMod "TRYWAIT" then tryWaitTrue := resp.any (· != 0)
+              -- A try_wait's answer: its first lane's barrier past the phase of the parity it waits for.
+              if ins.opcode == "SYNCS" && ins.hasMod "TRYWAIT" then
+                let want := ((r.hint.ops.find? (·.startsWith "want")).bind fun o => (o.drop 4).toNat?).getD 0
+                if let some l := (List.range 32).find? (fun l => (r.addrs[l]?).join.isSome) then
+                  tryWaitTrue := ((resp[2 * l + 1]?.getD 0) >>> 31).toNat != want
               ex := .next (wb resp w)
             | .error e => return .error s!"{ins.opcode} at pc {ins.pc}: {e}"
         | .async op w wb =>
@@ -2746,10 +2752,12 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                            let launch := Lean.Json.mkObj [
                              ("grid", Lean.toJson [gx, gy, gz]), ("block", Lean.toJson [bx, by_, bz]),
                              ("cluster", Lean.toJson [cx, cy, cz]), ("threads", Lean.toJson threads),
-                             ("ctasPerSM", Lean.toJson ctasPerSM), ("ctaBytes", Lean.toJson smemPerCta), ("warps", Lean.toJson nWarps), ("regsPerWarp", Lean.toJson regsPerWarp),
+                             ("ctasPerSM", Lean.toJson ctasPerSM), ("warps", Lean.toJson nWarps),
                              ("codeBase", Lean.toJson l.codeBase), ("codeLines", Lean.toJson codeLines),
-                             ("firstLoad", Lean.toJson firstLoad), ("paramAddr", Lean.toJson paramAddr.toNat),
-                             ("paramBytes", Lean.toJson l.params.size), ("clock", Lean.toJson kit.codeEpoch)]
+                             ("paramAddr", Lean.toJson paramAddr.toNat),
+                             ("paramBytes", Lean.toJson l.params.size), ("kernel", Lean.toJson k.name),
+                             ("module", Lean.toJson k.module.toNat), ("localBytes", Lean.toJson k.localBytes),
+                             ("unqualified", Lean.toJson (unqualified k))]
                            let json := Lean.Json.mkObj [("config", Tsim.config memCfg), ("params", Tsim.params p),
                              ("launch", launch)]
                            let statics := (Array.range k.code.size).map fun i =>

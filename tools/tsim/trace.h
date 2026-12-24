@@ -44,6 +44,9 @@ struct Static {
   // register indexes (bank; the line comes with each issue).
   std::vector<std::pair<uint32_t, uint32_t>> constRefs;
   int32_t constIndexedBank = -1;
+  // DEPBAR.LE SBk, n (depbarSb 255: not one); WARPGROUP.DEPBAR.LE gsb0, n (wgDepbar 0xFFFFFFFF: not one).
+  uint8_t depbarSb = 255;
+  uint32_t depbarN = 0, wgDepbar = 0xFFFFFFFF;
   bool hasMod(const char* m) const {
     for (auto& x : mods)
       if (x == m) return true;
@@ -162,6 +165,7 @@ class Reader {
     s.constRefs.resize(u16());
     for (auto& c : s.constRefs) { c.first = u32(); c.second = u32(); }
     s.constIndexedBank = (int32_t)u32();
+    s.depbarSb = u8(); s.depbarN = u32(); s.wgDepbar = u32();
     return s;
   }
   Event readEvent() {
