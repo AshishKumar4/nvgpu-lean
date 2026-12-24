@@ -137,7 +137,10 @@ def decodeInt (d : Dec) : Option Run :=
       | .t n => x.sN l n
       | .hi n => (srcHi x.env x.v l (x.o n)).map (·.toNat)
       | .pair n => (src64 x.env x.v l (x.o n)).map (·.toNat)
-      | .p n => (x.p l n).map fun b => if b then 1 else 0)
+      | .p n => (x.p l n).map fun b => if b then 1 else 0
+      | .pr => some ((List.range 7).foldl (fun acc b =>
+          if (if u then x.v.getUP b else x.v.getP b l) then acc ||| (1 <<< b) else acc) 0)
+      | .low8 n => (x.low l n 8).map (·.toNat))
   else
   match op with
   | "MOV" =>
@@ -366,24 +369,6 @@ def decodeInt (d : Dec) : Option Run :=
         let v := x.v.barResult
         let pw ← if i.operands.size > 1 then wrP (x.o 1) l (v != 0) else pure []
         pure ((← wr (x.o 0) l v) ++ pw))
-    | "P2R" | "UP2UR" =>
-      -- `P2R Rd, PR, Ra, mask`: Rd = (Ra & ~mask) | (predicates P0–P6 as bits & mask);
-      -- `UP2UR URd, UPR, URa, mask` (sm_100a): the uniform predicates UP0–UP6. `.B1`–`.B3`
-      -- place the predicates and the mask in that byte of Rd instead.
-      let sh : UInt32 := if i.hasMod "B1" then 8 else if i.hasMod "B2" then 16 else if i.hasMod "B3" then 24 else 0
-      some (res fun x l => do
-        let a ← x.s l 2; let mask := (← x.s l 3) <<< sh
-        let bits := (List.range 7).foldl (fun acc b =>
-          if (if u then x.v.getUP b else x.v.getP b l) then acc ||| ((1 : UInt32) <<< b.toUInt32) else acc) 0
-        wr (x.o 0) l ((a &&& ~~~mask) ||| ((bits <<< sh) &&& mask)))
-    | "R2P" =>
-      -- `R2P PR, Ra, mask`: predicates P0–P6 under mask take Ra's bits; `Ra.B1`–`.B3`, those of
-      -- that byte of Ra.
-      some (res fun x l => do
-        let a ← x.low l 1 8; let mask ← x.s l 2
-        some ((List.range 7).filterMap fun b =>
-          if (mask >>> b.toUInt32) &&& 1 == 1 then some (Write.p b (lane32 l) ((a >>> b.toUInt32) &&& 1 == 1))
-          else none))
     | _ => none
 
 namespace Issue

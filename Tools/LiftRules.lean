@@ -34,6 +34,7 @@ def caseJson (c : Case) : Json := Id.run do
     | .r d e => out "r" d e
     | .r64 d e => out "r64" d e
     | .p d e => out "p" d e
+    | .preds m b => Json.mkObj [("k", toJson "preds"), ("m", toJson (m.toC ws)), ("e", toJson (b.toC ws))]
   return Json.mkObj [("need", toJson c.need), ("forbid", toJson c.forbid),
     ("guards", Json.arr (c.guards.map guardJson).toArray), ("lets", Json.arr lets), ("outs", Json.arr outs.toArray)]
 

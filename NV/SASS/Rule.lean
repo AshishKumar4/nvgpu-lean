@@ -29,6 +29,10 @@ inductive Src where
   | pair (n : Nat)
   /-- `Exec.pred`: a predicate operand, 0 or 1. -/
   | p (n : Nat)
+  /-- The lane's predicates P0–P6 as bits 0–6 (a uniform form's UP0–UP6). -/
+  | pr
+  /-- `Exec.srcLow` of 8 bits: the byte the operand selects (`.B1`–`.B3`), or its low one. -/
+  | low8 (n : Nat)
   deriving Repr, BEq, Inhabited
 
 /-- An expression's value: a natural number (`Ex.eval`). -/
@@ -84,6 +88,8 @@ inductive Out where
   | r64 (dst : Nat) (e : Ex)
   /-- The predicate at operand `dst` holds when `e ≠ 0`. -/
   | p (dst : Nat) (e : Ex)
+  /-- The predicates P0–P6 whose bits `mask` holds take bits 0–6 of `bits`. -/
+  | preds (mask bits : Ex)
   deriving Repr, BEq, Inhabited
 
 /-- What a case needs of the instruction beyond its modifiers: operand shapes, and modifiers by kind. -/
@@ -201,6 +207,12 @@ def clampTo (signed ds : Bool) (w : Nat) (a : Ex) : Ex :=
 /-- The narrow integer types by modifier. -/
 def narrowTypes : List (String × Bool × Nat) :=
   [("S8", true, 8), ("U8", false, 8), ("S16", true, 16), ("U16", false, 16), ("S32", true, 32), ("U32", false, 32)]
+
+/-- `P2R`'s and `UP2UR`'s case: the byte `.B1`–`.B3` selects (shift 8, 16, 24). -/
+def p2rCases : List Case :=
+  let sh : Ex := .add (.mul (.mod ["B1"]) 8) (.add (.mul (.mod ["B2"]) 16) (.mul (.mod ["B3"]) 24))
+  [{ lets := [.shlLow (s 3) sh 32],
+     outs := [.r 0 (.or (.and (s 2) (.xor (.var 0) 0xffffffff)) (.and (.shlLow (.src .pr) sh 32) (.var 0)))] }]
 
 def rules : List Rule := [
   { op := "MOV", uniform := true, cases := [
@@ -369,6 +381,13 @@ def rules : List Rule := [
         { need := ["SAT"], guards := [.modAt 0 d],
           outs := [.r 0 (.low (clampTo true ds dw (s 2) + .mul (clampTo true ds dw (s 1)) (.lit (2 ^ dw)) +
             (if dw == 16 then 0 else .mul (s 3) (.lit (2 ^ (2 * dw))))) 32)] } },
+  -- `P2R Rd, PR, Ra, mask`: Rd = (Ra & ~mask) | (P0–P6 as bits & mask); `UP2UR URd, UPR, URa, mask` (sm_100a):
+  -- UP0–UP6. `.B1`–`.B3` place the predicates and the mask in that byte of Rd instead.
+  { op := "P2R", uniform := false, cases := p2rCases },
+  { op := "UP2UR", uniform := false, cases := p2rCases },
+  { op := "R2P", uniform := false, cases := [
+      -- `R2P PR, Ra, mask`: P0–P6 under the mask take Ra's bits (`Ra.B1`–`.B3`, that byte's).
+      { outs := [.preds (s 2) (.src (.low8 1))] }] },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
   { op := "FLO", uniform := true, cases := [
@@ -477,6 +496,12 @@ def Case.compile (c : Case) (i : Instr) : Nat → Reader → Option (List Write)
     | .r d e => let f := e.compile i; fun l rd vs => do Exec.wr (whole i d) l ((← f rd vs) % 2 ^ 32).toUInt32
     | .r64 d e => let f := e.compile i; fun l rd vs => do Exec.wr64 (whole i d) l ((← f rd vs) % 2 ^ 64).toUInt64
     | .p d e => let f := e.compile i; fun l rd vs => do Exec.wrP (whole i d) l ((← f rd vs) != 0)
+    | .preds m b =>
+      let fm := m.compile i; let fb := b.compile i
+      fun l rd vs => do
+        let mask ← fm rd vs; let bits ← fb rd vs
+        pure ((List.range 7).filterMap fun k =>
+          if (mask >>> k) % 2 == 1 then some (Write.p k (lane32 l) ((bits >>> k) % 2 == 1)) else none)
   fun l rd => do
     let mut vs : Array Nat := #[]
     for f in lets do vs := vs.push (← f rd vs)
@@ -492,6 +517,8 @@ def Ex.widthIn (ws : Array Nat) : Ex → Nat
   | .src (.t _) => 33
   | .src (.pair _) => 64
   | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
+  | .src .pr => 7
+  | .src (.low8 _) => 32
   | .lit v => max 1 (Nat.log2 v + 1)
   | .var k => ws.getD k 128
   | .add a b => max (a.widthIn ws) (b.widthIn ws) + 1
@@ -525,6 +552,7 @@ lifter fills (`tools/lift/lift.py`'s `rule_c`). -/
 def Ex.toC (ws : Array Nat) : Ex → String
   | .src (.s n) => s!"\{s:{n}}" | .src (.t n) => s!"\{t:{n}}" | .src (.hi n) => s!"\{hi:{n}}"
   | .src (.pair n) => s!"\{pair:{n}}" | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
+  | .src .pr => "{pr:}" | .src (.low8 n) => s!"\{low8:{n}}"
   | .lit v => cLit v
   | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"
   | .mod0 n => s!"(\{mod0:{n}} ? 1u : 0u)"

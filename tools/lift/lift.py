@@ -1122,29 +1122,6 @@ def f_f2fp(i):
     return wr(o[0], f"(((uint32_t){cv.format(fsrc(o[1]))} << 16) | (uint32_t){cv.format(fsrc(o[2]))})")
 
 
-@form("P2R", "UP2UR")
-def f_p2r(i):
-    # `P2R Rd, PR, Ra, mask`: Rd = (Ra & ~mask) | (P0-P6 as bits & mask); `UP2UR URd, UPR, URa, mask`
-    # (sm_100a): the uniform predicates UP0-UP6. `.B1`-`.B3` place the predicates and the mask in that byte
-    # of Rd instead (`Sem`'s "P2R" | "UP2UR").
-    o, mods = i["ops"], i["mods"]
-    shifts = {"B1": 8, "B2": 16, "B3": 24}
-    unknown = [m for m in mods if m not in shifts]
-    if unknown or len(mods) > 1:
-        raise Lift(f"{i['op']} {mods}")
-    sh = shifts[mods[0]] if mods else 0
-    flag = (lambda b: f"UP({b})") if i["op"] == "UP2UR" else (lambda b: f"p[{b}]")
-    bits = " | ".join(f"({flag(b)} ? {1 << b}u : 0u)" for b in range(7))
-    mask = f"({val(o[3])} << {sh})"
-    return wr(o[0], f"(({val(o[2])} & ~{mask}) | ((({bits}) << {sh}) & {mask}))")
-
-
-@form("R2P")
-def f_r2p(i):
-    # `R2P PR, Ra, mask`: P0-P6 under the mask take Ra's bits; `Ra.B1`-`.B3`, that byte's (`Sem`'s "R2P").
-    o = i["ops"]
-    return (f"{{ uint32_t _a = {low(o[1], 8)}, _m = {val(o[2])}; "
-            + " ".join(f"if ((_m >> {b}) & 1u) p[{b}] = ((_a >> {b}) & 1u) != 0u;" for b in range(7)) + " }")
 
 
 
@@ -2290,7 +2267,7 @@ def guard_holds(i, g):
     raise Lift(f"rule guard {k}")
 
 
-PLACE = re.compile(r"\{(s|t|hi|pair|p|mod|mod0):([^}]*)\}")
+PLACE = re.compile(r"\{(s|t|hi|pair|p|pr|low8|mod|mod0):([^}]*)\}")
 
 
 def rule_c(i, e):
@@ -2303,6 +2280,11 @@ def rule_c(i, e):
             return "true" if any(x in mods for x in a.split(",")) else "false"
         if k == "mod0":
             return "true" if mods and mods[0] == a else "false"
+        if k == "pr":
+            flag = (lambda b: f"UP({b})") if i["op"].startswith("U") else (lambda b: f"p[{b}]")
+            return "(" + " | ".join(f"({flag(b)} ? {1 << b}u : 0u)" for b in range(7)) + ")"
+        if k == "low8":
+            return low(ops[int(a)], 8)
         if int(a) >= len(ops):
             # An operand the instruction lacks, read only under a modifier it lacks (`.X`'s carry in): the
             # simulator never reads it, and the C never takes the branch.
@@ -2323,6 +2305,10 @@ def rule_form(i):
             s = [f"{v['t']} _v{k} = {rule_c(i, v['e'])};" for k, v in enumerate(c["lets"])]
             for o in c["outs"]:
                 e = rule_c(i, o["e"])
+                if o["k"] == "preds":
+                    s.append(f"{{ const uint32_t _pm = {rule_c(i, o['m'])}, _pb = {e}; "
+                             + " ".join(f"if ((_pm >> {b}) & 1u) p[{b}] = ((_pb >> {b}) & 1u) != 0u;" for b in range(7)) + " }")
+                    continue
                 d = i["ops"][o["o"]]
                 s.append(wr(d, f"(uint32_t)({e})") if o["k"] == "r" else
                          wr64(d, f"(uint64_t)({e})") if o["k"] == "r64" else wrP(d, f"(({e}) != 0u)"))
