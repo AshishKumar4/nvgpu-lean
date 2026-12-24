@@ -131,6 +131,13 @@ def runTsim (bin : String) (p : Params) (machine : Machine) (l : Launch) : IO (E
     let dir ← IO.FS.createTempDir
     let file := dir / "launch.tsim"
     IO.FS.writeBinFile file (r.tsim ++ machineBytes machine)
+    -- `NVGPU_LEAN_TSIM_KEEP=DIR`: the recording kept there too (`KERNEL-N.tsim`), to time again with tsim alone.
+    if let some keep ← IO.getEnv "NVGPU_LEAN_TSIM_KEEP" then
+      IO.FS.createDirAll keep
+      let name := l.kernel.name.map fun c => if c.isAlphanum || c == '_' then c else '-'
+      let mut n := 0
+      while (← (System.FilePath.mk keep / s!"{name}-{n}.tsim").pathExists) do n := n + 1
+      IO.FS.writeBinFile (System.FilePath.mk keep / s!"{name}-{n}.tsim") (r.tsim ++ machineBytes machine)
     let out ← IO.Process.output { cmd := bin, args := #["--machine-in", "--counters", (dir / "counters.json").toString,
                                                          "--machine-out", (dir / "machine.bin").toString, file.toString] }
     if out.exitCode != 0 then

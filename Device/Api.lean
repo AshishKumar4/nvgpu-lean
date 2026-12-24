@@ -434,6 +434,20 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
   let res ← match tsim with
     | some bin => if l.functional then runOnIO d.p d.machine l else NV.Core.TsimRun.runTsim bin d.p d.machine l
     | none => runOnIO d.p d.machine l
+  -- `NVGPU_LEAN_TSIM_CHECK=1` with `NVGPU_LEAN_TSIM`: the engine times the launch too, and the two reports are
+  -- compared (`tsim check: identical`, or both reports), each run's wall time beside: the differential check
+  -- on a real launch.
+  if tsim.isSome && !l.functional && (← IO.getEnv "NVGPU_LEAN_TSIM_CHECK").any (· != "0") then
+    let t1 ← IO.monoMsNow
+    let lean ← runOnIO d.p d.machine l
+    let t2 ← IO.monoMsNow
+    match res, lean with
+    | .ok (_, a), .ok (_, b) =>
+      let ra := NV.Launch.Report.report 0 kernel.name a.counters ++ NV.Launch.Report.binding d.p a.counters
+      let rb := NV.Launch.Report.report 0 kernel.name b.counters ++ NV.Launch.Report.binding d.p b.counters
+      IO.eprintln s!"nvgpu-lean: {kernel.name}: tsim check: {if ra == rb then "identical" else "DIFFERS"}; tsim run {t1 - t0} ms, engine run {t2 - t1} ms"
+      if ra != rb then IO.eprint s!"tsim:\n{ra}engine:\n{rb}"
+    | _, _ => IO.eprintln s!"nvgpu-lean: {kernel.name}: tsim check: a run failed"
   if (← IO.getEnv "NVGPU_LEAN_VERBOSE").isSome then
     IO.eprintln s!"nvgpu-lean: {kernel.name}: the engine's run {(← IO.monoMsNow) - t0} ms"
   match res with
