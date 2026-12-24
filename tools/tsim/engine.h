@@ -398,7 +398,8 @@ class Engine {
     localBytes = l["localBytes"].num();
     kernel = l["kernel"].s;
     for (auto& u : l["unqualified"].a) unqualified.push_back(u.s);
-    for (auto& rk : l["reserved"].a) {
+    if (l.has("reserved"))
+      for (auto& rk : l["reserved"].a) {
       reserved.emplace_back();
       for (auto& w : rk.a) reserved.back().push_back({w[0].num(), w[1].num()});
     }

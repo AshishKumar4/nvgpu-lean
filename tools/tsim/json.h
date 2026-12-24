@@ -25,6 +25,12 @@ struct Json {
   }
   const Json& operator[](size_t i) const { return a.at(i); }
   uint64_t num() const { return type == Bool ? (uint64_t)b : n; }
+  // A field a newer recording has and an older one may lack: its number, else `dflt`.
+  uint64_t numOr(const std::string& k, uint64_t dflt) const {
+    auto it = o.find(k);
+    return it == o.end() ? dflt : it->second.num();
+  }
+  bool has(const std::string& k) const { return o.count(k) > 0; }
   bool flag() const { return type == Bool ? b : n != 0; }
 
   static Json parse(const std::string& text) {

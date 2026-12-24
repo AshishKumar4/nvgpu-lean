@@ -40,7 +40,8 @@ struct Config {
     F(backShared); F(dramExtra); F(codeDramReads); F(slices); F(partitions); F(l2Sets); F(l2Ways); F(channels);
     F(gpcs); F(tpcs); F(sliceRead); F(sliceWrite); F(xbarWriteBytes); F(xbarRed); F(turnBytes); F(dramBanks);
     F(bankCycles); F(atomCycles); F(dsmemOut); F(dsmemBack); F(pairOut); F(pairBack); F(smemAtomInterval);
-    F(tmemLatency); F(wgmmaOperandData); F(tryWaitLimit); F(tryWaitWake); F(dirtyLines); F(lookahead);
+    F(tmemLatency); F(wgmmaOperandData); F(tryWaitLimit); F(tryWaitWake); F(lookahead);
+    dirtyLines = j.numOr("dirtyLines", 0);
 #undef F
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
