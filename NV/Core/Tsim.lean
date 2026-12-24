@@ -28,10 +28,13 @@ def str (b : ByteArray) (s : String) : ByteArray := let bs := s.toUTF8; u32 b bs
 def strs (b : ByteArray) (ss : Array String) : ByteArray := ss.foldl str (u8 b ss.size)
 def locs (b : ByteArray) (ls : Array NV.SASS.Loc) : ByteArray := ls.foldl (fun b l => u16 b l.index) (u16 b ls.size)
 
-/-- Per lane an address or none: the mask of lanes with one, then their addresses. -/
+/-- Per lane an address or none: the lanes' count, a mask of those with one per 32 lanes, then their
+addresses. -/
 def lanes (b : ByteArray) (as : Array (Option UInt64)) : ByteArray :=
-  let mask := (List.range (min as.size 32)).foldl (fun m l => if (as[l]!).isSome then m ||| (1 <<< l) else m) 0
-  (List.range (min as.size 32)).foldl (fun b l => match as[l]! with | some a => u64 b a.toNat | none => b) (u32 b mask)
+  let b := (List.range ((as.size + 31) / 32)).foldl (fun b k =>
+    u32 b ((List.range 32).foldl (fun m j => if (as[32 * k + j]?.join).isSome then m ||| (1 <<< j) else m) 0))
+    (u16 b as.size)
+  as.foldl (fun b a => match a with | some a => u64 b a.toNat | none => b) b
 
 /-! ## Codes -/
 
@@ -87,17 +90,56 @@ def syncOp (b : ByteArray) : SyncOp → ByteArray
   | .asyncCommit g => sync b 6 0 0 (groupCode g) 0 false false
   | .asyncWait g n read => sync b 7 0 0 (groupCode g) n false read
 
+def groupOpt (b : ByteArray) (g : Option NV.Async.Group) : ByteArray :=
+  u8 b (match g with | some g => groupCode g | none => 255)
+
+def opt (b : ByteArray) (v : Option Nat) : ByteArray := u32 b (v.getD 0xFFFFFFFF)
+
+/-- A copy (`trace.h`'s `readCopy`): its group, whether it waits for its group's earlier operations, each
+move's source, whether it stores register values, and its destinations' store requests, then its signals. -/
+def copyRec (b : ByteArray) (c : NV.Async.Copy) : ByteArray :=
+  let b := u8 (groupOpt b c.group) (if c.afterGroup then 1 else 0)
+  let b := c.moves.foldl (fun b mv =>
+    let b := u8 (req b mv.src) (if mv.imm.isEmpty then 0 else 1)
+    mv.dsts.foldl (fun b d => req b (mv.store d #[])) (u32 b mv.dsts.size)) (u32 b c.moves.size)
+  c.signals.foldl req (u32 b c.signals.size)
+
+/-- An asynchronous operation (`trace.h`'s `readAsync`): its kind, then its requests and the numbers the
+async units time it by. A tensor copy is recorded with the copy its map builds (`desc`: the map's words
+as the recording run read them); its stores' and an MMA's results are data, not recorded. -/
+def asyncOp (b : ByteArray) (op : NV.Async.Op) (desc : Option (Array UInt32)) : ByteArray :=
+  match op with
+  | .copy c => copyRec (u8 b 0) c
+  | .tensor tc => match desc.map tc.build with
+    | some (.ok c) => copyRec (groupOpt (req (u8 b 1) tc.desc) tc.group) c
+    | _ => u8 b 255
+  | .mma m =>
+    let b := m.loads.foldl req (u32 (u8 b 2) m.loads.size)
+    let b := u8 (u8 (u8 (u32 (u64 b m.macs) m.n) m.inBits) (if m.aRegs then 1 else 0)) (if m.commit then 1 else 0)
+    opt (opt (opt (u32 b m.dst) m.src) m.warpInGroup) m.bFrom
+  | .mmaT m =>
+    let b := m.loads.foldl req (u32 (u8 b 3) m.loads.size)
+    let words := m.loads.foldl (fun n r => n + r.addrs.size * NV.words r.bytes) 0
+    let stores := m.stores (m.result (Array.replicate words 0))
+    let b := stores.foldl req (u32 b stores.size)
+    let b := u8 (u32 (u64 b m.macs) m.n) m.inBits
+    let b := match m.accIn with | some (o, n) => u32 (u32 (u8 b 1) o) n | none => u32 (u32 (u8 b 0) 0) 0
+    u32 (u32 (u8 (u64 b m.dKey) (if m.paired then 1 else 0)) m.dLoads.1) m.dLoads.2
+  | .prefetch _ => u8 b 4
+  | .fault _ => u8 b 255
+
 /-- What an issue's effect asked of the machine, for `trace.h`'s `readEvent`: `r` the request a memory
 effect builds from the warp as it is at issue. -/
 inductive Asked where
-  | next | reg | mem (r : Req) | sync (op : SyncOp) | barRed (id : Nat) (count : Option Nat) | async | exit
+  | next | reg | mem (r : Req) | sync (op : SyncOp) | barRed (id : Nat) (count : Option Nat)
+  | async (op : NV.Async.Op) | exit
 
 /-- One issue: the code index, the active lanes, those the guard lets run, what it asked, and the extras
 (`tryWaitTrue`, an indexed constant operand's line, a `NANOSLEEP`'s nanoseconds). -/
 def event (b : ByteArray) (pc m on : Nat) (a : Asked) (tryWaitTrue : Bool := false)
-    (constLine : Option Nat := none) (sleepNs : Option Nat := none) : ByteArray :=
+    (constLine : Option Nat := none) (sleepNs : Option Nat := none) (desc : Option (Array UInt32) := none) : ByteArray :=
   let kind := match a with
-    | .next => 0 | .reg => 1 | .mem _ => 2 | .sync _ => 3 | .barRed .. => 4 | .async => 5 | .exit => 6
+    | .next => 0 | .reg => 1 | .mem _ => 2 | .sync _ => 3 | .barRed .. => 4 | .async _ => 5 | .exit => 6
   let flags := (if tryWaitTrue then 1 else 0) ||| (if constLine.isSome then 2 else 0) ||| (if sleepNs.isSome then 4 else 0)
   let b := u8 (u8 (u32 (u32 (u32 b pc) m) on) kind) flags
   let b := match constLine with | some l => u32 b l | none => b
@@ -106,6 +148,7 @@ def event (b : ByteArray) (pc m on : Nat) (a : Asked) (tryWaitTrue : Bool := fal
   | .mem r => req b r
   | .sync op => syncOp b op
   | .barRed id cnt => sync b 0 id (cnt.getD 0) 0 0 false false
+  | .async op => asyncOp b op desc
   | _ => b
 
 /-! ## Static facts -/
@@ -191,6 +234,13 @@ def params (p : Params) : Json :=
     ("constMissCycles", n f.constMissCycles.value), ("constMissSwitchCycles", n f.constMissSwitchCycles.value),
     ("constSharedLinesPerKCycle", n f.constSharedLinesPerKCycle.value), ("rotateCtaWarps", toJson f.rotateCtaWarps.value),
     ("wgmmaIssueSharePermille", n t.wgmmaIssueSharePermille.value), ("wgmmaQueueCycles", n t.wgmmaQueueCycles.value),
+    ("fmaPerCycle16", n t.fmaPerCycle16.value), ("fmaPerCycle8", n t.fmaPerCycle8.value),
+    ("fmaPerCycleTF32", n t.fmaPerCycleTF32.value),
+    ("wgmmaLatency", Json.arr (t.wgmmaLatency.value.toArray.map fun (x, y) => Json.arr #[n x, n y])),
+    ("wgmmaLatencyRS", Json.arr (t.wgmmaLatencyRS.value.toArray.map fun (x, y) => Json.arr #[n x, n y])),
+    ("tcgen05Latency", n t.tcgen05Latency.value), ("tcgen05MinCycles", n t.tcgen05MinCycles.value),
+    ("tcgen05CopyCycles", n t.tcgen05CopyCycles.value),
+    ("tmaIssueBytesPerSec", n p.tma.issueBytesPerSec.value), ("tmaStoreCreditBytes", n p.tma.storeCreditBytes.value),
     ("wgmmaWaitCycles", n t.wgmmaWaitCycles.value), ("wgmmaPipeSharePermille", n t.wgmmaPipeSharePermille.value),
     ("clusterBarrierCycles", n s.clusterBarrierCycles.value), ("barArriveCycles", n s.barArriveCycles.value),
     ("fenceCycles", pairs s.fenceCycles.value),

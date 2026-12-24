@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -84,7 +85,7 @@ inline uint32_t laneMask(const MReq& r) { return r.mask; }
 inline u64 laneCount(uint32_t m) { return (u64)__builtin_popcount(m); }
 
 // MBarrierWord: the word's fields and NV.PTX.MBarrier's operations on it (a decoded word is observed).
-struct MBar {
+struct MBarWord {
   static u64 field(u64 w, int lo, int width) { return (w >> lo) & ((u64(1) << width) - 1); }
   static u64 apply(const MReq& r, u64 old) {
     u64 phase = field(old, 63, 1), pending = field(old, 0, 20), expected = field(old, 20, 20);
@@ -93,11 +94,11 @@ struct MBar {
     auto settle = [&]() {
       if (pending == 0 && tx == 0) { phase += 1; pending = expected; }
     };
-    switch ((MBar_)r.sub) {
-      case MBar_::init:
+    switch ((MBar)r.sub) {
+      case MBar::init:
         phase = r.b % 2; pending = r.a; expected = r.a; tx = 0;
         break;
-      case MBar_::arrive:
+      case MBar::arrive:
         tx += r.b;
         if (r.c) expected -= std::min<u64>(expected, r.a);
         if (r.a != 0) {
@@ -106,16 +107,15 @@ struct MBar {
           settle();
         }
         break;
-      case MBar_::completeTx:
+      case MBar::completeTx:
         tx -= (int64_t)r.a;
         settle();
         break;
-      case MBar_::inval: break;
+      case MBar::inval: break;
     }
     u64 txf = tx < 0 ? (u64)((int64_t(1) << 21) + tx) : (u64)tx;
     return (pending % (1 << 20)) | (expected % (1 << 20)) << 20 | (txf % (1 << 21)) << 40 | (phase % 2) << 63;
   }
-  enum class MBar_ : uint8_t { init, arrive, completeTx, inval };
 };
 
 struct SmMem {
@@ -262,6 +262,16 @@ struct SmMem {
     if (kind == Drained::atomic) w.writes += 1;
     if (kind == Drained::write) w.stores += 1;
     arm(t);
+    return id;
+  }
+
+  // issueAsync: a request of the SM's async unit, past the MIO queue and the LSU.
+  u64 issueAsync(u64 t, Origin o, ReqPtr r, u64 op, bool tensor, u64 tensorShares, bool wgmma) {
+    ReqState s;
+    s.origin = o; s.req = std::move(r); s.async = true; s.op = op; s.tensor = tensor; s.tensorShares = tensorShares;
+    s.wgmma = wgmma;
+    u64 id = alloc(std::move(s));
+    route(t, id);
     return id;
   }
 
@@ -439,7 +449,6 @@ struct SmMem {
         u64 window = (sm * 65536 + o.slot) * 32 * ((localBytes + 3) / 4 * 4);
         u64 wordsPer = std::max<u64>(1, req->bytes / 4);
         std::vector<u64> taddrs(32 * wordsPer, 0);
-        uint64_t tmask = 0;
         std::vector<bool> has(32 * wordsPer, false);
         for (u64 l = 0; l < 32; ++l)
           for (u64 k = 0; k < wordsPer; ++k)
@@ -448,7 +457,6 @@ struct SmMem {
               taddrs[l * wordsPer + k] = localBase + window + a / 4 * 128 + l * 4 + a % 4;
               has[l * wordsPer + k] = true;
             }
-        (void)tmask;
         // The coalescer over the interleaved words (more than 32 "lanes" for wide accesses).
         std::vector<LineAccess> groups;
         for (u64 i = 0; i < taddrs.size(); ++i) {
@@ -493,7 +501,7 @@ struct SmMem {
       default:
         throw std::runtime_error("tsim: shared::cluster, tensor-memory and other spaces are not ported yet");
     }
-    if (req->sharedMask != 0 || false) {
+    if (req->sharedMask != 0) {
       auto part = std::make_shared<MReq>(*req);
       part->space = Space::shared;
       part->mask = req->sharedMask;
@@ -645,7 +653,7 @@ struct SmMem {
       for (int l = 0; l < 32; ++l)
         if (lanes >> l & 1) {
           u64& w = mbar[{cta, r.addr[l]}];
-          w = MBar::apply(r, w);
+          w = MBarWord::apply(r, w);
         }
     if (r.writes() && !held.empty())
       for (int l = 0; l < 32; ++l) {

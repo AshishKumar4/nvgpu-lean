@@ -1417,7 +1417,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       -- `tools/tsim`'s record of the issue (`NV.Core.Tsim`): what the effect asks, from the warp as it is now.
       let asked : Option Tsim.Asked := if !l.tsim then none else some <| match ex with
         | .next _ => .next | .reg .. => .reg | .mem req w' _ => .mem (req w') | .sync op _ => .sync op
-        | .collect (.barRed id cnt _) .. => .barRed id cnt | .collect .. => .next | .async .. => .async
+        | .collect (.barRed id cnt _) .. => .barRed id cnt | .collect .. => .next | .async op w' _ => .async (op w')
         | .exit | .fault _ => .exit
       let mut tryWaitTrue := false
       -- The functional mode: results, requests and asynchronous operations complete now.
@@ -1478,8 +1478,17 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       if let some a := asked then
         let key := tkey s.env.ctx
         let (cta, wi, count, evs) := (tsimEvs.get? key).getD (ctaLinear s.env.ctx, s.env.ctx.warp, 0, ByteArray.empty)
+        -- A tensor copy's map, as memory holds it now (`AsyncUnit.startOne` reads a cached one alike).
+        let desc : Option (Array UInt32) := match a with
+          | .async (.tensor tc) =>
+            let addr := (tc.desc.addrs[0]?.join).getD 0
+            let gm := mem.global
+            if gm.contains addr 128 then
+              some ((Array.range 32).map fun w => gm.readWord (addr.toNat - gm.base.toNat + 4 * w))
+            else none
+          | _ => none
         tsimEvs := tsimEvs.insert key (cta, wi, count + 1,
-          Tsim.event evs pc m.toNat on.toNat a tryWaitTrue tsimLine tsimSleep)
+          Tsim.event evs pc m.toNat on.toNat a tryWaitTrue tsimLine tsimSleep desc)
       let isMem := match ex with | .mem .. => true | _ => false
       let viaMio := match ex with | .mem .. | .async .. => true | _ => false
       -- Asynchronous MMAs chain on their accumulators in the tensor unit, in issue order: one

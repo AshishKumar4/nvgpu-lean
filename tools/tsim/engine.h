@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "async.h"
 #include "l2.h"
 #include "sm.h"
 
@@ -107,13 +108,17 @@ struct Pending {
   void markBy(const std::vector<Loc>& ls, u64 pc) {
     for (Loc l : ls) by[l] = pc;
   }
+  void setMma(const std::vector<Loc>& ls) {
+    for (Loc l : ls) mma[l] = 1;
+  }
+  bool isMma(Loc l) const { return mma[l] != 0; }
 };
 
 inline bool isVector(Loc l) { return l < 256; }
 
 // Work in flight for a warp (Engine's Ev).
 struct Ev {
-  enum Kind { wb, late, mem, fence } kind = wb;
+  enum Kind { wb, late, mem, fence, async, commit } kind = wb;
   long pc = -1;      // wb (the instruction whose writes land), late, mem
   u64 at = 0;        // late: the cycle its result lands
   ReqPtr req;        // mem
@@ -125,6 +130,9 @@ struct Ev {
   u64 cost = 0, floor = 0;  // fence
   bool hasDrain = false;
   u64 afterLoad = 0, afterAtomic = 0;
+  const AsyncRec* op = nullptr;  // async
+  uint8_t group = 0;             // commit
+  bool onRead = false;           // commit
 };
 
 struct Slot {
@@ -148,6 +156,7 @@ struct Slot {
   };
   std::deque<MioHeld> mioHeld;
   bool live = true, atFence = false, accessed = false, firstAccessUnfenced = false, atTryWait = false;
+  std::vector<u64> fenceCopies;
   u64 lastMem = 0, sbMem = 0;
   bool interlock = false;
   std::unordered_map<Loc, u64> guardAt;
@@ -252,6 +261,8 @@ struct Counters {
 
 // The per-SM run state (Engine's St).
 struct St {
+  std::unique_ptr<async::State> au;
+  std::vector<async::Out> outs;
   Heap<Wb> wbs;
   std::unordered_map<u64, MemWb> memWbs;
   u64 doneCtas = 0;
@@ -286,6 +297,7 @@ class Engine {
   const Trace& tr;
   Json j;
   Params p;
+  AsyncParams ap;
   Config cfg;
   // The launch.
   u64 gx, gy, gz, threads, nWarps, ctasPerSM, codeBase, codeLines, paramAddr, paramBytes, module, localBytes;
@@ -302,7 +314,7 @@ class Engine {
   std::vector<St> runs;
   u64 quantum = 1, memStart = 0;
 
-  Engine(const Trace& tr) : tr(tr), j(Json::parse(tr.json)), p(j["params"]), cfg(j["config"]) {
+  Engine(const Trace& tr) : tr(tr), j(Json::parse(tr.json)), p(j["params"]), ap(j["params"]), cfg(j["config"]) {
     const Json& l = j["launch"];
     gx = l["grid"][0].num(); gy = l["grid"][1].num(); gz = l["grid"][2].num();
     u64 cx = l["cluster"][0].num(), cy = l["cluster"][1].num(), cz = l["cluster"][2].num();
@@ -382,7 +394,16 @@ class Engine {
   }
 
   // ---- readiness ----
-  std::tuple<bool, u64, Stall> readiness(u64 si, Sm& sm, u64 q, u64 i, Slot& s, u64 t) {
+  bool tensorBusy(const St& st, u64 si, u64 q, u64 t) const {
+    u64 k = si * smsps + q;
+    return k < st.au->gmma.size() && (u64)st.au->gmma[k].free > t;
+  }
+  bool lostCycle(const St& st, u64 si, u64 q, u64 t) const {
+    u64 share = p.wgmmaIssueSharePermille;
+    return share > 0 && (t + 1) * share / 1000 > t * share / 1000 && tensorBusy(st, si, q, t);
+  }
+
+  std::tuple<bool, u64, Stall> readiness(const St& st, u64 si, Sm& sm, u64 q, u64 i, Slot& s, u64 t) {
     if (s.readyAt > t) return {false, s.readyAt, s.why};
     const Event* e = s.current();
     if (!e) return {false, 0, s.why};
@@ -408,7 +429,14 @@ class Engine {
       u64 n = in.depbarN;
       if (pend.size() > n && pend[pend.size() - 1 - n] > waitC) { waitC = pend[pend.size() - 1 - n]; why = counterWhy(b); }
     }
-    if (in.wgDepbar != 0xFFFFFFFFu) throw std::runtime_error("tsim: warpgroup MMAs are not ported yet");
+    if (in.wgDepbar != 0xFFFFFFFFu) {
+      u64 n = in.wgDepbar;
+      u64 drain = n == 0 ? p.wgmmaWaitCycles : 0;
+      std::vector<u64> pend;
+      for (auto d : st.au->wgmmaPending(si, i, t >= drain ? t - drain : 0)) pend.push_back(d ? *d + drain : pendingAt);
+      std::sort(pend.begin(), pend.end());
+      if (pend.size() > n && pend[pend.size() - 1 - n] > waitC) { waitC = pend[pend.size() - 1 - n]; why = Stall::shortScoreboard; }
+    }
     if (in.opcode == "BAR") {
       u64 nx;
       u64 drained;
@@ -434,6 +462,7 @@ class Engine {
       }
     }
     if ((u64)sm.rfRead[q].free > waitC) { waitC = (u64)sm.rfRead[q].free; why = Stall::regRead; }
+    if (waitC <= t && lostCycle(st, si, q, t)) return {false, t + 1, Stall::dispatch};
     return {waitC <= t, waitC, why};
   }
 
@@ -496,6 +525,14 @@ class Engine {
     }
   }
 
+  // toAsync: an asynchronous event reaches the async units at t.
+  void toAsync(St& st, u64 t, u64 si, u64 slot, Slot& s, const Ev& ev) {
+    const Static& in = ins(ev.pc);
+    if (s.pr) s.pr->remove(vectorRegs(in.reads));
+    if (ev.op->kind == AsyncRec::mma) { s.PW().add(in.writes); s.PW().setMma(in.writes); }
+    st.au->start(t, Origin{si, s.smsp, s.cta, slot}, ev.op, ev.pc, st.outs);
+  }
+
   // ---- pass: one step of SM `focus` before `stop` ----
   bool pass(u64 focus, u64 stop, St& st) {
     u64 t = st.t;
@@ -504,6 +541,7 @@ class Engine {
     u64 k;
     if (st.wbs.minKey(k)) lower(k);
     if (memNextSm(focus, k)) lower(k);
+    if (!st.outs.empty()) lower(t);
     if (sms[focus].resident > 0) lower(sms[focus].next);
     if (!tn || *tn >= stop) return false;
     if (*tn >= t + never) throw std::runtime_error("deadlock at cycle " + std::to_string(t));
@@ -532,10 +570,20 @@ class Engine {
           if (!s.held.empty() || readsBehindLoad(s, d.ev)) s.held.push_back(std::move(d.ev));
           else { toMemory(st, t, d.sm, d.slot, s, d.ev); s.settle(); }
           break;
+        case Ev::commit: {
+          auto released = st.au->commit(t, d.sm, d.slot, d.ev.group, d.ev.bar, d.ev.onRead);
+          if (d.ev.bar >= 0 && released)
+            st.outs.push_back(async::Out{async::Out::release, d.sm, d.slot, std::max(t, *released), 0, d.ev.bar});
+          break;
+        }
+        case Ev::async:
+          if (!s.held.empty()) s.held.push_back(std::move(d.ev));
+          else toAsync(st, t, d.sm, d.slot, s, d.ev);
+          break;
       }
     }
     // Memory deliveries due.
-    for (auto& d : advanceSm(focus, t)) {
+    for (auto& d : st.au->deliver(advanceSm(focus, t), st.outs)) {
       const Origin& o = d.origin;
       Sm& sm = sms[o.sm];
       auto cr = sm.codeReqs.find(d.id);
@@ -552,8 +600,14 @@ class Engine {
       }
       Slot& s = sm.slots[o.slot];
       if (d.fence) {
-        s.atFence = false;
-        s.readyAt = std::max(s.readyAt, d.at);
+        if (s.fenceCopies.empty()) {
+          s.atFence = false;
+          s.readyAt = std::max(s.readyAt, d.at);
+        } else {
+          auto past = st.au->fenceWait(o.sm, o.slot, s.fenceCopies, d.at);
+          s.fenceCopies.clear();
+          if (past) { s.atFence = false; s.readyAt = std::max(s.readyAt, *past); }
+        }
       } else if (auto mi = st.memWbs.find(d.id); mi != st.memWbs.end()) {
         MemWb mw = mi->second;
         st.memWbs.erase(mi);
@@ -584,7 +638,8 @@ class Engine {
         while (!s.held.empty() && !readsBehindLoad(s, s.held.front())) {
           Ev ev = std::move(s.held.front());
           s.held.pop_front();
-          toMemory(st, t, o.sm, o.slot, s, ev);
+          if (ev.kind == Ev::async) toAsync(st, t, o.sm, o.slot, s, ev);
+          else toMemory(st, t, o.sm, o.slot, s, ev);
         }
         if (mw.bar >= 0) {
           auto& v = s.sb[mw.bar];
@@ -597,6 +652,36 @@ class Engine {
       sm.next = std::min(sm.next, d.at);
       st.c.cycles = std::max(st.c.cycles, d.at + 1);
     }
+    // What the async units' progress asks of the warps.
+    for (auto& o : st.outs) {
+      Sm& osm = sms[o.sm];
+      Slot& w = osm.slots[o.slot];
+      switch (o.kind) {
+        case async::Out::wb: {
+          Ev e;
+          e.kind = Ev::wb; e.pc = (long)o.pc;
+          st.wbs.push(o.at, Wb{o.sm, o.slot, std::move(e)});
+          break;
+        }
+        case async::Out::release: {
+          for (auto& x : w.sb[o.bar])
+            if (x >= pendingAt) { x = o.at; break; }
+          if (w.readyAt >= pendingAt) w.readyAt = o.at;
+          osm.next = std::min(osm.next, o.at);
+          break;
+        }
+        case async::Out::fenceDone:
+          w.atFence = false;
+          w.readyAt = std::max(w.readyAt, o.at);
+          osm.next = std::min(osm.next, o.at);
+          break;
+        case async::Out::wake:
+          if (w.readyAt >= pendingAt) w.readyAt = o.at;
+          osm.next = std::min(osm.next, o.at);
+          break;
+      }
+    }
+    st.outs.clear();
     // Issue.
     u64 si = focus;
     Sm& sm = sms[si];
@@ -684,7 +769,7 @@ class Engine {
             sm.constReady.erase(key);
           }
         }
-        auto [ok, at, why] = readiness(si, sm, q, i, s, t);
+        auto [ok, at, why] = readiness(st, si, sm, q, i, s, t);
         if (ok) cands.push_back(i);
         else if (at > t) {
           wake = std::min(wake, at);
@@ -743,8 +828,8 @@ class Engine {
     }
     uint32_t on = e.on;
     bool isMem = e.kind == Kind::mem;
-    bool viaMio = isMem || e.kind == Kind::async;
-    if (e.kind == Kind::async) throw std::runtime_error("tsim: asynchronous operations are not ported yet");
+    bool isAsync = e.kind == Kind::async;
+    bool viaMio = isMem || isAsync;
     bool shfl = in.opcode == "SHFL" && in.lateRead == 0;
     std::vector<u64> behindShared;
     if (shfl)
@@ -755,14 +840,16 @@ class Engine {
     u64 lands = e.kind == Kind::reg ? (behindShared.empty() ? shflLands : pendingAt) : pendingAt;
     Pending& pw = s.PW();
     Pending& pr = s.PR();
-    auto waw = [&](Loc l) { return pw.hasFor(on, l) && lands < pw.landing(l, pendingAt); };
+    auto chained = [&](Loc l) { return isAsync && pw.isMma(l); };
+    auto waw = [&](Loc l) { return pw.hasFor(on, l) && lands < pw.landing(l, pendingAt) && !chained(l); };
     auto behindLoad = [&](Loc l) {
       if (!(isMem && in.rbar >= 0 && isVector(l))) return false;
       auto it = s.loadOf.find(l);
       return it != s.loadOf.end() && s.inflight.count(it->second) > 0;
     };
     auto raw = [&](Loc l) {
-      return pw.hasFor(on, l) && !behindLoad(l) && !(in.lateRead > 0 && pw.landing(l, pendingAt) <= t + in.lateRead);
+      return pw.hasFor(on, l) && !chained(l) && !behindLoad(l) &&
+             !(in.lateRead > 0 && pw.landing(l, pendingAt) <= t + in.lateRead);
     };
     bool guardEarly = false;
     if (in.guard >= 0) {
@@ -786,7 +873,6 @@ class Engine {
         if (l >= 512 && l < 528) s.guardAt[l] = t + in.guardLatency;
     int8_t commitBar = -1;
     u64 commitAt = 0;
-    (void)commitAt;
     switch (e.kind) {
       case Kind::next: break;
       case Kind::reg: {
@@ -871,11 +957,47 @@ class Engine {
             st.wbs.push(std::max(t, s.lastMem), Wb{si, pick, std::move(f)});
             s.atFence = true;
             s.why = Stall::fence;
+            if (form == "MEMBAR.ALL.GPU" || form == "MEMBAR.SC.GPU" || form == "MEMBAR.ALL.SYS" || form == "MEMBAR.SC.SYS")
+              s.fenceCopies = st.au->pendingCopies(si, s.cta);
             s.firstAccessUnfenced = s.firstAccessUnfenced && fa == p.fenceAfterAccessCycles.end();
             break;
           }
           case SyncKind::asyncWait: break;
-          default: throw std::runtime_error("tsim: async commits and cluster barriers are not ported yet");
+          case SyncKind::asyncCommit: {
+            int8_t bar = in.wbar >= 0 ? in.wbar : in.rbar;
+            bool onRead = in.wbar < 0 && in.rbar >= 0;
+            if (s.lastMem > t) {
+              Ev c;
+              c.kind = Ev::commit; c.group = (uint8_t)e.group; c.bar = bar; c.onRead = onRead;
+              st.wbs.push(s.lastMem, Wb{si, pick, std::move(c)});
+              if (bar >= 0) { commitBar = bar; commitAt = pendingAt; }
+            } else {
+              auto released = st.au->commit(t, si, pick, (uint8_t)e.group, bar, onRead);
+              if (bar >= 0) { commitBar = bar; commitAt = released ? std::max(t + 1, *released) : pendingAt; }
+            }
+            break;
+          }
+          default: throw std::runtime_error("tsim: cluster barriers are not ported yet");
+        }
+        break;
+      }
+      case Kind::async: {
+        const AsyncRec* x = e.async.get();
+        if (in.opcode == "UTCBAR") s.lastMem = std::max(s.lastMem, t + p.commitCycles);
+        Ev a;
+        a.kind = Ev::async; a.op = x; a.pc = (long)pc;
+        if (in.opcode == "ARRIVES" && (s.lastMem > t || !s.held.empty())) {
+          st.wbs.push(std::max(t, s.lastMem), Wb{si, pick, std::move(a)});
+          pr.add(vectorRegs(in.reads), on);
+        } else if (in.rbar >= 0) {
+          u64 rr = in.readRelease == 0 ? p.readRelease : in.readRelease;
+          u64 at = std::max(t + rr, s.lastMem);
+          st.wbs.push(at, Wb{si, pick, std::move(a)});
+          s.lastMem = at;
+          pr.add(vectorRegs(in.reads), on);
+        } else {
+          st.au->start(t, Origin{si, q, s.cta, pick}, x, pc, st.outs);
+          if (x->kind == AsyncRec::mma) { pw.add(in.writes, on); pw.setMma(in.writes); }
         }
         break;
       }
@@ -925,6 +1047,12 @@ class Engine {
     bool done = !s.trace || s.cur >= s.trace->events.size();
     s.live = s.live && !done;
     s.interlock = in.stall == 0 && p.stallZeroInterlocks;
+    u64 queue = p.wgmmaQueueCycles;
+    if (queue > 0 && in.pipe == 8) {
+      u64 k = si * smsps + q;
+      u64 free = k < st.au->gmma.size() ? (u64)st.au->gmma[k].free : 0;
+      if (free > t + queue) { s.readyAt = std::max(s.readyAt, free - queue); s.why = Stall::pipe; }
+    }
     if (in.opcode == "NANOSLEEP" && !in.hasMod("SYNCS")) {
       u64 sleep = std::min<u64>(e.sleepNs, 1000000) * p.clockMHz / 1000;
       if (sleep > hold) { s.readyAt = std::max(s.readyAt, t + sleep); s.why = Stall::sleeping; }
@@ -948,6 +1076,13 @@ class Engine {
           if ((in.reuse >> i) & 1) cache[atI(i)] = std::make_pair(pick, (u64)srcs[i]);
           else cache[atI(i)].reset();
         }
+    u64 share = p.wgmmaPipeSharePermille;
+    if (share > 0 && in.pipe != 8 && tensorBusy(st, si, q, t)) {
+      u64 den = 1000 - share;
+      u64 b = interval * share + sm.stealCarry[q];
+      sm.stealCarry[q] = b % den;
+      interval += b / den;
+    }
     s.settle();
     s.issuedAt = t;
     sm.pipes[q * pipeCount + in.pipe].reserve(t, interval);
@@ -1056,6 +1191,7 @@ class Engine {
     }
     runs.clear();
     runs.resize(nSms);
+    for (auto& r : runs) r.au = std::make_unique<async::State>(ap, smem, nSms);
     u64 nextCta = 0, doneCtas = 0, t = 0;
     Port dispatcher;
     dispatcher.free = p.gpcLaunchCycles;
@@ -1131,6 +1267,7 @@ class Engine {
         if (st.wbs.minKey(k)) lower(k);
         if (smem[i].next(k)) lower(k);
         if (sm.resident > 0) lower(sm.next);
+        if (!st.outs.empty()) lower(stop);
         resident[i] = sm.resident;
         earliest[i] = e;
         doneCtas += st.doneCtas;
@@ -1181,7 +1318,7 @@ class Engine {
     }
     c.cycles = std::max(c.cycles, l2->busyUntil() + 1);
     auto toCycles = [&](u64 ps) { return (u64)((unsigned __int128)ps * p.clockMHz / 1000000); };
-    c.startCycles = toCycles(p.kernelGapPs - p.kernelGapPdlPs);
+    c.startCycles = toCycles(p.kernelGapPs - std::min(p.kernelGapPs, p.kernelGapPdlPs));
     c.endCycles = toCycles(p.kernelGapPdlPs);
     // MemSys.counters: the L2 side's, then each SM's added.
     c.memory = l2->countersNow();

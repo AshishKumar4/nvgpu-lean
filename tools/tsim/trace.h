@@ -13,6 +13,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -61,7 +62,7 @@ enum class MBar : uint8_t { init, arrive, completeTx, inval };
 
 // One lane's address (lanes without one are absent from `lanes`).
 struct Lane {
-  uint8_t lane;
+  uint16_t lane;
   uint64_t addr;
 };
 
@@ -76,7 +77,9 @@ struct Req {
   uint8_t proxy = 0;    // NV.PTX.Proxy: generic async texture surface constant tensormap
   uint8_t words = 1;    // an atomic's value words per lane (AtomType.words)
   std::vector<std::string> hint;
+  uint16_t size = 0;            // Req.addrs.size
   std::vector<Lane> lanes;
+  uint16_t sharedSize = 0;
   std::vector<Lane> sharedPart;
   // An mbarrier operation's operands: init (count, phase), arrive (count, tx, drop), completeTx (bytes).
   uint32_t a = 0, b = 0, c = 0;
@@ -85,6 +88,41 @@ struct Req {
 // What one issue asked of the machine (NV.Effect's constructors).
 enum class Kind : uint8_t { next, reg, mem, sync, collect, async, exit };
 enum class SyncKind : uint8_t { bar, clusterArrive, clusterWait, fence, proxyFence, aliasFence, asyncCommit, asyncWait };
+
+// An asynchronous operation (NV.Async.Op) as the recording expanded it (`NV.Core.Tsim.asyncOp`).
+struct CopyRec {
+  uint8_t group = 255;  // NV.Async.Group's code (255: none)
+  bool afterGroup = false;
+  struct Move {
+    Req src;
+    bool imm = false;
+    std::vector<Req> dsts;  // the store each destination issues
+  };
+  std::vector<Move> moves;
+  std::vector<Req> signals;
+};
+
+struct AsyncRec {
+  enum Kind : uint8_t { copy, tensor, mma, mmaT, prefetch, fault = 255 } kind = copy;
+  Req desc;              // tensor: the map's fetch
+  uint8_t tgroup = 255;  // tensor: the operation's group
+  CopyRec c;             // copy, tensor
+  std::vector<Req> loads, stores;  // mma, mmaT
+  uint64_t macs = 0, dKey = 0;
+  uint32_t n = 0, dst = 0, src = 0xFFFFFFFF, warpInGroup = 0xFFFFFFFF, bFrom = 0xFFFFFFFF;
+  uint8_t inBits = 0;
+  bool aRegs = false, commit = false, hasAcc = false, paired = false;
+  uint32_t accO = 0, accN = 0, dL0 = 0, dLn = 0;
+  uint8_t group() const {
+    switch (kind) {
+      case copy: return c.group;
+      case tensor: return tgroup;
+      case mma: return 2;
+      case mmaT: return 3;
+      default: return 255;
+    }
+  }
+};
 
 struct Event {
   uint32_t pc = 0;
@@ -101,6 +139,7 @@ struct Event {
   uint32_t sleepNs = 0;    // NANOSLEEP's operand
   // A `try_wait`'s answer in the functional run (it returned true), for the replay of spins.
   bool tryWaitTrue = false;
+  std::shared_ptr<AsyncRec> async;  // async
 };
 
 struct WarpTrace {
@@ -142,12 +181,65 @@ class Reader {
     for (auto& l : v) l = u16();
     return v;
   }
-  std::vector<Lane> lanes() {
-    uint32_t mask = u32();
+  std::vector<Lane> lanes(uint16_t& size) {
+    size = u16();
+    std::vector<uint32_t> masks((size + 31) / 32);
+    for (auto& m : masks) m = u32();
     std::vector<Lane> v;
-    for (int l = 0; l < 32; ++l)
-      if (mask >> l & 1) v.push_back({(uint8_t)l, u64()});
+    for (uint32_t l = 0; l < size; ++l)
+      if (masks[l / 32] >> (l % 32) & 1) v.push_back({(uint16_t)l, 0});
+    for (auto& x : v) x.addr = u64();
     return v;
+  }
+  Req req() {
+    Req r;
+    r.space = (Space)u8(); r.op = (Op)u8(); r.sub = u8(); r.bytes = u16();
+    r.sem = u8(); r.scope = u8(); r.proxy = u8(); r.words = u8();
+    r.hint = strs();
+    r.lanes = lanes(r.size);
+    r.sharedPart = lanes(r.sharedSize);
+    r.a = u32(); r.b = u32(); r.c = u32();
+    return r;
+  }
+  std::vector<Req> reqs() {
+    std::vector<Req> v(u32());
+    for (auto& r : v) r = req();
+    return v;
+  }
+  CopyRec copyRec() {
+    CopyRec c;
+    c.group = u8();
+    c.afterGroup = u8();
+    c.moves.resize(u32());
+    for (auto& m : c.moves) {
+      m.src = req();
+      m.imm = u8();
+      m.dsts = reqs();
+    }
+    c.signals = reqs();
+    return c;
+  }
+  std::shared_ptr<AsyncRec> asyncRec() {
+    auto a = std::make_shared<AsyncRec>();
+    a->kind = (AsyncRec::Kind)u8();
+    switch (a->kind) {
+      case AsyncRec::copy: a->c = copyRec(); break;
+      case AsyncRec::tensor: a->desc = req(); a->tgroup = u8(); a->c = copyRec(); break;
+      case AsyncRec::mma:
+        a->loads = reqs();
+        a->macs = u64(); a->n = u32(); a->inBits = u8(); a->aRegs = u8(); a->commit = u8();
+        a->dst = u32(); a->src = u32(); a->warpInGroup = u32(); a->bFrom = u32();
+        break;
+      case AsyncRec::mmaT:
+        a->loads = reqs();
+        a->stores = reqs();
+        a->macs = u64(); a->n = u32(); a->inBits = u8();
+        a->hasAcc = u8(); a->accO = u32(); a->accN = u32();
+        a->dKey = u64(); a->paired = u8(); a->dL0 = u32(); a->dLn = u32();
+        break;
+      default: break;
+    }
+    return a;
   }
   Static readStatic() {
     Static s;
@@ -177,16 +269,8 @@ class Reader {
     if (flags & 2) e.constLine = u32();
     if (flags & 4) e.sleepNs = u32();
     switch (e.kind) {
-      case Kind::mem: {
-        Req& r = e.req;
-        r.space = (Space)u8(); r.op = (Op)u8(); r.sub = u8(); r.bytes = u16();
-        r.sem = u8(); r.scope = u8(); r.proxy = u8(); r.words = u8();
-        r.hint = strs();
-        r.lanes = lanes();
-        r.sharedPart = lanes();
-        r.a = u32(); r.b = u32(); r.c = u32();
-        break;
-      }
+      case Kind::mem: e.req = req(); break;
+      case Kind::async: e.async = asyncRec(); break;
       case Kind::sync:
       case Kind::collect:
         e.sync = (SyncKind)u8();

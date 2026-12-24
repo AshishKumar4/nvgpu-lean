@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,7 @@ struct MReq {
     MReq m;
     m.space = r.space; m.op = r.op; m.sub = r.sub; m.bytes = r.bytes; m.sem = r.sem; m.scope = r.scope;
     m.proxy = r.proxy; m.words = r.words; m.hint = &r.hint; m.a = r.a; m.b = r.b; m.c = r.c;
+    if (r.size > 32 || r.sharedSize > 32) throw std::runtime_error("tsim: a request of more than 32 lanes");
     for (auto& l : r.lanes) { m.mask |= 1u << l.lane; m.addr[l.lane] = l.addr; }
     for (auto& l : r.sharedPart) { m.sharedMask |= 1u << l.lane; m.sharedAddr[l.lane] = l.addr; }
     return m;
