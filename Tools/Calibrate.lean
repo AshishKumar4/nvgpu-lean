@@ -1711,6 +1711,11 @@ def usage : String :=
   "       calibrate --manifest\n" ++
   "       calibrate --launch-cost PART NCU.csv"
 
+/-- Whether an `--only` part selects the case: its location contains it, or, for a part ending in `$`, ends
+with the rest (`b300/out/mem.txt:1$` is line 1 alone, not 10 too). -/
+def selects (c : Case) (t : String) : Bool :=
+  if t.endsWith "$" then c.out.endsWith (t.dropRight 1).toString else (c.out.splitOn t).length > 1
+
 def main (args : List String) : IO UInt32 := do
   if let ["--launch-cost", part, csv] := args then return ← launchCost part csv
   -- `--manifest`: per results file the cases read, the part it is measured on, the bench whose
@@ -1744,15 +1749,14 @@ def main (args : List String) : IO UInt32 := do
     | some g => readGaps g
     | none => pure []
   let all : List Case := cases
-  -- `--only S`: the cases whose measurement location contains S, or one of S's `|`-separated
-  -- parts (one family, for iterating).
+  -- `--only S`: the cases one of S's `|`-separated parts selects (`selects`; one family, for iterating).
   let todo : List Case := match only with
-    | some s => all.filter fun (c : Case) => (s.splitOn "|").any fun t => (c.out.splitOn t).length > 1
+    | some s => all.filter fun (c : Case) => (s.splitOn "|").any (selects c)
     | none => all
   -- Every part of `--only` selects some case (a misspelled one would pass, selecting none).
   if let some s := only then
     for t in s.splitOn "|" do
-      unless all.any (fun (c : Case) => (c.out.splitOn t).length > 1) do
+      unless all.any (selects · t) do
         IO.eprintln s!"--only part {t} selects no case"; return 1
   -- Every known gap names a case (a gap whose case was removed or renamed would hide nothing).
   for g in gaps do
