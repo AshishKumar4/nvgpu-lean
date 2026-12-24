@@ -522,6 +522,168 @@
       "(((uint32_t)((uint32_t)(((uint32_t)({s:1} >> 24)) & 255u)) < (uint32_t)((uint32_t)(((uint32_t)({s:2} >> 24)) & 255u)) ? 1u : 0u) ? (uint32_t)((uint32_t)((uint32_t)(((uint32_t)({s:2} >> 24)) & 255u)) - (uint32_t)((uint32_t)(((uint32_t)({s:1} >> 24)) & 255u))) : (uint32_t)((uint32_t)((uint32_t)(((uint32_t)({s:1} >> 24)) & 255u)) - (uint32_t)((uint32_t)(((uint32_t)({s:2} >> 24)) & 255u))))"}],
     "guards": [],
     "forbid": []}]},
+ {"uniform": false,
+  "op": "I2I",
+  "cases":
+  [{"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "(((uint32_t)127u < (uint32_t)_v0 ? 1u : 0u) ? (uint64_t)((uint64_t)_v0 + (uint64_t)4294967040u) : (uint64_t)_v0)"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147483520u ? 1u : 0u) ? (uint32_t)2147483520u : (uint32_t)(((uint32_t)2147483775u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147483775u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 255u))"}],
+    "guards": [{"name": "S8", "k": 0, "g": "modAt"}, {"name": "S32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "(((uint32_t)127u < (uint32_t)_v0 ? 1u : 0u) ? (uint64_t)((uint64_t)_v0 + (uint64_t)4294967040u) : (uint64_t)_v0)"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) < (uint64_t)2147483520u ? 1u : 0u) ? (uint64_t)2147483520u : (uint64_t)(((uint64_t)2147483775u < (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) ? 1u : 0u) ? (uint64_t)2147483775u : (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u))) + (uint64_t)2147483648u) & 255u))"}],
+    "guards": [{"name": "S8", "k": 0, "g": "modAt"}, {"name": "U32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs": [{"o": 0, "k": "r", "e": "_v0"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147483648u ? 1u : 0u) ? (uint32_t)2147483648u : (uint32_t)(((uint32_t)2147483903u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147483903u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 255u))"}],
+    "guards": [{"name": "U8", "k": 0, "g": "modAt"}, {"name": "S32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs": [{"o": 0, "k": "r", "e": "_v0"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) < (uint64_t)2147483648u ? 1u : 0u) ? (uint64_t)2147483648u : (uint64_t)(((uint64_t)2147483903u < (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) ? 1u : 0u) ? (uint64_t)2147483903u : (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u))) + (uint64_t)2147483648u) & 255u))"}],
+    "guards": [{"name": "U8", "k": 0, "g": "modAt"}, {"name": "U32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "(((uint32_t)32767u < (uint32_t)_v0 ? 1u : 0u) ? (uint64_t)((uint64_t)_v0 + (uint64_t)4294901760u) : (uint64_t)_v0)"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147450880u ? 1u : 0u) ? (uint32_t)2147450880u : (uint32_t)(((uint32_t)2147516415u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147516415u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 65535u))"}],
+    "guards": [{"name": "S16", "k": 0, "g": "modAt"}, {"name": "S32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "(((uint32_t)32767u < (uint32_t)_v0 ? 1u : 0u) ? (uint64_t)((uint64_t)_v0 + (uint64_t)4294901760u) : (uint64_t)_v0)"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) < (uint64_t)2147450880u ? 1u : 0u) ? (uint64_t)2147450880u : (uint64_t)(((uint64_t)2147516415u < (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) ? 1u : 0u) ? (uint64_t)2147516415u : (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u))) + (uint64_t)2147483648u) & 65535u))"}],
+    "guards": [{"name": "S16", "k": 0, "g": "modAt"}, {"name": "U32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs": [{"o": 0, "k": "r", "e": "_v0"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147483648u ? 1u : 0u) ? (uint32_t)2147483648u : (uint32_t)(((uint32_t)2147549183u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147549183u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 65535u))"}],
+    "guards": [{"name": "U16", "k": 0, "g": "modAt"}, {"name": "S32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs": [{"o": 0, "k": "r", "e": "_v0"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) < (uint64_t)2147483648u ? 1u : 0u) ? (uint64_t)2147483648u : (uint64_t)(((uint64_t)2147549183u < (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) ? 1u : 0u) ? (uint64_t)2147549183u : (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u))) + (uint64_t)2147483648u) & 65535u))"}],
+    "guards": [{"name": "U16", "k": 0, "g": "modAt"}, {"name": "U32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "(((uint32_t)2147483647u < (uint32_t)_v0 ? 1u : 0u) ? (uint64_t)((uint64_t)_v0 + (uint64_t)0u) : (uint64_t)_v0)"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)0u ? 1u : 0u) ? (uint32_t)0u : (uint32_t)(((uint32_t)4294967295u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)4294967295u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 4294967295u))"}],
+    "guards": [{"name": "S32", "k": 0, "g": "modAt"}, {"name": "S32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "(((uint32_t)2147483647u < (uint32_t)_v0 ? 1u : 0u) ? (uint64_t)((uint64_t)_v0 + (uint64_t)0u) : (uint64_t)_v0)"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) < (uint64_t)0u ? 1u : 0u) ? (uint64_t)0u : (uint64_t)(((uint64_t)4294967295u < (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) ? 1u : 0u) ? (uint64_t)4294967295u : (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u))) + (uint64_t)2147483648u) & 4294967295u))"}],
+    "guards": [{"name": "S32", "k": 0, "g": "modAt"}, {"name": "U32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs": [{"o": 0, "k": "r", "e": "_v0"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147483648u ? 1u : 0u) ? (uint64_t)2147483648u : (uint64_t)(((uint64_t)6442450943ull < (uint64_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint64_t)6442450943ull : (uint64_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 4294967295u))"}],
+    "guards": [{"name": "U32", "k": 0, "g": "modAt"}, {"name": "S32", "k": 1, "g": "modAt"}],
+    "forbid": []},
+   {"outs": [{"o": 0, "k": "r", "e": "_v0"}],
+    "need": ["SAT"],
+    "lets":
+    [{"t": "uint32_t",
+      "e":
+      "((uint32_t)(((uint64_t)(((uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) < (uint64_t)2147483648u ? 1u : 0u) ? (uint64_t)2147483648u : (uint64_t)(((uint64_t)6442450943ull < (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u) ? 1u : 0u) ? (uint64_t)6442450943ull : (uint64_t)((uint64_t){s:1} + (uint64_t)2147483648u))) + (uint64_t)2147483648u) & 4294967295u))"}],
+    "guards": [{"name": "U32", "k": 0, "g": "modAt"}, {"name": "U32", "k": 1, "g": "modAt"}],
+    "forbid": []}]},
+ {"uniform": false,
+  "op": "I2IP",
+  "cases":
+  [{"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "((uint32_t)(((uint64_t)((uint32_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) < (uint32_t)2147483520u ? 1u : 0u) ? (uint32_t)2147483520u : (uint32_t)(((uint32_t)2147483775u < (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147483775u : (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 255u)) + (uint32_t)((uint32_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147483520u ? 1u : 0u) ? (uint32_t)2147483520u : (uint32_t)(((uint32_t)2147483775u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147483775u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 255u)) * (uint32_t)256u)) + (uint64_t)((uint64_t){s:3} * (uint64_t)65536u)) & 4294967295u))"}],
+    "need": ["SAT"],
+    "lets": [],
+    "guards": [{"name": "S8", "k": 0, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "((uint32_t)(((uint64_t)((uint32_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) < (uint32_t)2147483648u ? 1u : 0u) ? (uint32_t)2147483648u : (uint32_t)(((uint32_t)2147483903u < (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147483903u : (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 255u)) + (uint32_t)((uint32_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147483648u ? 1u : 0u) ? (uint32_t)2147483648u : (uint32_t)(((uint32_t)2147483903u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147483903u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 255u)) * (uint32_t)256u)) + (uint64_t)((uint64_t){s:3} * (uint64_t)65536u)) & 4294967295u))"}],
+    "need": ["SAT"],
+    "lets": [],
+    "guards": [{"name": "U8", "k": 0, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "((uint32_t)(((uint64_t)((uint64_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) < (uint32_t)2147450880u ? 1u : 0u) ? (uint32_t)2147450880u : (uint32_t)(((uint32_t)2147516415u < (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147516415u : (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 65535u)) + (uint64_t)((uint64_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147450880u ? 1u : 0u) ? (uint32_t)2147450880u : (uint32_t)(((uint32_t)2147516415u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147516415u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 65535u)) * (uint64_t)65536u)) + (uint64_t)0u) & 4294967295u))"}],
+    "need": ["SAT"],
+    "lets": [],
+    "guards": [{"name": "S16", "k": 0, "g": "modAt"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "r",
+      "e":
+      "((uint32_t)(((uint64_t)((uint64_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) < (uint32_t)2147483648u ? 1u : 0u) ? (uint32_t)2147483648u : (uint32_t)(((uint32_t)2147549183u < (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147549183u : (uint32_t)((uint32_t){s:2} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 65535u)) + (uint64_t)((uint64_t)((uint32_t)(((uint64_t)(((uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) < (uint32_t)2147483648u ? 1u : 0u) ? (uint32_t)2147483648u : (uint32_t)(((uint32_t)2147549183u < (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u) ? 1u : 0u) ? (uint32_t)2147549183u : (uint32_t)((uint32_t){s:1} ^ (uint32_t)2147483648u))) + (uint64_t)2147483648u) & 65535u)) * (uint64_t)65536u)) + (uint64_t)0u) & 4294967295u))"}],
+    "need": ["SAT"],
+    "lets": [],
+    "guards": [{"name": "U16", "k": 0, "g": "modAt"}],
+    "forbid": []}]},
  {"uniform": true,
   "op": "POPC",
   "cases":
