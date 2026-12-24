@@ -189,6 +189,9 @@ structure MemoryParams where
   /-- Picoseconds a read holds its bank (its row's activation, the transfer and the precharge: the row
   cycle). -/
   dramBankPs : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  /-- Whether the L2 writes a store's sectors through to DRAM as it takes them (`L2.sliceStage`), the line staying
+  in it clean, rather than when it evicts the dirty line. -/
+  l2WritesThrough : Fact Bool := { value := false, kind := .inferred, source := { ref := "", loc := "" } }
   /-- Cycles an atomic or reduction spends in its L2 slice's atomic unit beyond a hit, before
   its answer leaves (`L2.atomStage`); 0 where the unit answers with the hit's latency. -/
   l2AtomicCycles : Fact Nat :=

@@ -634,6 +634,13 @@ def dramBanks : Fact Nat :=
   inferred 16 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
     "twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels" (some "A100 SXM4 40GB")
 
+/-- Stores written through the L2 to DRAM: `rwsweep.cu` on the H100 SXM, two read streams of 2 KB runs a warp
+beside a written one. With W = 2 and 4 warps an SM the writes slow the reads' rounds 20% and 37% though the
+written lines fit the L2, as the model's rounds slow only with the writes reaching DRAM (written back on
+eviction: 3039 and 3718 cycles against 3785 and 4863 measured; written through: 3244 and 4779). -/
+def l2WritesThrough : Fact Bool :=
+  inferred true "meas" "h100-sxm5/out/rwsweep.txt:4-6" "the rounds and bytes with writes on" (some "H100 SXM5")
+
 /-- A DRAM row cycle (activation to the next activation of the bank), in picoseconds: a DRAM core time,
 the same across the HBM generations. -/
 def dramBankPs : Fact Nat :=

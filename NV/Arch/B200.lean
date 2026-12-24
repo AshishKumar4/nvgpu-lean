@@ -126,7 +126,7 @@ def b200 : Params := {
     sectorBytes, lineBytes, smemBanks, smemBankBytes, mioQueueDepth, lsuInterval, addressInterval,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
     l2SliceWriteBytesPerCycle, dsmemBytesPerCycle,
-    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramBankPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
+    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramBankPs, l2WritesThrough, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
     storeRegCycles := onH200 storeRegCycles
     -- `tma.cu`'s chip-wide TMA stream from DRAM (line 16): 6.835 TB/s on the B200 and 7.134 on the B300; the model's
     -- 5.71 and 5.57 with Hopper's 16 banks a channel, 6.28 and 6.29 with 32, 6.47 with 64 and with 128 alike.

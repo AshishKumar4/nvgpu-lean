@@ -44,6 +44,7 @@ def a100_40 : Params := {
     dramBanks := inferred 8 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
       "a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM, with a 45 ns row cycle"
     dramBankPs := Hopper.dramBankPs
+    l2WritesThrough := Hopper.l2WritesThrough
     -- One thread's chain of atomic adds on a far L2 word, each address from the last result:
     -- 364 cycles a step against 317 for the same chain of strong loads (ldlat.cu).
     l2AtomicCycles := measOn 47 "a100-sxm4-40gb/out/ldlat.txt:9"
