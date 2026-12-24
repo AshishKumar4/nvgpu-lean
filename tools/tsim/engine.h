@@ -645,7 +645,7 @@ class Engine {
   void splice(Slot& s, bool ans) {
     const Event tw = s.lastTry;
     const auto& evs = s.trace->events;
-    auto barrier = [](const Event& e) { return e.req.lanes.empty() ? ~u64(0) : e.req.lanes[0].addr; };
+    auto barrier = [](const Event& e) { return !e.req || e.req->lanes.empty() ? ~u64(0) : e.req->lanes[0].addr; };
     if (!s.lastTrySynth) {
       if (ans == tw.tryWaitTrue) return;
       if (ans) {
@@ -1090,7 +1090,7 @@ class Engine {
       case Kind::mem: {
         u64 rr = in.readRelease == 0 ? p.readRelease : in.readRelease;
         u64 at = std::max(t + rr, s.lastMem);
-        auto req = std::make_shared<MReq>(MReq::of(e.req));
+        auto req = std::make_shared<MReq>(MReq::of(*e.req));
         smem[si].reserve(q, SmMem::queueOf(req->space));
         std::vector<u64> after;
         for (Loc l : vectorRegs(in.reads)) {

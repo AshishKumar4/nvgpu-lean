@@ -13,6 +13,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -150,7 +151,7 @@ struct Event {
   uint32_t m = 0;   // the warp's active lanes at issue
   uint32_t on = 0;  // those its guard lets run
   Kind kind = Kind::next;
-  Req req;          // mem
+  std::shared_ptr<const Req> req;  // mem (a pointer: most events are none, and a request is large)
   SyncKind sync = SyncKind::bar;
   // Sync operands: a barrier's id and count (0: the CTA's); an async group, a fence's scope or a proxy fence's
   // proxy; an async wait's count; a barrier's arrive or a fence's sc; an async wait's read.
@@ -174,14 +175,21 @@ struct Trace {
   std::vector<WarpTrace> warps;
 };
 
+// Reads a file whole, then its fields from memory (a recording is millions of small fields).
 class Reader {
-  FILE* f;
+  std::vector<char> buf;
+  size_t at = 0;
   [[noreturn]] void fail(const char* what) { throw std::runtime_error(std::string("trace: ") + what); }
 
  public:
-  explicit Reader(FILE* f) : f(f) {}
+  explicit Reader(FILE* f) {
+    char chunk[1 << 16];
+    for (size_t n; (n = fread(chunk, 1, sizeof chunk, f)) > 0;) buf.insert(buf.end(), chunk, chunk + n);
+  }
   void bytes(void* p, size_t n) {
-    if (fread(p, 1, n, f) != n) fail("short read");
+    if (buf.size() - at < n) fail("short read");
+    memcpy(p, buf.data() + at, n);
+    at += n;
   }
   uint8_t u8() { uint8_t v; bytes(&v, 1); return v; }
   uint16_t u16() { uint16_t v; bytes(&v, 2); return v; }
@@ -291,7 +299,7 @@ class Reader {
     if (flags & 2) e.constLine = u32();
     if (flags & 4) e.sleepNs = u32();
     switch (e.kind) {
-      case Kind::mem: e.req = req(); break;
+      case Kind::mem: e.req = std::make_shared<const Req>(req()); break;
       case Kind::async: e.async = asyncRec(); break;
       case Kind::sync:
       case Kind::collect:
