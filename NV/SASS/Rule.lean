@@ -34,8 +34,9 @@ inductive Src where
   | p (n : Nat)
   /-- The lane's predicates P0–P6 as bits 0–6 (a uniform form's UP0–UP6). -/
   | pr
-  /-- `Exec.srcLow` of 8 bits: the byte the operand selects (`.B1`–`.B3`), or its low one. -/
-  | low8 (n : Nat)
+  /-- `Exec.srcLow` of `w` bits (8, 16, 32): the byte or half the operand selects (`.B1`–`.B3`, `.H1`) in the low bits,
+  or the operand's word, nothing above cleared; of 64, the word and the next register's above it (`Exec.srcHi`). -/
+  | lowW (n w : Nat)
   /-- `Float.src` with `0x80000000`: a binary32 word, its sign modifiers (`-`, `|…|`) on the sign bit. -/
   | f (n : Nat)
   /-- `Float.src` with `0x80008000` and `Float.halves`: a packed pair of 16-bit floats, high half above, its
@@ -258,6 +259,33 @@ the two keys, the result), the result `.var (k + 3)`. -/
 def fcmpLets (f : FW) (test : String → Ex) (k : Nat) (a b : Ex) : List Ex :=
   [.or (nanF f a) (nanF f b), keyF f false a, keyF f false b, fcmpBy test (.var k) (.var (k + 1)) (.var (k + 2))]
 
+/-- The index of a 64-bit word's highest set bit (the word not 0). -/
+def msb64 (a : Ex) : Ex := .ite (.lt 0xffffffff a) (.msb (.shr a 32) + 32) (.msb (.low a 32))
+
+/-- `NV.Num.ofInt`'s rounding of an integer, of sign `neg` (1 negative) and magnitude `m` (below 2^64), to a float of
+`man` fraction bits, exponent bias `bias` and largest exponent `emax`, its word `w` bits (`Format.round`): to nearest
+even (`mode` 0), toward zero (1), down (2) or up (3); past `emax`, infinity or the largest finite as the rounding
+goes; 0 to `+0`. The bindings from `k` on, the word the last, `.var (k + 11)`. -/
+def ofIntLets (k man bias emax w : Nat) (mode neg m : Ex) : List Ex :=
+  let v (i : Nat) : Ex := .var (k + i)
+  [ msb64 m,                                                                    -- 0 e
+    .ite (.lt (v 0) (.lit man)) 0 (.sub (v 0) (.lit man)),                       -- 1 s: bits shifted out
+    .ite (.lt (v 0) (.lit man)) (.shlLow m (.sub (.lit man) (v 0)) 64) (.shrBy m (v 1)), -- 2 q: man + 1 bits
+    .ite (.lt (v 0) (.lit man)) 0 (.sub m (.shlLow (v 2) (v 1) 64)),             -- 3 rem
+    .ite (.eq (v 1) 0) 0 (.shlLow 1 (.sub (v 1) 1) 64),                          -- 4 half
+    .ite (.eq mode 0) (.and (.lt 0 (v 3)) (.or (.lt (v 4) (v 3)) (.and (.eq (v 3) (v 4)) (.and (v 2) 1))))
+      (.ite (.eq mode 1) 0 (.and (.lt 0 (v 3)) (.ite (.eq mode 2) neg (not1 neg)))),  -- 5 up
+    v 2 + v 5,                                                                   -- 6 q'
+    .eq (v 6) (.lit (2 ^ (man + 1))),                                            -- 7 carry
+    v 0 + v 7,                                                                   -- 8 E
+    .ite (v 7) 0 (.sub (v 6) (.lit (2 ^ man))),                                  -- 9 fraction
+    -- 10 the magnitude's bits: past emax, infinity unless the rounding goes toward zero
+    .ite (.lt (.lit emax) (v 8))
+      (.ite (.ite (.eq mode 0) 1 (.ite (.eq mode 1) 0 (.ite (.eq mode 2) neg (not1 neg))))
+        (.lit ((2 ^ (w - 1 - man) - 1) * 2 ^ man)) (.lit ((2 ^ (w - 1 - man) - 2) * 2 ^ man + 2 ^ man - 1)))
+      (.mul (v 8 + .lit bias) (.lit (2 ^ man)) + v 9),
+    .ite (.eq m 0) 0 (v 10 + .mul neg (.lit (2 ^ (w - 1))))]                    -- 11 the word
+
 /-- A packed pair's halves, and a pair from them. -/
 def hiH (v : Ex) : Ex := .shr v 16
 def loH (v : Ex) : Ex := .low v 16
@@ -314,6 +342,26 @@ def idpCases : List Case :=
     [("S8", true), ("U8", false)].map fun (tb, sb) =>
     { need := ["2A"], guards := [.modAt 1 half, .modAt 2 ta, .modAt 3 tb],
       outs := [.r 0 (dot ((List.range 2).map fun j => (lane (s 1) 16 sa j, lane (s 2) 8 sb (sel + j))))] })
+
+/-- `I2F`'s and `I2FP`'s cases: per destination format and integer type (`Float.format`, `Float.intType`). -/
+def i2fCases : List Case :=
+  let fmts : List (Option String × Nat × Nat × Nat × Nat) :=
+    [(some "F64", 52, 1023, 1023, 64), (some "F16", 10, 15, 15, 16), (some "BF16", 7, 127, 127, 16),
+     (none, 23, 127, 127, 32)]
+  let ints : List (Option String × Bool × Nat) :=
+    [(some "S8", true, 8), (some "U8", false, 8), (some "S16", true, 16), (some "U16", false, 16),
+     (some "U32", false, 32), (some "S64", true, 64), (some "U64", false, 64), (none, true, 32)]
+  let fmtNames := ["F64", "F16", "BF16"]
+  let intNames := ["S8", "U8", "S16", "U16", "U32", "S64", "U64"]
+  let mode : Ex := .add (.mod ["RZ"]) (.add (.mul (.mod ["RM"]) 2) (.mul (.mod ["RP"]) 3))
+  fmts.flatMap fun (fmt, man, bias, emax, w) => ints.map fun (it, signed, iw) =>
+    let v : Ex := .low (.src (.lowW 1 iw)) iw
+    let neg : Ex := if signed then .and (.shr v (iw - 1)) 1 else 0
+    let m : Ex := if signed then .ite (.var 0) (.sub (.lit (2 ^ iw)) v) v else v
+    { need := fmt.toList ++ it.toList,
+      forbid := (if fmt.isSome then [] else fmtNames) ++ (if it.isSome then [] else intNames),
+      lets := [neg, m] ++ ofIntLets 2 man bias emax w mode (.var 0) (.var 1),
+      outs := [if w == 64 then .r64 0 (.var 13) else .r 0 (.var 13)] }
 
 /-- A 32-bit integer, signed (`signed`) or not, clamped to the `w`-bit type (signed `ds` or not), as the low `w`
 bits of its two's complement (`.SAT` conversions): biased by 2^31 to compare as naturals. -/
@@ -520,7 +568,7 @@ def rules : List Rule := [
   { op := "UP2UR", uniform := false, cases := p2rCases },
   { op := "R2P", uniform := false, cases := [
       -- `R2P PR, Ra, mask`: P0–P6 under the mask take Ra's bits (`Ra.B1`–`.B3`, that byte's).
-      { outs := [.preds (s 2) (.src (.low8 1))] }] },
+      { outs := [.preds (s 2) (.src (.lowW 1 8))] }] },
   { op := "FSEL", uniform := false, cases := [
       -- `FSEL Rd, a, b, P`: a when P holds, else b, the words as the sign modifiers leave them.
       { outs := [.r 0 (.ite (p 3) (fsrc 1) (fsrc 2))] }] },
@@ -581,6 +629,11 @@ def rules : List Rule := [
         lets := [h2 1, h2 2, fl (loH (.var 0)), fl (loH (.var 1)), fl (hiH (.var 0)), fl (hiH (.var 1))] ++
           fcmpLets f (fun n => .mod [n]) 6 (.var 2) (.var 3) ++ fcmpLets f (fun n => .mod [n]) 10 (.var 4) (.var 5),
         outs := [.r 0 (packH (.ite (pbop (.var 13) (p 3)) one 0) (.ite (pbop (.var 9) (p 3)) one 0))] } },
+  -- `I2F[.F16|.BF16|.F64][.type][.RZ|.RM|.RP] Rd, Ra` and `I2FP.F32.{S32|U32}[…]` (PTX `cvt.rn.f*.s*`): an integer
+  -- (binary32 and S32 unless named; 8 and 16 bits the byte or half Ra selects, 64 the pair) rounded to the float
+  -- (`NV.Num.ofInt`), to nearest even unless named; binary16 and bfloat16 in the low half, binary64 in the pair.
+  { op := "I2F", uniform := false, cases := i2fCases },
+  { op := "I2FP", uniform := false, cases := i2fCases },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
   { op := "FLO", uniform := true, cases := [
@@ -712,7 +765,7 @@ def Ex.widthIn (ws : Array Nat) : Ex → Nat
   | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
   | .src .pr => 7
   | .src (.f _) | .src (.h2 _) => 32
-  | .src (.low8 _) => 32
+  | .src (.lowW _ w) => if w == 64 then 64 else 32
   | .lit v => max 1 (Nat.log2 v + 1)
   | .var k => ws.getD k 128
   | .add a b => max (a.widthIn ws) (b.widthIn ws) + 1
@@ -747,7 +800,7 @@ def Ex.toC (ws : Array Nat) : Ex → String
   | .src (.s n) => s!"\{s:{n}}" | .src (.t n) => s!"\{t:{n}}" | .src (.hi n) => s!"\{hi:{n}}"
   | .src (.pair n) => s!"\{pair:{n}}" | .src (.wide n) => s!"\{wide:{n}}"
   | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
-  | .src .pr => "{pr:}" | .src (.low8 n) => s!"\{low8:{n}}" | .src (.f n) => s!"\{f:{n}}"
+  | .src .pr => "{pr:}" | .src (.lowW n w) => s!"\{low:{n}:{w}}" | .src (.f n) => s!"\{f:{n}}"
   | .src (.h2 n) => s!"\{h2:{n}}"
   | .lit v => cLit v
   | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"

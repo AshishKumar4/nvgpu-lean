@@ -1247,22 +1247,6 @@ def f_dsetp(i):
             + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
-@form("I2FP")
-def f_i2fp(i):
-    # `I2FP.F32.{S32|U32}[.RZ|.RM|.RP]`: as `I2F`.
-    mods = i["mods"]
-    if mods[:1] != ["F32"] or mods[1:2] not in (["U32"], ["S32"]) or any(m not in RND_F for m in mods[2:]):
-        raise Lift(f"I2FP {mods}")
-    return f_i2f({**i, "mods": mods[1:]})
-
-
-# Conversions as PTX `cvt` (whose rounding, clamping and NaN results `NV.Num.toInt`/`ofInt` model).
-RND_I = {"TRUNC": "rzi", "FLOOR": "rmi", "CEIL": "rpi"}
-RND_F = {"RZ": "rz", "RM": "rm", "RP": "rp"}
-INTS = {"S32": ("s32", 32), "U32": ("u32", 32), "S64": ("s64", 64), "U64": ("u64", 64),
-        "S16": ("s16", 16), "U16": ("u16", 16), "S8": ("s8", 8), "U8": ("u8", 8)}
-
-
 @form("F2I")
 def f_f2i(i):
     # `F2I[.FTZ][.type][.TRUNC|.FLOOR|.CEIL][.NTZ] Rd, Ra` from binary32 (`NV.SASS.Sem`).
@@ -1344,42 +1328,6 @@ def f_f2f(i):
     if dst == "F32":
         return wr(o[0], f"({{ float _v; asm(\"{asm}\" : \"=f\"(_v) : \"{sc}\"({src})); __float_as_uint(_v); }})")
     return wr(o[0], f"({{ unsigned short _v; asm(\"{asm}\" : \"=h\"(_v) : \"{sc}\"({src})); (uint32_t)_v; }})")
-
-
-@form("I2F")
-def f_i2f(i):
-    # `I2F[.F16|.F64][.type][.RZ|.RM|.RP] Rd, Ra`: to binary32 (binary16 in the low half, binary64
-    # in the pair); a 64-bit integer from the pair Ra:Ra+1, an 8- or 16-bit one from the byte or half of Ra
-    # that it selects (`Ra.B3`, `Ra.H1`), the low one where it selects none.
-    mods = i["mods"]
-    if any(m not in RND_F and m not in INTS and m not in ("F16", "F64", "BF16") for m in mods):
-        raise Lift(f"I2F {mods}")
-    ty, w = next((INTS[m] for m in mods if m in INTS), ("s32", 32))
-    o = i["ops"]
-    word = low(o[1], w)
-    if w < 32:
-        # Extended to the 32-bit integer of the same value, which is rounded the same.
-        word = f"(uint32_t)(int32_t)(int{w}_t){word}" if ty.startswith("s") else f"(uint32_t)(uint{w}_t){word}"
-        ty, w = ty[0] + "32", 32
-    if "BF16" in mods:
-        # In software (`i2bf16`): PTX's cvt to bf16 from an integer needs sm_90.
-        mode = {"RZ": 1, "RM": 2, "RP": 3}.get(next((m for m in mods if m in RND_F), ""), 0)
-        v = f"U64({word}, {hi(o[1])})" if w == 64 else f"(uint64_t)({word})"
-        if ty.startswith("s"):
-            sv = f"(int64_t){v}" if w == 64 else f"(int64_t)(int{w}_t){v}"
-            return wr(o[0], f"({{ const int64_t _s = {sv}; i2bf16(_s < 0 ? 0ull - (uint64_t)_s : (uint64_t)_s, _s < 0, {mode}); }})")
-        return wr(o[0], f"i2bf16({v}, false, {mode})")
-    if "F16" in mods and w == 64:
-        raise Lift(f"I2F {mods}")
-    rnd = next((RND_F[m] for m in mods if m in RND_F), "rn")
-    # A 64-bit integer from the register pair.
-    src = f"U64({word}, {hi(o[1])})" if w == 64 else word
-    rc = "l" if w == 64 else "r"
-    if "F64" in mods:
-        return wr64(o[0], f"({{ double _v; asm(\"cvt.{rnd}.f64.{ty} %0, %1;\" : \"=d\"(_v) : \"{rc}\"({src})); (uint64_t)__double_as_longlong(_v); }})")
-    if "F16" in mods:
-        return wr(o[0], f"({{ unsigned short _v; asm(\"cvt.{rnd}.f16.{ty} %0, %1;\" : \"=h\"(_v) : \"{rc}\"({src})); (uint32_t)_v; }})")
-    return wr(o[0], f"({{ uint32_t _v; asm(\"cvt.{rnd}.f32.{ty} %0, %1;\" : \"=r\"(_v) : \"{rc}\"({src})); _v; }})")
 
 
 
@@ -2094,7 +2042,7 @@ def guard_holds(i, g):
     raise Lift(f"rule guard {k}")
 
 
-PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low8|f|h2|mod|mod0):([^}]*)\}")
+PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low|f|h2|mod|mod0):([^}]*)\}")
 
 
 def rule_c(i, e):
@@ -2110,8 +2058,9 @@ def rule_c(i, e):
         if k == "pr":
             flag = (lambda b: f"UP({b})") if i["op"].startswith("U") else (lambda b: f"p[{b}]")
             return "(" + " | ".join(f"({flag(b)} ? {1 << b}u : 0u)" for b in range(7)) + ")"
-        if k == "low8":
-            return low(ops[int(a)], 8)
+        if k == "low":
+            n, w = (int(x) for x in a.split(":"))
+            return f"U64({low(ops[n], 32)}, {hi(ops[n])})" if w == 64 else low(ops[n], w)
         if int(a) >= len(ops):
             # An operand the instruction lacks, read only under a modifier it lacks (`.X`'s carry in): the
             # simulator never reads it, and the C never takes the branch.

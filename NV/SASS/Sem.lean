@@ -142,7 +142,9 @@ def decodeInt (d : Dec) : Option Run :=
       | .p n => (x.p l n).map fun b => if b then 1 else 0
       | .pr => some ((List.range 7).foldl (fun acc b =>
           if (if u then x.v.getUP b else x.v.getP b l) then acc ||| (1 <<< b) else acc) 0)
-      | .low8 n => (x.low l n 8).map (·.toNat)
+      | .lowW n w =>
+        if w == 64 then do pure (toU64 (← x.low l n 32) (← srcHi x.env x.v l (x.o n))).toNat
+        else (x.low l n w).map (·.toNat)
       | .f n => (Float.src x.env x.v l 0x80000000 (x.o n)).map (·.toNat)
       | .h2 n => do
         let o := x.selecting n
@@ -688,18 +690,6 @@ def decodeFloat (d : Dec) : Option Run :=
       let (ah, al) ← pair x l 1; let (bh, bl) ← pair x l 2
       let c ← if op == "HFMA2" then (pair x l 3).map some else pure none
       wr (x.o 0) l (packed (f ah bh (c.map (·.1))) (f al bl (c.map (·.2))))
-  | "I2FP" | "I2F" =>
-    -- `I2FP.F32.S32`, `I2F[.F64|.F16][.S64|.U32…][.RP…] Rd, Ra`: integer to float. One narrower than a
-    -- register is the byte or half of it that the operand selects (`I2F.U8.RP R10, R8.B3`, as ptxas divides
-    -- two bytes on sm_100a, which read the low byte: 190 / 8 was 2; tests/diff/i2fpart.ptx).
-    let dst := (i.mods.findSome? Float.format).getD f32
-    let (signed, width) := (i.mods.findSome? Float.intType).getD (true, 32)
-    some <| d.res d.uniform fun x l => do
-      let a ← x.low l 1 width
-      let bits ← if width == 64 then (srcHi x.env x.v l (x.o 1)).map (fun h => toU64 a h |>.toNat)
-        else pure a.toNat
-      let v := NV.Num.ofInt dst r signed width bits
-      if dst == .f64 then wr64 (x.o 0) l v.toUInt64 else wr (x.o 0) l v.toUInt32
   | "F2I" =>
     -- `F2I[.FTZ][.U32|.S64…][.TRUNC|.FLOOR|.CEIL][.NTZ] Rd, Ra`: rounded, clamped (`cvt.r?i`); a
     -- signed result narrower than the register sign-extended into it (nvcc stores `(int)(short)`

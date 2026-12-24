@@ -757,6 +757,27 @@ def checkFloatRules : IO (List String) := do
             let got := vs[3]? == some 1
             if got != NV.Num.cmp fmt c ftz a b then
               out := out ++ [s!"{name} {op} ftz={ftz} {a} {b}: {got}"]
+  -- Integers to floats (`ofIntLets`, `I2F`'s) against `NV.Num.ofInt`: every format, rounding and integer width,
+  -- on edge integers and pseudo-random ones.
+  let fmts : List (String × Nat × Nat × Nat × Nat × NV.Num.Format) :=
+    [("f64", 52, 1023, 1023, 64, .f64), ("f32", 23, 127, 127, 32, .f32), ("f16", 10, 15, 15, 16, .f16),
+     ("bf16", 7, 127, 127, 16, .bf16)]
+  let modes : List (Nat × NV.Num.Rounding) := [(0, .rn), (1, .rz), (2, .rm), (3, .rp)]
+  for (name, man, bias, emax, w, fmt) in fmts do
+    for (signed, iw) in [(true, 8), (false, 8), (true, 16), (false, 16), (true, 32), (false, 32), (true, 64), (false, 64)] do
+      let vs := [0, 1, 2, 3, 2 ^ (iw - 1) - 1, 2 ^ (iw - 1), 2 ^ (iw - 1) + 1, 2 ^ iw - 1, 2 ^ iw - 2, 65519, 65520,
+        2 ^ 24 + 1, 2 ^ 24 + 3, 2 ^ 53 + 1] ++ (words32 (iw + w) 16).toList.map (·.toNat) ++
+        (words32 (iw + w + 1) 16).toList.map (fun x => x.toNat * 2 ^ 32 + x.toNat / 3)
+      for raw in vs do
+        let v := raw % 2 ^ iw
+        let neg := signed && v ≥ 2 ^ (iw - 1)
+        let m := if neg then 2 ^ iw - v else v
+        for (mode, r) in modes do
+          let lets := ofIntLets 0 man bias emax w (.lit mode) (.lit (if neg then 1 else 0)) (.lit m)
+          let vals := lets.foldl (fun vs e => vs.push ((e.compile default (fun _ => none) vs).getD 0)) (#[] : Array Nat)
+          let want := NV.Num.ofInt fmt r signed iw v
+          if vals[11]? != some want then
+            out := out ++ [s!"{name} from {if signed then "s" else "u"}{iw} {v} mode {mode}: {vals[11]?} want {want}"]
   IO.println s!"float rules: {if out.isEmpty then "ok" else s!"{out.length} failures"}"
   return out.take 20
 
