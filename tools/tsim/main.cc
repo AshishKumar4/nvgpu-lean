@@ -6,6 +6,9 @@
 //   after its warps (`NV.Core.TsimRun.machineBytes`, as `runTsim` writes it).
 //   `--counters FILE`: the last launch's counters as JSON (`NV.Core.TsimRun.countersOf`); `--machine-out FILE`:
 //   the machine after the last launch.
+//   `--set SECTION.NAME=N` (repeatable): a number of the recording's configuration changed (`config.dramBanks=32`,
+//   `params.barrierCycles=20`): what-if timing on one recording, a derived value set directly; the Lean
+//   parameters stay the source of truth.
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -17,12 +20,13 @@
 int main(int argc, char** argv) {
   bool fresh = false, machineIn = false;
   std::string countersOut, machineOut;
-  std::vector<std::string> files;
+  std::vector<std::string> files, sets;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--fresh") == 0) fresh = true;
     else if (std::strcmp(argv[i], "--machine-in") == 0) machineIn = true;
     else if (std::strcmp(argv[i], "--counters") == 0 && i + 1 < argc) countersOut = argv[++i];
     else if (std::strcmp(argv[i], "--machine-out") == 0 && i + 1 < argc) machineOut = argv[++i];
+    else if (std::strcmp(argv[i], "--set") == 0 && i + 1 < argc) sets.push_back(argv[++i]);
     else files.push_back(argv[i]);
   }
   if (files.empty()) {
@@ -39,7 +43,7 @@ int main(int argc, char** argv) {
     try {
       tsim::Reader rd(f);
       tsim::Trace t = rd.read();
-      tsim::Engine e(t);
+      tsim::Engine e(t, sets);
       if (machineIn) machine = std::make_unique<tsim::Machine>(tsim::readMachine(rd));
       else if (!machine) machine = std::make_unique<tsim::Machine>(tsim::Machine::fresh(e.p, e.lineBytes));
       fclose(f);

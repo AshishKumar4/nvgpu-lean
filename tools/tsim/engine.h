@@ -156,6 +156,8 @@ struct Slot {
   };
   std::deque<MioHeld> mioHeld;
   bool live = true, atFence = false, accessed = false, firstAccessUnfenced = false, atTryWait = false;
+  u64 clusterPhase = 0;
+  bool clusterArrived = false, atClusterWait = false;
   std::vector<u64> fenceCopies;
   u64 lastMem = 0, sbMem = 0;
   bool interlock = false;
@@ -282,6 +284,12 @@ struct St {
   u64 t = 0;
   std::vector<u64> reserved;
   std::vector<std::pair<u64, u64>> placed;  // (sm, cta slot)
+  std::vector<std::tuple<u64, u64, int>> clusterLog;  // (cluster, cycle, 1 arrival / 0 exit / -1 exit taking back an arrival)
+};
+
+// A cluster's barrier, kept by the master (Engine's ClusterBar).
+struct ClusterBar {
+  u64 arrived = 0, live = 0, phase = 0, last = 0;
 };
 
 // The machine between launches (Engine's Machine).
@@ -313,7 +321,9 @@ class Engine {
   Config cfg;
   // The launch.
   u64 gx, gy, gz, threads, nWarps, ctasPerSM, codeBase, codeLines, paramAddr, paramBytes, module, localBytes;
-  u64 csize = 1;
+  u64 cx = 1, cy = 1, cz = 1, csize = 1;
+  Directory dir;
+  std::vector<u64> phases;
   std::string kernel;
   std::vector<std::string> unqualified;
   // Per instruction: the line its code is in.
@@ -326,11 +336,27 @@ class Engine {
   std::vector<St> runs;
   u64 quantum = 1, memStart = 0;
 
-  Engine(const Trace& tr) : tr(tr), j(Json::parse(tr.json)), p(j["params"]), ap(j["params"]), cfg(j["config"]) {
+  // The recording's JSON with `sets` applied: "config.NAME=N" or "params.NAME=N", a number for a number field.
+  static Json withSets(const std::string& text, const std::vector<std::string>& sets) {
+    Json j = Json::parse(text);
+    for (auto& s : sets) {
+      auto dot = s.find('.'), eq = s.find('=');
+      if (dot == std::string::npos || eq == std::string::npos || eq < dot) throw std::runtime_error("--set " + s + ": not SECTION.NAME=N");
+      Json& sec = j.o.at(s.substr(0, dot));
+      auto it = sec.o.find(s.substr(dot + 1, eq - dot - 1));
+      if (it == sec.o.end() || it->second.type != Json::Num) throw std::runtime_error("--set " + s + ": no number field");
+      it->second.n = std::stoull(s.substr(eq + 1));
+    }
+    return j;
+  }
+
+  Engine(const Trace& tr, const std::vector<std::string>& sets = {})
+      : tr(tr), j(withSets(tr.json, sets)), p(j["params"]), ap(j["params"]), cfg(j["config"]) {
     const Json& l = j["launch"];
     gx = l["grid"][0].num(); gy = l["grid"][1].num(); gz = l["grid"][2].num();
-    u64 cx = l["cluster"][0].num(), cy = l["cluster"][1].num(), cz = l["cluster"][2].num();
+    cx = l["cluster"][0].num(); cy = l["cluster"][1].num(); cz = l["cluster"][2].num();
     csize = cx * cy * cz;
+    dir.solo = csize == 1;
     threads = l["threads"].num();
     nWarps = l["warps"].num();
     ctasPerSM = l["ctasPerSM"].num();
@@ -351,7 +377,16 @@ class Engine {
     banks = std::max<u64>(1, p.regBanks);
     rslots = std::max<u64>(1, p.reuseEntriesPerBank * p.reuseSlotsPerEntry);
     for (auto& w : tr.warps) warpOf[w.cta * nWarps + w.warp] = &w;
-    if (csize > 1) throw std::runtime_error("tsim: clusters are not ported yet");
+  }
+
+  // A CTA's cluster and its rank there (Engine's clusterOfId and placeCta's rank).
+  u64 clusterOfId(u64 id) const {
+    u64 x = id % gx, y = (id / gx) % gy, z = id / (gx * gy);
+    return x / cx + (gx / cx) * (y / cy + (gy / cy) * (z / cz));
+  }
+  u64 rankOf(u64 id) const {
+    u64 x = id % gx, y = (id / gx) % gy, z = id / (gx * gy);
+    return x % cx + cx * (y % cy + cy * (z % cz));
   }
 
   const Static& ins(u64 pc) const { return tr.code.at(pc); }
@@ -777,8 +812,8 @@ class Engine {
       std::vector<u64> cands;
       for (u64 i : sm.bySmsp[q]) {
         Slot& s = sm.slots[i];
-        if (s.atBar >= 0 || s.atFence || s.atTryWait || s.readyAt > t) {
-          if (s.atBar < 0 && !s.atFence && !s.atTryWait) wake = std::min(wake, s.readyAt);
+        if (s.atBar >= 0 || s.atFence || s.atTryWait || s.atClusterWait || s.readyAt > t) {
+          if (s.atBar < 0 && !s.atFence && !s.atTryWait && !s.atClusterWait) wake = std::min(wake, s.readyAt);
           continue;
         }
         if (const Event* e = s.current()) {
@@ -1068,7 +1103,20 @@ class Engine {
             }
             break;
           }
-          default: throw std::runtime_error("tsim: cluster barriers are not ported yet");
+          case SyncKind::clusterArrive: {
+            u64 cid = clusterOfId(s.ctaId);
+            s.clusterPhase = phases[cid];
+            s.clusterArrived = true;
+            st.clusterLog.push_back({cid, t, 1});
+            break;
+          }
+          case SyncKind::clusterWait: {
+            bool done = phases[clusterOfId(s.ctaId)] > s.clusterPhase;
+            s.atClusterWait = !done;
+            s.why = done ? Stall::wait : Stall::barrier;
+            break;
+          }
+          default: break;
         }
         break;
       }
@@ -1190,6 +1238,8 @@ class Engine {
     }
     st.c.instExecuted += 1;
     if (exited) {
+      u64 cid = clusterOfId(s.ctaId);
+      st.clusterLog.push_back({cid, t, s.clusterArrived && s.clusterPhase == phases[cid] ? -1 : 0});
       auto& bq = sm.bySmsp[q];
       bq.erase(std::remove(bq.begin(), bq.end(), pick), bq.end());
       Cta& ct = sm.ctas[ci];
@@ -1198,6 +1248,7 @@ class Engine {
         if (sm.resident == 1) sm.activeCycles += (t + 1) - std::min(t + 1, sm.activeSince);
         sm.resident -= 1;
         st.doneCtas += 1;
+        dir.remove(si, ci);
         st.c.cycles = std::max(st.c.cycles, t + 1);
         if (!st.reserved.empty()) {
           u64 id = st.reserved.front();
@@ -1251,7 +1302,15 @@ class Engine {
     };
     l2 = std::make_unique<L2Mem>(cfg, machine.l2);
     smem.clear();
-    for (u64 i = 0; i < nSms; ++i) { smem.emplace_back(cfg, i); smem.back().localBytes = localBytes; }
+    for (u64 i = 0; i < nSms; ++i) {
+      smem.emplace_back(cfg, i);
+      smem.back().localBytes = localBytes;
+      smem.back().dir = &dir;
+    }
+    std::vector<ClusterBar> clusterBars(ctaCount / csize);
+    phases.assign(clusterBars.size(), 0);
+    std::vector<std::tuple<u64, u64, u64>> releases;
+    std::vector<u64> ctasOn(nSms, 0);
     bool firstLoad = std::find(machine.modules.begin(), machine.modules.end(), module) == machine.modules.end();
     if (firstLoad) loadCode(codeBase / lineBytes, codeLines - codeBase / lineBytes);
     u64 paramLine = paramAddr / lineBytes;
@@ -1299,6 +1358,31 @@ class Engine {
         if (nextCta >= ctaCount && returned.empty()) break;
         auto freeIn = [&](u64 i) { return ctasPerSM - std::min(ctasPerSM, resident[i] + placedOn[i]); };
         auto sib = [&](u64 i) { return (i ^ 1) < nSms ? freeIn(i ^ 1) : ctasPerSM; };
+        if (csize > 1) {
+          // A cluster's CTAs together, on the GPC with the most free slots, each to its SM with the most.
+          auto room = [&](u64 g) {
+            u64 r = 0;
+            for (u64 i = gpcStart[g]; i < gpcStart[g] + gpcSize[g]; ++i) r += freeIn(i);
+            return r;
+          };
+          long bg = -1;
+          for (u64 g = 0; g < gpcSize.size(); ++g)
+            if (room(g) >= csize && (bg < 0 || room(g) > room(bg))) bg = (long)g;
+          if (bg < 0) break;
+          u64 cl = nextCta / csize, ncx = gx / cx, ncy = gy / cy;
+          u64 ox = (cl % ncx) * cx, oy = ((cl / ncx) % ncy) * cy, oz = (cl / (ncx * ncy)) * cz;
+          for (u64 r = 0; r < csize; ++r) {
+            long most = -1;
+            for (u64 i = gpcStart[bg]; i < gpcStart[bg] + gpcSize[bg]; ++i)
+              if (freeIn(i) > 0 && (most < 0 || freeIn(i) > freeIn(most))) most = (long)i;
+            if (most < 0) break;
+            placedOn[most] += 1;
+            u64 x = ox + r % cx, y = oy + (r / cx) % cy, z = oz + r / (cx * cy);
+            placements.push_back({(u64)most, x + gx * (y + gy * z)});
+          }
+          nextCta += csize;
+          continue;
+        }
         long best = -1;
         for (u64 i = 0; i < nSms; ++i) {
           if (freeIn(i) == 0) continue;
@@ -1313,9 +1397,12 @@ class Engine {
         u64 start = (u64)dispatcher.reserve(t, id < nSms * ctasPerSM ? p.ctaDispatchFirst : p.ctaDispatchLater);
         resident[si] += 1;
         placeFor.push_back({si, id, start});
+        dir.add(clusterOfId(id), rankOf(id), si, ctasOn[si]);
+        ctasOn[si] += 1;
         earliest[si] = earliest[si] ? std::min(*earliest[si], start) : start;
+        clusterBars[clusterOfId(id)].live += nWarps;
       }
-      bool busy = !answers.empty() || l2Waiting();
+      bool busy = !answers.empty() || l2Waiting() || !releases.empty();
       for (auto& e : earliest) busy = busy || e.has_value();
       if (doneCtas == ctaCount && !busy) break;
       u64 stop = t + quantum;
@@ -1330,6 +1417,25 @@ class Engine {
       // The worker's step: answers, placements, then each SM's phase A.
       for (auto& a : answers) smem[a.sm].deliverIn(a);
       answers.clear();
+      // A completed cluster phase lets its waiting warps on.
+      for (auto& [cid, phase, release] : releases) {
+        phases[cid] = phase;
+        for (u64 i = 0; i < nSms; ++i) {
+          Sm& sm = sms[i];
+          bool woke = false;
+          for (auto& q : sm.bySmsp)
+            for (u64 w : q) {
+              Slot& x = sm.slots[w];
+              if (clusterOfId(x.ctaId) == cid && x.atClusterWait) {
+                x.atClusterWait = false;
+                x.readyAt = std::max(x.readyAt, release);
+                woke = true;
+              }
+            }
+          if (woke) sm.next = std::min(sm.next, release);
+        }
+      }
+      releases.clear();
       for (auto& [si, id, start] : placeFor) placeCta(si, id, start);
       placeFor.clear();
       for (u64 i = 0; i < nSms; ++i) {
@@ -1371,6 +1477,26 @@ class Engine {
         sm.codeRefills = 0;
         sm.constMisses = 0;
       }
+      // The cluster barriers: arrivals and exits counted; a cluster whose live warps all arrived completes its phase.
+      std::vector<u64> touched;
+      for (u64 i = 0; i < nSms; ++i) {
+        for (auto& [cid, at, d] : runs[i].clusterLog) {
+          ClusterBar& cb = clusterBars[cid];
+          if (d == 1) { cb.arrived += 1; cb.last = std::max(cb.last, at); }
+          else { cb.live -= 1; if (d == -1) cb.arrived -= 1; cb.last = std::max(cb.last, at); }
+          touched.push_back(cid);
+        }
+        runs[i].clusterLog.clear();
+      }
+      for (u64 cid : touched) {
+        ClusterBar& cb = clusterBars[cid];
+        if (cb.arrived > 0 && cb.arrived >= cb.live) {
+          u64 release = std::max(cb.last + p.clusterBarrierCycles, stop);
+          cb.arrived = 0;
+          cb.phase += 1;
+          releases.push_back({cid, cb.phase, release});
+        }
+      }
       u64 cap = p.codeSharedLinesPerKCycle * (stop - t), ccap = p.constSharedLinesPerKCycle * (stop - t);
       for (u64 i = 0; i < nSms; ++i) {
         u64 g = gpcOf(i);
@@ -1389,6 +1515,7 @@ class Engine {
       std::optional<u64> next;
       for (auto& e : earliest)
         if (e) next = next ? std::min(*next, *e) : *e;
+      for (auto& r : releases) next = next ? std::min(*next, std::get<2>(r)) : std::get<2>(r);
       if (!l2Waiting() && doneCtas < ctaCount) {
         if (!next) {
           if (nextCta >= ctaCount && returned.empty()) throw std::runtime_error("deadlock at cycle " + std::to_string(t));

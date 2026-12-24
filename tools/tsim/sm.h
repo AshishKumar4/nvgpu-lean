@@ -119,9 +119,33 @@ struct MBarWord {
   }
 };
 
+// Where the CTAs of clusters run (Memory.Directory): (cluster, rank) -> (sm, cta), and back. Without clusters
+// (`solo`) each CTA is its own cluster of one.
+struct Directory {
+  std::map<std::pair<u64, u64>, std::pair<u64, u64>> slot, rank;
+  bool solo = true;
+  void add(u64 cluster, u64 r, u64 sm, u64 cta) {
+    if (solo) return;
+    slot[{cluster, r}] = {sm, cta};
+    rank[{sm, cta}] = {cluster, r};
+  }
+  void remove(u64 sm, u64 cta) {
+    auto it = rank.find({sm, cta});
+    if (it != rank.end()) slot.erase(it->second);
+  }
+};
+
+// A cluster request's part: its SM and CTA, its lanes, and the part as a request at offsets in that CTA's window.
+struct ClusterPart {
+  u64 sm, cta;
+  uint32_t lanes;
+  std::shared_ptr<MReq> req;
+};
+
 struct SmMem {
   const Config& c;
   u64 sm;
+  const Directory* dir = nullptr;
   u64 localBytes = 0;
   std::vector<ReqState> reqs;
   std::vector<u64> freeReqs, delivered;
@@ -499,21 +523,39 @@ struct SmMem {
         pushBank(t, id, o.cta, req->mask, key, req);
         break;
       }
+      case Space::sharedCluster: {
+        auto parts = clusterParts(o.cta, *req, Space::shared, false);
+        reqs[id].parts = parts.size();
+        reqs[id].toOrder = parts.size() + 1;
+        passed(id);
+        if (parts.empty()) pushDone(t, id);
+        for (size_t i = 0; i < parts.size(); ++i) {
+          Key pkey{sm, id, i};
+          if (parts[i].sm == sm) pushBank(t, id, parts[i].cta, parts[i].lanes, pkey, parts[i].req);
+          else pushSend(t, pkey, parts[i].req, parts[i].sm, parts[i].cta, parts[i].lanes);
+        }
+        break;
+      }
       case Space::tmem: {
         // The SM's own tensor memory; a CTA pair's peer's (past 2^24) is reached over the network.
         bool own = false, peer = false;
         auto look = [&](u64 a) { (a < (u64(1) << 24) ? own : peer) = true; };
         if (!req->wide.empty()) for (u64 a : req->wide) look(a);
         else for (int l = 0; l < 32; ++l) if (req->has(l)) look(req->addr[l]);
-        if (peer) throw std::runtime_error("tsim: a CTA pair's tensor memory is not ported yet");
-        u64 n = own ? 1 : 0;
+        if (peer && !req->wide.empty()) throw std::runtime_error("tsim: a wide request to a CTA pair's tensor memory");
+        auto parts = peer ? clusterParts(o.cta, *req, Space::tmem, true) : std::vector<ClusterPart>{};
+        u64 n = parts.size() + (own ? 1 : 0);
         reqs[id].parts = n;
         reqs[id].toOrder = n + 1;
         passed(id);
         if (n == 0) pushDone(t, id);
-        else {
+        if (own) {
           SmEv e; e.kind = SmEv::tmem; e.req = id;
           push(t + c.tmemLatency, std::move(e));
+        }
+        for (size_t i = 0; i < parts.size(); ++i) {
+          if (parts[i].sm == sm) throw std::runtime_error("tcgen05: a CTA pair on one SM");
+          pushSend(t, Key{sm, id, i}, parts[i].req, parts[i].sm, parts[i].cta, parts[i].lanes);
         }
         break;
       }
@@ -530,6 +572,96 @@ struct SmMem {
       reqs[id].toOrder += 1;
       pushBank(t, id, o.cta, part->mask, Key{sm, id, 1000}, part);
     }
+  }
+
+  // clusterParts: a shared::cluster (or a CTA pair's tensor-memory) request split by the CTA each lane names.
+  std::vector<ClusterPart> clusterParts(u64 cta, const MReq& req, Space space, bool tmemPeer) const {
+    std::pair<u64, u64> cl{0, 0};
+    if (!dir->solo) {
+      auto it = dir->rank.find({sm, cta});
+      if (it == dir->rank.end()) throw std::runtime_error("shared::cluster access from a CTA with no cluster rank");
+      cl = it->second;
+    }
+    std::vector<std::pair<u64, uint32_t>> groups;
+    for (int l = 0; l < 32; ++l) {
+      if (!req.has(l)) continue;
+      u64 a = req.addr[l];
+      if (tmemPeer) { if (a < (u64(1) << 24)) continue; a -= u64(1) << 24; }
+      u64 k = clusterRank(a);
+      bool found = false;
+      for (auto& g : groups)
+        if (g.first == k) { g.second |= 1u << l; found = true; break; }
+      if (!found) groups.push_back({k, 1u << l});
+    }
+    std::vector<ClusterPart> out;
+    for (auto& [k, lanes] : groups) {
+      std::pair<u64, u64> where;
+      if (dir->solo) {
+        if (k != 0) throw std::runtime_error("shared::cluster access to a rank not in the cluster");
+        where = {sm, cta};
+      } else {
+        auto it = dir->slot.find({cl.first, k});
+        if (it == dir->slot.end()) throw std::runtime_error("shared::cluster access to a rank not in the cluster");
+        where = it->second;
+      }
+      auto part = std::make_shared<MReq>(req);
+      part->space = space;
+      part->mask = lanes;
+      part->wide.clear();
+      for (int l = 0; l < 32; ++l)
+        if (lanes >> l & 1) {
+          u64 a = req.addr[l];
+          if (tmemPeer) a -= u64(1) << 24;
+          part->addr[l] = clusterOffset(a);
+        }
+      part->sharedMask = 0;
+      out.push_back({where.first, where.second, lanes, part});
+    }
+    return out;
+  }
+
+  void pushSend(u64 t, Key key, std::shared_ptr<MReq> part, u64 to, u64 cta, uint32_t lanes) {
+    auto p = std::make_shared<PeerReq>();
+    p->key = key; p->req = *part; p->to = to; p->cta = cta;
+    for (int l = 0; l < 32; ++l)
+      if (lanes >> l & 1) p->lanes.push_back((uint8_t)l);
+    SmEv e; e.kind = SmEv::send; e.peer = p;
+    push(t, std::move(e));
+  }
+
+  static uint32_t maskOf(const std::vector<uint8_t>& lanes) {
+    uint32_t m = 0;
+    for (uint8_t l : lanes) m |= 1u << l;
+    return m;
+  }
+
+  void sendStage(u64 t, const PeerReq& x) {
+    u64 bytes = pairTensor(x.req) ? 0 : x.lanes.size() * x.req.bytes;
+    u64 last = take(SmRes::dsOut, t, bytes).second;
+    counters.dsmemBytes += bytes;
+    passed(x.key.req);
+    Msg m;
+    m.kind = Msg::peer;
+    m.p = x;
+    send(last, std::move(m));
+  }
+
+  void remoteStage(u64 t, const PeerReq& x) {
+    if (x.req.space == Space::tmem) {
+      Msg m;
+      m.kind = Msg::peerAnswer; m.key = x.key; m.nResp = x.req.returns() ? x.lanes.size() : 0; m.pair = true;
+      send(t + c.tmemLatency, std::move(m));
+      return;
+    }
+    uint32_t lanes = maskOf(x.lanes);
+    auto [w, cost, conflicts] = bankCost(x.req, lanes);
+    u64 last = pairTensor(x.req) ? take(SmRes::tensor, t, (w - conflicts) * c.wavefrontCycles).second
+                                 : take(SmRes::data, t, cost).second;
+    countBank(w, conflicts);
+    performShared(t, x.cta, x.req, lanes);
+    Msg m;
+    m.kind = Msg::peerAnswer; m.key = x.key; m.nResp = x.req.returns() ? x.lanes.size() : 0; m.pair = pairTensor(x.req);
+    send(last, std::move(m));
   }
 
   void dispatch(u64 t) {
@@ -808,8 +940,18 @@ struct SmMem {
         for (u64 w : x.waiters) complete(w, ready);
         return;
       }
-      default:
-        throw std::runtime_error("tsim: SM-to-SM messages are not ported yet");
+      case Msg::peer: {
+        SmEv e; e.kind = SmEv::remote; e.peer = std::make_shared<PeerReq>(msg.p);
+        push(t, std::move(e));
+        return;
+      }
+      case Msg::peerAnswer: {
+        const ReqState& r = reqs[msg.key.req];
+        u64 l = take(SmRes::dsIn, t, pairTensor(*r.req) ? 0 : msg.nResp * r.req->bytes).second;
+        complete(msg.key.req, l + c.backShared);
+        return;
+      }
+      default: throw std::runtime_error("a line request delivered to an SM");
     }
   }
 
@@ -851,6 +993,8 @@ struct SmMem {
         case SmEv::bank: bankStage(at, e.req, e.cta, e.lanes, e.key, e.r); break;
         case SmEv::dataShare: take(SmRes::data, at, e.cycles); break;
         case SmEv::tmem: passed(e.req); complete(e.req, at); break;
+        case SmEv::send: sendStage(at, *e.peer); break;
+        case SmEv::remote: remoteStage(at, *e.peer); break;
         case SmEv::tryWaitEnd: tryWaitEnd(at, e.cta, e.addr, e.req, e.deadline); break;
         case SmEv::arrive: arriveStage(at, *e.msg); break;
         case SmEv::done: out.push_back(finish(at, e.req)); break;
