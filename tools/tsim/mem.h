@@ -114,7 +114,10 @@ struct MReq {
       for (auto& l : r.lanes) m.wide.push_back(l.addr);
       return m;
     }
-    if (r.size > 32 || r.sharedSize > 32) throw std::runtime_error("tsim: a request of more than 32 lanes");
+    if (r.size > 32 || r.sharedSize > 32)
+      throw std::runtime_error("tsim: a request of more than 32 lanes (space " + std::to_string((int)r.space) + ", op " +
+                               std::to_string((int)r.op) + ", " + std::to_string(r.size) + " lanes of " +
+                               std::to_string(r.bytes) + " bytes, shared part " + std::to_string(r.sharedSize) + ")");
     for (auto& l : r.lanes) { m.mask |= 1u << l.lane; m.addr[l.lane] = l.addr; }
     for (auto& l : r.sharedPart) { m.sharedMask |= 1u << l.lane; m.sharedAddr[l.lane] = l.addr; }
     return m;
