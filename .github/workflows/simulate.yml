@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: simulate
+  group: simulate-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   item:
