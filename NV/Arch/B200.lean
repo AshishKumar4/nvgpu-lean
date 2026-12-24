@@ -126,7 +126,7 @@ def b200 : Params := {
     sectorBytes, lineBytes, smemBanks, smemBankBytes, mioQueueDepth, lsuInterval, addressInterval,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
     l2SliceWriteBytesPerCycle, dsmemBytesPerCycle,
-    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramBanks, dramBankPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
+    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramBanks, dramBankPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
     storeRegCycles := onH200 storeRegCycles
     -- `l2tma.cu` (calibration-e83e389072c9), every CTA streaming its own L2-resident window through the TMA at
     -- 1965 MHz. One CTA, and 19, each SM at its own path's rate: 204 GB/s an SM, where the H200's 107 gave
@@ -185,6 +185,12 @@ def b200 : Params := {
       ""
     dramStreamBytesPerSec := measOn 7311000000000 ""
       ""
+    -- `dram.cu`'s copy, 361.0 µs for 2 GiB by events (a few µs of it the launch's); with 50 thousandths of refresh the
+    -- model's 360.8 µs at 1000 ps, 352.5 µs at 500.
+    dramTurnaroundPs := inferred 1000 "meas" "b200/out/dram.txt:4" "the copy's best of five by events"
+    -- `dram.cu`'s read, 167.7 µs a GiB by events (a few µs of it the launch's); the model's 155.3 µs at the
+    -- channels' full rate, 174.3 µs at 50.
+    dramRefreshPermille := inferred 25 "meas" "b200/out/dram.txt:2" "the read's best of five by events, less ~3 µs of launch"
     dramChannels := inferred 120 "meas" ""
       "" }
   tensor := {

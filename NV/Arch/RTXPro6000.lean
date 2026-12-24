@@ -57,6 +57,7 @@ def rtxPro6000 : Params := {
       ""
     dramTurnaroundPs := onPart "H100 SXM5" Hopper.dramTurnaroundPs
     -- GDDR7's banks unmeasured: a read waits on none.
+    dramRefreshPermille := inferred 0 "meas" "" "GDDR7's refresh unmeasured"
     dramBanks := inferred 0 "meas" "" "GDDR7's banks unmeasured: a read waits on no bank"
     dramBankPs := Hopper.dramBankPs
     sectorBytes := Hopper.sectorBytes

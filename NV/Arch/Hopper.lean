@@ -619,8 +619,14 @@ def l2LatencyFixedPermille : Fact Nat :=
     (some "GH200")
 
 def dramTurnaroundPs : Fact Nat :=
-  inferred 1000 "meas-h100" ""
-    ""
+  inferred 300 "meas" "h100-sxm5/out/dram.ncu.csv"
+    "dram.cu's copy profiled at 731.3 µs for 2 GiB; with the refresh's share, the model's 738.8 µs at 500 ps and 719.0 µs at 0"
+    (some "H100 SXM5")
+
+/-- The share of an HBM3 channel's time its refresh takes, in thousandths: `dram.cu`'s reads (every SM streaming
+1 GiB), profiled on the H100 SXM at 342.4 µs, the model's 328.2 µs at the channels' full rate and 346.4 µs at 50. -/
+def dramRefreshPermille : Fact Nat :=
+  inferred 39 "meas" "h100-sxm5/out/dram.ncu.csv" "the read's gpu__time_duration, 342.4 µs a GiB" (some "H100 SXM5")
 
 /-- The banks of a 64-bit HBM3 channel a read waits on (`L2.chanStage`): two 32-bit pseudo-channels, each the
 eight the A100's 64-bit HBM2 pseudo-channel takes. -/

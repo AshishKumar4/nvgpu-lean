@@ -35,7 +35,11 @@ def a100_40 : Params := {
       ""
     l2LatencyRefMHz := inferred 1410 "a100-whitepaper" "Table 4: boost clock 1410 MHz"
       ""
-    dramTurnaroundPs := onPart "H100 SXM5" Hopper.dramTurnaroundPs
+    -- `dram.cu`'s copy profiled at 1558.4 µs for 2 GiB; with 50 thousandths of refresh the model's 1536.6 µs at
+    -- 1000 ps holds within 2%.
+    dramTurnaroundPs := inferred 1000 "meas" "a100-sxm4-40gb/out/dram.ncu.csv" "the copy's gpu__time_duration"
+    -- `dram.cu`'s read profiled at 744.3 µs a GiB; the model's 702.0 µs at the channels' full rate, 737.4 µs at 50.
+    dramRefreshPermille := measOn 60 "a100-sxm4-40gb/out/dram.ncu.csv" "the read's gpu__time_duration"
     -- loadsweep.cu's rounds of eight 512-byte loads a warp (`dramBankPs`'s fit): a 64-bit HBM2 pseudo-channel.
     dramBanks := inferred 8 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
       "a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM, with a 45 ns row cycle"
