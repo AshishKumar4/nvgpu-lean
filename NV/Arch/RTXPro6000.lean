@@ -60,6 +60,7 @@ def rtxPro6000 : Params := {
     dramRefreshPermille := inferred 0 "meas" "" "GDDR7's refresh unmeasured"
     dramBanks := inferred 0 "meas" "" "GDDR7's banks unmeasured: a read waits on no bank"
     dramBankPs := Hopper.dramBankPs
+    l2WholeLinesBack := Hopper.l2WholeLinesBack
     sectorBytes := Hopper.sectorBytes
     lineBytes := Hopper.lineBytes
     l1SmemBytes, smemCarveoutsKB, smemLatency, l1HitLatency

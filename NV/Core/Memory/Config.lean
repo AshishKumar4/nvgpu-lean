@@ -85,6 +85,8 @@ structure Config where
   /-- Reads of a line homed in the far partition leave a copy in the reader's partition, which
   serves later reads there; writes go to the home slice. -/
   farCopies : Bool
+  /-- `MemoryParams.l2WholeLinesBack`. -/
+  wholeLinesBack : Bool := false
   l2Sets : Nat
   l2Ways : Nat
   channels : Nat
@@ -207,6 +209,7 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     slices
     partitions := max m.l2Partitions.value 1
     farCopies := m.l2FarCopiesNear.value
+    wholeLinesBack := m.l2WholeLinesBack.value
     l2Sets := m.l2Bytes.value / slices / line / max m.l2Ways.value 1
     l2Ways := m.l2Ways.value
     channels

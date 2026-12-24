@@ -36,7 +36,7 @@ def h100 : Params := {
     l2FarHitLatency, mioQueueDepth, lsuInterval, addressInterval, storeRegCycles,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
     l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle,
-    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs
+    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs, l2WholeLinesBack
     xbarBytesPerCycle := onH200 xbarBytesPerCycle
     xbarWriteBytesPerCycle, xbarRedBytesPerCycle, gpcLinkBytesPerCycle
     l2NearHitLatency := onH200 l2NearHitLatency

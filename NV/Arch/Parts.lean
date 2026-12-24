@@ -75,6 +75,8 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with mem := { p.mem with dramRefreshPermille := { p.mem.dramRefreshPermille with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_BANKS") then
     p := { p with mem := { p.mem with dramBanks := { p.mem.dramBanks with value := c } } }
+  if let some c := (← nat "NVGPU_LEAN_L2_WHOLE_BACK") then
+    p := { p with mem := { p.mem with l2WholeLinesBack := { p.mem.l2WholeLinesBack with value := c != 0 } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_BANK_PS") then
     p := { p with mem := { p.mem with dramBankPs := { p.mem.dramBankPs with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_LATENCY") then

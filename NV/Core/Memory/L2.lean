@@ -468,6 +468,12 @@ private def sliceStage (m : L2Mem) (t id : Nat) : Except String L2Mem := do
     m := { m with counters := { m.counters with l2WriteSectors := m.counters.l2WriteSectors + n },
                   sliceSectors := m.sliceSectors.modify x.slice (· + n) }
     m := (m.fillL2 sLast x.slice x.line x.sectors true).dropCopies x
+    -- A line written whole goes back to DRAM now and stays clean (`Config.wholeLinesBack`).
+    if c.wholeLinesBack then
+      let full := (1 <<< (c.lineBytes / c.sectorBytes)) - 1
+      let (tags, whole) := m.l2[x.slice]!.takeFullDirty x.line full
+      if whole then
+        m := { m with l2 := m.l2.set! x.slice tags }.writeBack sLast (some (x.line, full))
   | _ =>
     let miss := x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors
     -- Sectors on their way: arriving at `pready`, or with a read still queued for its channel.
