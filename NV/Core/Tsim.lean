@@ -268,12 +268,15 @@ def file (json : Json) (statics : Array ByteArray) (warps : Array (Nat × Nat ×
 
 /-! ## Another clock -/
 
-/-- `n` bytes from `h`, all of them (a read may return fewer). -/
-private partial def readExact (h : IO.FS.Handle) (n : Nat) (acc : ByteArray := ByteArray.empty) : IO ByteArray := do
-  if acc.size ≥ n then return acc
-  let b ← h.read (n - acc.size).toUSize
-  if b.isEmpty then throw (IO.userError s!"tsim recording: {n} bytes expected, {acc.size} read")
-  readExact h n (acc ++ b)
+/-- `n` bytes from `h`, all of them (a read may return fewer; each that returns any brings one byte at least). -/
+private def readExact (h : IO.FS.Handle) (n : Nat) : IO ByteArray := do
+  let mut acc := ByteArray.empty
+  for _ in [0:n] do
+    if acc.size ≥ n then break
+    let b ← h.read (n - acc.size).toUSize
+    if b.isEmpty then throw (IO.userError s!"tsim recording: {n} bytes expected, {acc.size} read")
+    acc := acc ++ b
+  return acc
 
 /-- The recording `src` as part `p` (its clock, its facts) would have timed it, written to `dst`: its configuration
 and parameters derived again (`Memory.Config.forLaunch`, `params`) for the launch's shared-memory demand and
