@@ -9,6 +9,7 @@
 //   `--set SECTION.NAME=N` (repeatable): a number of the recording's configuration changed (`config.dramBanks=32`,
 //   `params.barrierCycles=20`, `timing.FFMA.latency=5`): what-if timing on one recording, a derived value set directly; the Lean
 //   parameters stay the source of truth.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -58,6 +59,24 @@ int main(int argc, char** argv) {
       if (getenv("TSIM_PROFILE"))
         fprintf(stderr, "tsim: read %.1f s, setup %.1f s, run %.1f s (phase A %.1f s over %llu quanta, %u threads)\n",
                 readSec, setupSec - readSec, since() - setupSec, e.phaseASec, (unsigned long long)e.quanta, tsim::poolSize());
+      // The tail: CTAs per SM, and the SMs that finish last with their CTA counts and last CTAs' starts.
+      if (getenv("TSIM_PROFILE")) {
+        std::vector<size_t> order(e.sms.size());
+        for (size_t k = 0; k < order.size(); ++k) order[k] = k;
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return e.sms[a].lastExit > e.sms[b].lastExit; });
+        unsigned long long lo = ~0ull, hi = 0, sum = 0;
+        for (auto& sm : e.sms) { lo = std::min<unsigned long long>(lo, sm.placed); hi = std::max<unsigned long long>(hi, sm.placed); sum += sm.placed; }
+        fprintf(stderr, "tsim: CTAs an SM %llu min, %.2f avg, %llu max; last to finish (SM: CTAs, last start, end):", lo,
+                (double)sum / std::max<size_t>(e.sms.size(), 1), hi);
+        for (size_t k = 0; k < std::min<size_t>(8, order.size()); ++k) {
+          auto& sm = e.sms[order[k]];
+          fprintf(stderr, " %zu: %llu, %llu, %llu;", order[k], (unsigned long long)sm.placed,
+                  (unsigned long long)sm.lastStart, (unsigned long long)sm.lastExit);
+        }
+        auto& first = e.sms[order.back()];
+        fprintf(stderr, " first to finish %zu: %llu, %llu, %llu\n", order.back(), (unsigned long long)first.placed,
+                (unsigned long long)first.lastStart, (unsigned long long)first.lastExit);
+      }
       fputs(tsim::report(i, e.kernel, c).c_str(), stdout);
       if (i + 1 == files.size() && !countersOut.empty()) {
         FILE* o = fopen(countersOut.c_str(), "w");

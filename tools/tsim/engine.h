@@ -251,6 +251,7 @@ struct Sm {
   std::vector<u64> stealCarry;
   std::vector<std::optional<u64>> last;
   u64 resident = 0, activeCycles = 0, activeSince = 0, placed = 0;
+  u64 lastStart = 0, lastExit = 0;  // its last CTA's start and its last CTA's end (`TSIM_PROFILE`)
   std::vector<CodeLevel> code;
   u64 codeRefills = 0, codeShared = 1000, constMisses = 0, constShared = 1000;
   std::unordered_map<u64, u64> codeReady, codeReqs;
@@ -506,6 +507,7 @@ class Engine {
     if (sm.resident == 0) sm.activeSince = start;
     sm.resident += 1;
     sm.placed += 1;
+    sm.lastStart = std::max(sm.lastStart, start);
     sm.next = std::min(sm.next, start);
   }
 
@@ -1347,6 +1349,7 @@ class Engine {
       if (ct.live == 0) {
         if (sm.resident == 1) sm.activeCycles += (t + 1) - std::min(t + 1, sm.activeSince);
         sm.resident -= 1;
+        sm.lastExit = std::max(sm.lastExit, t + 1);
         st.doneCtas += 1;
         st.exited.push_back(ci);
         st.c.cycles = std::max(st.c.cycles, t + 1);
