@@ -147,6 +147,14 @@ struct Tags {
     ws[v] = w;
     return true;
   }
+  u64 dirtyOf(u64 line) const {
+    auto [s, i] = find(line);
+    return i < 0 ? 0 : set[s][i].dirty;
+  }
+  void clean(u64 line) {
+    auto [s, i] = find(line);
+    if (i >= 0) set[s][i].dirty = 0;
+  }
   void invalidate(u64 line, u64 mask) {
     auto [s, i] = find(line);
     if (i < 0) return;

@@ -62,6 +62,11 @@ struct L2Mem {
   std::unordered_map<u64, std::vector<u64>> codeDram;
   std::vector<u64> sliceSectors;
   std::map<u64, u64> gpcBytes;
+  // Per slice, under Config::dirtyLines: its dirty lines with the number of the write that made each dirty, and
+  // those in the order they became dirty.
+  std::vector<std::unordered_map<u64, u64>> dirtyAt;
+  std::vector<std::deque<std::pair<u64, u64>>> dirtyQ;
+  u64 dirtySeq = 0;
 
   u64 atomBase() const { return c.slices; }
   u64 chanBase() const { return 2 * c.slices; }
@@ -85,6 +90,8 @@ struct L2Mem {
     chanTurn.resize(c.channels);
     chanArmed.assign(c.channels, false);
     sliceSectors.assign(c.slices, 0);
+    dirtyAt.resize(c.slices);
+    dirtyQ.resize(c.slices);
   }
 
   MemCounters countersNow() const {
@@ -163,9 +170,27 @@ struct L2Mem {
   }
 
   void fillL2(u64 t, u64 s, u64 line, u64 mask, bool write) {
+    bool wasDirty = l2[s].dirtyOf(line) != 0;
     u64 vl = 0, vd = 0;
     bool ev = l2[s].fill(line, mask, write, vl, vd);
     writeBack(t, ev, vl, vd);
+    if (c.dirtyLines == 0) return;
+    if (ev && vd != 0) dirtyAt[s].erase(vl);
+    if (write && !wasDirty) {
+      u64 q = dirtySeq++;
+      dirtyAt[s][line] = q;
+      dirtyQ[s].push_back({line, q});
+    }
+    for (size_t n = dirtyQ[s].size(); n > 0 && dirtyAt[s].size() > c.dirtyLines; --n) {
+      auto [l, q] = dirtyQ[s].front();
+      dirtyQ[s].pop_front();
+      auto it = dirtyAt[s].find(l);
+      if (it == dirtyAt[s].end() || it->second != q) continue;
+      u64 d = l2[s].dirtyOf(l);
+      l2[s].clean(l);
+      dirtyAt[s].erase(it);
+      writeBack(t, true, l, d);
+    }
   }
 
   static constexpr u64 queuedFill = 1000000000000000ull;

@@ -1477,7 +1477,10 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         | _ => pure ()
       if let some a := asked then
         let key := tkey s.env.ctx
-        let (cta, wi, count, evs) := (tsimEvs.get? key).getD (ctaLinear s.env.ctx, s.env.ctx.warp, 0, ByteArray.empty)
+        -- Taken out of the map before it grows, so the warp's bytes are appended in place, not copied each issue.
+        let entry := tsimEvs.get? key
+        tsimEvs := tsimEvs.erase key
+        let (cta, wi, count, evs) := entry.getD (ctaLinear s.env.ctx, s.env.ctx.warp, 0, ByteArray.empty)
         -- A tensor copy's map, as memory holds it now (`AsyncUnit.startOne` reads a cached one alike).
         let desc : Option (Array UInt32) := match a with
           | .async (.tensor tc) =>

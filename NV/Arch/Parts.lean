@@ -36,6 +36,7 @@ held-out cell.
   `mem.tpcLinkBytesPerCycle`, `mem.l2SliceBytesPerCycle`.
 - `NVGPU_LEAN_PAIR_RT`: `tensor.pairRoundTrip`.
 - `NVGPU_LEAN_TCGEN05_COPY`: `tensor.tcgen05CopyCycles`, a `tcgen05.cp`'s cycles on its path into tensor memory.
+- `NVGPU_LEAN_L2_DIRTY`: `mem.l2DirtyLines`, the dirty lines a slice keeps before writing its oldest back.
 - `NVGPU_LEAN_DRAM_LATENCY`, `NVGPU_LEAN_L2_FIXED`: `mem.dramLatency` (cycles) and
   `mem.l2LatencyFixedPermille` (the share of an L2 hit's latency that is time, not cycles): what part of a
   kernel's memory latency stays fixed in nanoseconds as its SM clock moves.
@@ -77,6 +78,8 @@ def sweepOverrides (p : Params) : IO Params := do
     p := { p with mem := { p.mem with dramBanks := { p.mem.dramBanks with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_BANK_PS") then
     p := { p with mem := { p.mem with dramBankPs := { p.mem.dramBankPs with value := c } } }
+  if let some c := (← nat "NVGPU_LEAN_L2_DIRTY") then
+    p := { p with mem := { p.mem with l2DirtyLines := { p.mem.l2DirtyLines with value := c } } }
   if let some c := (← nat "NVGPU_LEAN_DRAM_LATENCY") then
     p := { p with mem := { p.mem with dramLatency := { p.mem.dramLatency with value := c } } }
   if let some f := (← nat "NVGPU_LEAN_L2_FIXED") then
