@@ -1247,27 +1247,6 @@ def f_dsetp(i):
             + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
-@form("F2I")
-def f_f2i(i):
-    # `F2I[.FTZ][.type][.TRUNC|.FLOOR|.CEIL][.NTZ] Rd, Ra` from binary32 (`NV.SASS.Sem`).
-    mods = i["mods"]
-    if "F64" in mods or any(m not in RND_I and m not in INTS and m not in ("FTZ", "NTZ") for m in mods):
-        raise Lift(f"F2I {mods}")
-    ty, w = next((INTS[m] for m in mods if m in INTS), ("s32", 32))
-    rnd = next((RND_I[m] for m in mods if m in RND_I), "rni")
-    ftz = ".ftz" if "FTZ" in mods else ""
-    o = i["ops"]
-    if w == 16:
-        # Clamped to the 16-bit type, then sign- or zero-extended to the register.
-        ext = "(uint32_t)(int32_t)(int16_t)_v" if ty == "s16" else "(uint32_t)_v"
-        return wr(o[0], f"({{ unsigned short _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=h\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); {ext}; }})")
-    if w == 64:
-        return wr64(o[0], f"({{ uint64_t _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=l\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); _v; }})")
-    if w < 32:
-        raise Lift(f"F2I {mods}")
-    return wr(o[0], f"({{ uint32_t _v; asm(\"cvt.{rnd}{ftz}.{ty}.f32 %0, %1;\" : \"=r\"(_v) : \"f\"(__uint_as_float({fsrc(o[1])}))); _v; }})")
-
-
 @form("FRND")
 def f_frnd(i):
     # `FRND[.TRUNC|.FLOOR|.CEIL][.FTZ][.F64] Rd, a`: a rounded to an integral value (PTX
@@ -2042,7 +2021,7 @@ def guard_holds(i, g):
     raise Lift(f"rule guard {k}")
 
 
-PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low|f|h2|mod|mod0):([^}]*)\}")
+PLACE = re.compile(r"\{(s|t|hi|pair|wide|p|pr|low|f|h2|d|mod|mod0):([^}]*)\}")
 
 
 def rule_c(i, e):
@@ -2066,7 +2045,8 @@ def rule_c(i, e):
             # simulator never reads it, and the C never takes the branch.
             return "false" if k == "p" else "0u"
         o = ops[int(a)]
-        return {"s": val, "t": valN, "hi": hi, "pair": val64, "wide": val64w, "p": pred, "f": fsrc, "h2": hpair}[k](o)
+        return {"s": val, "t": valN, "hi": hi, "pair": val64, "wide": val64w, "p": pred, "f": fsrc, "h2": hpair,
+                "d": lambda x: f"(uint64_t)__double_as_longlong({dsrc(x)})"}[k](o)
     return PLACE.sub(fill, e)
 
 

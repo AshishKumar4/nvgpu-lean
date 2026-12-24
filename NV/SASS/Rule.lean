@@ -42,6 +42,9 @@ inductive Src where
   /-- `Float.src` with `0x80008000` and `Float.halves`: a packed pair of 16-bit floats, high half above, its
   sign modifiers on each half and its `.H0_H0`/`.H1_H1`/`.H1` selection applied. -/
   | h2 (n : Nat)
+  /-- `Float.src64`: a binary64 word (a register pair, an immediate's pattern, a constant pair), its sign modifiers
+  on bit 63. -/
+  | d (n : Nat)
   deriving Repr, BEq, Inhabited
 
 /-- An expression's value: a natural number (`Ex.eval`). -/
@@ -286,6 +289,42 @@ def ofIntLets (k man bias emax w : Nat) (mode neg m : Ex) : List Ex :=
       (.mul (v 8 + .lit bias) (.lit (2 ^ man)) + v 9),
     .ite (.eq m 0) 0 (v 10 + .mul neg (.lit (2 ^ (w - 1))))]                    -- 11 the word
 
+/-- `NV.Num.toInt`: a float word `a` (`man` fraction bits, `ebits` exponent bits, `w` bits; its subnormals zero
+when `ftz`) rounded to an integer (to nearest even, `mode` 0; toward zero 1; down 2; up 3) and clamped to the
+`width`-bit type, signed or not; NaN to 0, or (`nanHigh`) to 2^(width-1). A signed result narrower than 32 bits
+sign-extended to 32. The bindings from `k` on, the result the last, `.var (k + 17)`. -/
+def toIntLets (k man ebits w width : Nat) (signed nanHigh : Bool) (mode ftz a : Ex) : List Ex :=
+  let v (i : Nat) : Ex := .var (k + i)
+  let bias := 2 ^ (ebits - 1) - 1
+  let emax := 2 ^ ebits - 1
+  let lo : Nat := if signed then 2 ^ (width - 1) else 0
+  let hi : Nat := if signed then 2 ^ (width - 1) - 1 else 2 ^ width - 1
+  [ .shr a (w - 1),                                                               -- 0 n
+    .low (.shr a man) ebits,                                                      -- 1 E
+    .low a man,                                                                   -- 2 F
+    .and (.eq (v 1) (.lit emax)) (.lt 0 (v 2)),                                   -- 3 NaN
+    .and (.eq (v 1) (.lit emax)) (.eq (v 2) 0),                                   -- 4 infinity
+    .ite (.eq (v 1) 0) (.ite ftz 0 (v 2)) (v 2 + .lit (2 ^ man)),                 -- 5 m
+    .ite (.eq (v 1) 0) 1 (v 1),                                                   -- 6 E, a subnormal's 1
+    not1 (.lt (v 6) (.lit (bias + man))),                                         -- 7 an integer already
+    .ite (v 7) (.sub (v 6) (.lit (bias + man))) 0,                                -- 8 left shift
+    .ite (v 7) 0 (.ite (.lt 64 (.sub (.lit (bias + man)) (v 6))) 64 (.sub (.lit (bias + man)) (v 6))), -- 9 right
+    .and (v 7) (.lt 63 (v 8)),                                                    -- 10 past 2^64
+    .ite (v 7) (.shlLow (v 5) (.ite (v 10) 0 (v 8)) 128) (.shrBy (v 5) (v 9)),    -- 11 q
+    .ite (v 7) 0 (.sub (v 5) (.shlLow (v 11) (v 9) 128)),                         -- 12 rem
+    .ite (.eq (v 9) 0) 0 (.shlLow 1 (.sub (v 9) 1) 128),                          -- 13 half
+    .ite (.eq mode 0) (.and (.lt 0 (v 12)) (.or (.lt (v 13) (v 12)) (.and (.eq (v 12) (v 13)) (.and (v 11) 1))))
+      (.ite (.eq mode 1) 0 (.and (.lt 0 (v 12)) (.ite (.eq mode 2) (v 0) (not1 (v 0))))),  -- 14 up
+    v 11 + v 14,                                                                  -- 15 magnitude
+    .ite (v 3) (.lit (if nanHigh then 2 ^ (width - 1) else 0)) <|                 -- 16 the clamped integer
+      .ite (.or (v 4) (v 10)) (.ite (v 0) (.lit lo) (.lit hi)) <|
+      .ite (v 0)
+        (if signed then .ite (.lt (.lit (2 ^ (width - 1))) (v 15)) (.lit lo) (.low (.sub (.lit (2 ^ width)) (v 15)) width)
+         else 0)
+        (.ite (.lt (.lit hi) (v 15)) (.lit hi) (v 15)),
+    if signed && width < 32 then .ite (.lt (.lit (2 ^ (width - 1) - 1)) (v 16)) (v 16 + .lit (2 ^ 32 - 2 ^ width)) (v 16)
+    else v 16]                                                                    -- 17
+
 /-- A packed pair's halves, and a pair from them. -/
 def hiH (v : Ex) : Ex := .shr v 16
 def loH (v : Ex) : Ex := .low v 16
@@ -342,6 +381,22 @@ def idpCases : List Case :=
     [("S8", true), ("U8", false)].map fun (tb, sb) =>
     { need := ["2A"], guards := [.modAt 1 half, .modAt 2 ta, .modAt 3 tb],
       outs := [.r 0 (dot ((List.range 2).map fun j => (lane (s 1) 16 sa j, lane (s 2) 8 sb (sel + j))))] })
+
+/-- `F2I[.FTZ][.F64][.type][.TRUNC|.FLOOR|.CEIL] Rd, Ra` (PTX `cvt.r?i`): binary32 (or binary64, a pair) rounded and
+clamped to the integer type (S32 unless named), to nearest even unless named; 64 bits to the pair. -/
+def f2iCases : List Case :=
+  let ints : List (Option String × Bool × Nat) :=
+    [(some "S8", true, 8), (some "U8", false, 8), (some "S16", true, 16), (some "U16", false, 16),
+     (some "U32", false, 32), (some "S64", true, 64), (some "U64", false, 64), (none, true, 32)]
+  let intNames := ["S8", "U8", "S16", "U16", "U32", "S64", "U64"]
+  let mode : Ex := .ite (.mod ["RZ", "TRUNC"]) 1 (.ite (.mod ["RM", "FLOOR"]) 2 (.ite (.mod ["RP", "CEIL"]) 3 0))
+  [true, false].flatMap fun f64 => ints.map fun (it, signed, width) =>
+    let (man, ebits, w, a, ftz) : Nat × Nat × Nat × Ex × Ex :=
+      if f64 then (52, 11, 64, .src (.d 1), 0) else (23, 8, 32, fsrc 1, .mod ["FTZ"])
+    { need := (if f64 then ["F64"] else []) ++ it.toList,
+      forbid := (if f64 then [] else ["F64"]) ++ (if it.isSome then [] else intNames),
+      lets := toIntLets 0 man ebits w width signed (f64 || width == 64) mode ftz a,
+      outs := [if width == 64 then .r64 0 (.var 17) else .r 0 (.var 17)] }
 
 /-- `I2F`'s and `I2FP`'s cases: per destination format and integer type (`Float.format`, `Float.intType`). -/
 def i2fCases : List Case :=
@@ -633,6 +688,7 @@ def rules : List Rule := [
   -- (binary32 and S32 unless named; 8 and 16 bits the byte or half Ra selects, 64 the pair) rounded to the float
   -- (`NV.Num.ofInt`), to nearest even unless named; binary16 and bfloat16 in the low half, binary64 in the pair.
   { op := "I2F", uniform := false, cases := i2fCases },
+  { op := "F2I", uniform := false, cases := f2iCases },
   { op := "I2FP", uniform := false, cases := i2fCases },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
@@ -765,6 +821,7 @@ def Ex.widthIn (ws : Array Nat) : Ex → Nat
   | .src (.p _) | .mod _ | .mod0 _ | .lt _ _ | .eq _ _ => 1
   | .src .pr => 7
   | .src (.f _) | .src (.h2 _) => 32
+  | .src (.d _) => 64
   | .src (.lowW _ w) => if w == 64 then 64 else 32
   | .lit v => max 1 (Nat.log2 v + 1)
   | .var k => ws.getD k 128
@@ -801,7 +858,7 @@ def Ex.toC (ws : Array Nat) : Ex → String
   | .src (.pair n) => s!"\{pair:{n}}" | .src (.wide n) => s!"\{wide:{n}}"
   | .src (.p n) => s!"(\{p:{n}} ? 1u : 0u)"
   | .src .pr => "{pr:}" | .src (.lowW n w) => s!"\{low:{n}:{w}}" | .src (.f n) => s!"\{f:{n}}"
-  | .src (.h2 n) => s!"\{h2:{n}}"
+  | .src (.h2 n) => s!"\{h2:{n}}" | .src (.d n) => s!"\{d:{n}}"
   | .lit v => cLit v
   | .mod ns => s!"(\{mod:{",".intercalate ns}} ? 1u : 0u)"
   | .mod0 n => s!"(\{mod0:{n}} ? 1u : 0u)"

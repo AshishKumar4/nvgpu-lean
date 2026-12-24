@@ -778,6 +778,29 @@ def checkFloatRules : IO (List String) := do
           let want := NV.Num.ofInt fmt r signed iw v
           if vals[11]? != some want then
             out := out ++ [s!"{name} from {if signed then "s" else "u"}{iw} {v} mode {mode}: {vals[11]?} want {want}"]
+  -- Floats to integers (`toIntLets`, `F2I`'s) against `NV.Num.toInt`: binary32 and binary64 words near the
+  -- integer types' bounds and ties, specials and pseudo-random words; every width, rounding and `.FTZ`.
+  let f32s : List Nat := [0, 0x80000000, 1, 0x80000001, 0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000, 0x3f000000,
+    0x3fc00000, 0x40200000, 0xbf000000, 0xbfc00000, 0x3f800000, 0x4effffff, 0x4f000000, 0x4f7fffff, 0x4f800000,
+    0xcf000000, 0xcf000001, 0x5effffff, 0x5f000000, 0x5f800000, 0xdf000000, 0x46fffe00, 0x47000000, 0x477fff00,
+    0x477fff80, 0x43000000, 0x437f0000, 0x437f8000, 0xc3000000, 0xc3008000, 0x00400000] ++
+    (words32 811 24).toList.map (·.toNat)
+  let f64s : List Nat := [0, 2 ^ 63, 1, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0x3fe0000000000000,
+    0x3ff8000000000000, 0xbfe8000000000000, 0x41dfffffffc00000, 0x41e0000000000000, 0x41efffffffe00000,
+    0x43dfffffffffffff, 0x43e0000000000000, 0xc3e0000000000000, 0x43efffffffffffff, 0x43f0000000000000] ++
+    ((words32 812 24).toList.zip (words32 813 24).toList).map fun (h, l) => h.toNat * 2 ^ 32 + l.toNat
+  for (f64, ws) in [(false, f32s), (true, f64s)] do
+    let (man, ebits, w, fmt) : Nat × Nat × Nat × NV.Num.Format := if f64 then (52, 11, 64, .f64) else (23, 8, 32, .f32)
+    for (signed, width) in [(true, 8), (false, 8), (true, 16), (false, 16), (true, 32), (false, 32), (true, 64), (false, 64)] do
+      for a in ws do
+        for (mode, r) in modes do
+          for ftz in (if f64 then [false] else [false, true]) do
+            let lets := toIntLets 0 man ebits w width signed (f64 || width == 64) (.lit mode) (.lit (if ftz then 1 else 0)) (.lit a)
+            let vals := lets.foldl (fun vs e => vs.push ((e.compile default (fun _ => none) vs).getD 0)) (#[] : Array Nat)
+            let v := NV.Num.toInt fmt r signed width ftz a
+            let want := if signed && width < 32 && v ≥ 2 ^ (width - 1) then v + 2 ^ 32 - 2 ^ width else v
+            if vals[17]? != some want then
+              out := out ++ [s!"{if f64 then "f64" else "f32"} {a} to {if signed then "s" else "u"}{width} mode {mode} ftz {ftz}: {vals[17]?} want {want}"]
   IO.println s!"float rules: {if out.isEmpty then "ok" else s!"{out.length} failures"}"
   return out.take 20
 

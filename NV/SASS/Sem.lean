@@ -146,6 +146,7 @@ def decodeInt (d : Dec) : Option Run :=
         if w == 64 then do pure (toU64 (← x.low l n 32) (← srcHi x.env x.v l (x.o n))).toNat
         else (x.low l n w).map (·.toNat)
       | .f n => (Float.src x.env x.v l 0x80000000 (x.o n)).map (·.toNat)
+      | .d n => (Float.src64 x.env x.v l (x.o n)).map (·.toNat)
       | .h2 n => do
         let o := x.selecting n
         let (h, lo) ← Float.halves o (← Float.src x.env x.v l 0x80008000 o)
@@ -690,17 +691,6 @@ def decodeFloat (d : Dec) : Option Run :=
       let (ah, al) ← pair x l 1; let (bh, bl) ← pair x l 2
       let c ← if op == "HFMA2" then (pair x l 3).map some else pure none
       wr (x.o 0) l (packed (f ah bh (c.map (·.1))) (f al bl (c.map (·.2))))
-  | "F2I" =>
-    -- `F2I[.FTZ][.U32|.S64…][.TRUNC|.FLOOR|.CEIL][.NTZ] Rd, Ra`: rounded, clamped (`cvt.r?i`); a
-    -- signed result narrower than the register sign-extended into it (nvcc stores `(int)(short)`
-    -- of an `F2I.S16` as it is).
-    let srcF := if i.hasMod "F64" then NV.Num.Format.f64 else f32
-    let (signed, width) := (i.mods.findSome? Float.intType).getD (true, 32)
-    some <| d.res d.uniform fun x l => do
-      let a ← if srcF == .f64 then f64 x l 1 else fs x l 1
-      let v := NV.Num.toInt srcF r signed width ftz a
-      let v := if signed && width < 32 && v ≥ 2 ^ (width - 1) then v + 2 ^ 32 - 2 ^ width else v
-      if width == 64 then wr64 (x.o 0) l v.toUInt64 else wr (x.o 0) l v.toUInt32
   | "F2IP" =>
     -- `F2IP.{S8|U8|S16|U16}.F32[.TRUNC|.FLOOR|.CEIL].NTZ Rd, a, b, c`: a and b converted as
     -- `F2I` does (saturating to the narrow type), packed as `I2IP` packs: b in the low bits, a
