@@ -644,6 +644,18 @@ class Engine {
         pc += 1;
         continue;
       }
+      // Other unguarded work on the way (YIELD, a counter's IMAD): issued as recorded instances of it issue, a
+      // register result if it writes one; the wait's predicate no longer stands once it is overwritten.
+      static const std::set<std::string> stops = {"BRX", "JMP", "JMX", "CALL", "RET", "EXIT", "BAR", "SYNCS", "BSYNC",
+                                                  "WARPSYNC", "BSSY", "BREAK", "MEMBAR", "FENCE", "ERRBAR"};
+      if (in.hasTiming && in.pipe != pipeLsu && in.guard < 0 && !stops.count(in.opcode)) {
+        ev.kind = in.writes.empty() ? Kind::next : Kind::reg;
+        for (Loc l : in.writes)
+          if (l == pred) pred = 0xFFFF;
+        out.push_back(ev);
+        pc += 1;
+        continue;
+      }
       break;
     }
     throw std::runtime_error("tsim: a try_wait's spin at code index " + std::to_string(tw.pc) +
