@@ -21,7 +21,8 @@ PY
 must="h100:axpy h100:reduce a100-40:axpy a100-40:reduce b300:axpy b300:reduce"
 tracked="h100:gemm_tma_wgmma h100:welford h100:mma_sync h100:control h100:skipbranch h100:barred h100:barwg h100:popc_hist
   h100:special h100:v8 h100:min3 a100-40:welford a100-40:mma_sync a100-40:barred b200:fence_copies b200:tcgen05_gemm
-  b300:tcgen05_gemm b300:welford b300:barred h100:reduce_grid"
+  b300:tcgen05_gemm b300:welford b300:barred h100:cluster_dsmem h100:tma_multicast b200:tcgen05_pair b200:tcgen05_ws
+  h100:reduce_grid"
 fail=0
 for case in ${TSIM_CASES:-$must $tracked}; do
   gpu=${case%%:*}; f=${case#*:}
