@@ -42,7 +42,9 @@ jobs:
         env:
           ONLY: ${{ matrix.item.only }}
           SWEEP: ${{ matrix.item.env || '' }}
-        run: lake build calibrate > /dev/null && env $SWEEP lake exe calibrate --simulate --only "$ONLY" | tee simulate.txt
+        run: |
+          lake build calibrate > build.log 2>&1 || { grep -A12 '^error' build.log | head -60; exit 1; }
+          env $SWEEP lake exe calibrate --simulate --only "$ONLY" | tee simulate.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

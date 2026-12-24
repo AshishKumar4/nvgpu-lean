@@ -390,9 +390,9 @@ def bwStreamCase (part : String) : Case :=
       let ns := (Array.range ctas).map fun i => r[2 * i]!
       return (ctas * perCta).toFloat / (ns.foldl max 0).toFloat / 1000 }
 
-/-- `dram.cu` (`measurements/<dir>/out/dram.txt`, lines 2-4): every SM full (4 CTAs of 512 threads an SM),
-grid-stride `ld.global.cs` reads of a 1 GiB array, `st.global.cs` writes of one, and a copy of one into
-another; the host's best of five launches by events, milliseconds (the launch's own overhead in them: a few
+/-- `dram.cu` (`measurements/<dir>/out/dram.txt`): every SM full (4 CTAs of 512 threads an SM),
+grid-stride `ld.global.cs` reads of a 1 GiB array, `st.global.cs` writes of one, a copy of one into
+another and the sum of two into a third (lines 2-5); the host's best of five launches by events, milliseconds (the launch's own overhead in them: a few
 microseconds of about 170 to 750). DRAM's sustained rate by mix: the
 reads' and writes' turns (`dramTurnaroundPs`) and the rate the channels keep (`dramBytesPerSec`). -/
 def dramCases (dir part : String) (sms mhz : Nat) : List Case :=
@@ -401,7 +401,8 @@ def dramCases (dir part : String) (sms mhz : Nat) : List Case :=
   let n := (1 <<< 30) / 16
   [("read", 2, "_Z2rdPK5uint4mPS_", [a, n, resultBase.toNat], 1),
    ("write", 3, "_Z2wrP5uint4m", [c, n], 2),
-   ("copy", 4, "_Z2cpPK5uint4PS_m", [a, c, n], 2)].map fun (key, line, kname, args, arrays) =>
+   ("copy", 4, "_Z2cpPK5uint4PS_m", [a, c, n], 2),
+   ("add", 5, "_Z3addPK5uint4S1_PS_m", [a, a + (1 <<< 30), a + (2 <<< 30), n], 3)].map fun (key, line, kname, args, arrays) =>
     { out := s!"measurements/{dir}/out/dram.txt:{line}", key, bench := "dram", part, clockMHz := some mhz,
       tolerance := 0.1
       run := fun p ks => do
@@ -1715,7 +1716,7 @@ def usage : String :=
 /-- Whether an `--only` part selects the case: its location contains it, or, for a part ending in `$`, ends
 with the rest (`b300/out/mem.txt:1$` is line 1 alone, not 10 too). -/
 def selects (c : Case) (t : String) : Bool :=
-  if t.endsWith "$" then c.out.endsWith (t.dropRight 1).toString else (c.out.splitOn t).length > 1
+  if t.endsWith "$" then c.out.endsWith (String.ofList t.toList.dropLast) else (c.out.splitOn t).length > 1
 
 def main (args : List String) : IO UInt32 := do
   if let ["--launch-cost", part, csv] := args then return ← launchCost part csv
