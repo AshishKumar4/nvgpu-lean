@@ -323,6 +323,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2LatencyFixedPermille` | 0 | inferred | engine | `meas-gh200`  |  |
 | `mem.l2LatencyRefMHz` | 2617 | inferred | engine | `rtxpro-whitepaper` Table 1: boost clock 2617 MHz (workstation) |  |
 | `mem.dramTurnaroundPs` | 1000 | inferred | engine | `meas-h100`  |  |
+| `mem.dramBanks` | 0 | inferred | engine | `meas`  | GDDR7's banks unmeasured: a read waits on no bank |
+| `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 
 ## Tensor cores (per SM per cycle, dense)
 

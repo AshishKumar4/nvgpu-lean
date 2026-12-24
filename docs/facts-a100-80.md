@@ -255,7 +255,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2Partitions` | 2 | documented | engine | `a100-whitepaper` p. 35: the L2 cache is divided into two partitions |  |
 | `mem.l2NearHitLatency` | 168 | measured | engine | `meas` a100-sxm4-40gb/out/l2hist.txt:1 |  |
 | `mem.l2FarHitLatency` | 314 | measured | engine | `meas` a100-sxm4-40gb/out/l2hist.txt:1 |  |
-| `mem.dramLatency` | 466 | published (A100 PCIe) | engine | `luo2024` Table IV: global memory 466.3 cycles |  |
+| `mem.dramLatency` | 535 | inferred | engine | `meas` a100-sxm4-40gb/out/loadlat.txt:1 | the probe's 584 cycles a load alone |
 | `mem.dramBusBits` | 5120 | measured | derivation input | `meas`  |  |
 | `mem.dramClockMHz` | 1593 | measured | derivation input | `meas`  |  |
 | `mem.dramBytesPerSec` | 2039000000000 | documented | engine | `a100-datasheet-80` p. 1: HBM2e, 2039 GB/s (SXM) |  |
@@ -289,6 +289,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2LatencyFixedPermille` | 0 | inferred | engine | `meas-gh200`  |  |
 | `mem.l2LatencyRefMHz` | 1410 | inferred | engine | `a100-whitepaper` Table 4: boost clock 1410 MHz |  |
 | `mem.dramTurnaroundPs` | 1000 | inferred | engine | `meas-h100`  |  |
+| `mem.dramBanks` | 8 | inferred | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM, with a 45 ns row cycle |
+| `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 
 ## Tensor cores (per SM per cycle, dense)
 
