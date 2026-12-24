@@ -3,6 +3,8 @@
 // network ports. No data: what an issue asked of memory is in the recording. Shared memory keeps only its
 // mbarrier words, which a held `try_wait` reads.
 #pragma once
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <optional>
@@ -804,7 +806,19 @@ struct SmMem {
       for (int l = 0; l < 32; ++l)
         if (lanes >> l & 1) {
           u64& w = mbar[{cta, r.addr[l]}];
-          w = MBarWord::apply(r, w);
+          try {
+            w = MBarWord::apply(r, w);
+          } catch (const std::exception& e) {
+            char buf[256];
+            snprintf(buf, sizeof buf, " (cycle %llu, SM %llu, CTA index %llu, barrier at %#llx, op %u a=%u b=%u c=%u, word %#llx)",
+                     (unsigned long long)t, (unsigned long long)sm, (unsigned long long)cta, (unsigned long long)r.addr[l],
+                     (unsigned)r.sub, r.a, r.b, r.c, (unsigned long long)w);
+            throw std::runtime_error(e.what() + std::string(buf));
+          }
+          if (getenv("TSIM_TRACE_MBAR"))
+            fprintf(stderr, "mbar cycle %llu SM %llu CTA %llu at %#llx op %u a=%u b=%u -> %#llx\n", (unsigned long long)t,
+                    (unsigned long long)sm, (unsigned long long)cta, (unsigned long long)r.addr[l], (unsigned)r.sub, r.a, r.b,
+                    (unsigned long long)w);
         }
     if (r.writes() && !held.empty())
       for (int l = 0; l < 32; ++l) {
