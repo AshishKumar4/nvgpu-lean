@@ -16,8 +16,9 @@ operations expanded as the async units time them). tsim decides only when things
   the engine and compares the two reports (`tsim check: identical`); `NVGPU_LEAN_TSIM_KEEP=DIR` keeps the
   recordings. `validation/heldout/run.sh` takes `TSIM=1`, `TSIM_CHECK=1`, `TSIM_KEEP=DIR`.
 - `tsim --set config.NAME=N --set params.NAME=N --set timing.OPCODE.FIELD=N ...` times one recording with a
-  configuration number or an opcode's timing (`latency`, `interval`, `readRelease`, `lateRead`, `holds`) changed: a
-  what-if in minutes, against the hour of a timed run. A change that holds is then made in the Lean parameters, where it
+  configuration number or an opcode's timing (`latency`, `interval`, `readRelease`, `lateRead`, `holds`) changed
+  (`config.NAME=+N` or `=-N` moves a configuration number from the recording's): a what-if in minutes, against the
+  hour of a timed run. A change that holds is then made in the Lean parameters, where it
   belongs.
 - Each quantum's per-SM phase, and the decoding of a recording's warps, run on `TSIM_THREADS` threads (default: the
   machine's). The SMs of a quantum touch only their own state there, as the engine's workers do, so the count does

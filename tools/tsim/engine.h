@@ -369,7 +369,13 @@ class Engine {
         it = sec.o.emplace(name, v).first;
       }
       if (it->second.type != Json::Num) throw std::runtime_error("--set " + s + ": not a number field");
-      it->second.n = std::stoull(s.substr(eq + 1));
+      // `=N` sets the number; `=+N` and `=-N` move it (a recording's derived value, its base unknown to the caller).
+      std::string v = s.substr(eq + 1);
+      if (!v.empty() && (v[0] == '+' || v[0] == '-')) {
+        long long d = std::stoll(v);
+        if (d < 0 && (unsigned long long)-d > it->second.n) throw std::runtime_error("--set " + s + ": below 0");
+        it->second.n = (uint64_t)((long long)it->second.n + d);
+      } else it->second.n = std::stoull(v);
     }
     return j;
   }
