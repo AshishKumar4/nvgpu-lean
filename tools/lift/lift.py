@@ -2285,6 +2285,8 @@ def guard_holds(i, g):
         return (mods[0] if mods else "") in g["names"]
     if k == "noMods":
         return not mods
+    if k == "modAt":
+        return g["k"] < len(mods) and mods[g["k"]] == g["name"]
     raise Lift(f"rule guard {k}")
 
 

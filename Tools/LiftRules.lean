@@ -18,6 +18,7 @@ def guardJson (g : Guard) : Json :=
   | .operands n => o "operands" [("n", toJson n)]
   | .modAny ns => o "modAny" [("names", toJson ns)]
   | .mod0In ns => o "mod0In" [("names", toJson ns)]
+  | .modAt k n => o "modAt" [("k", toJson k), ("name", toJson n)]
   | .noMods => o "noMods" []
 
 def caseJson (c : Case) : Json := Id.run do

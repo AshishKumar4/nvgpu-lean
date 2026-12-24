@@ -108,6 +108,8 @@ inductive Guard where
   | modAny (names : List String)
   /-- The instruction's first modifier is one of these. -/
   | mod0In (names : List String)
+  /-- The instruction's modifier at position `k` is `name`. -/
+  | modAt (k : Nat) (name : String)
   /-- The instruction has no modifiers. -/
   | noMods
   deriving Repr, BEq, Inhabited
@@ -187,6 +189,18 @@ def mnmxCases : List Case :=
       guards := if preds then [.pt 1 false, .pt 2 false] else [.isPred 1 false],
       lets := [.ite (.eq (p (3 + k)) (lt32 (not1 (.mod ["U32"])) (s (1 + k)) (s (2 + k)))) (s (1 + k)) (s (2 + k))],
       outs := [.r 0 (.ite (.and (.mod ["RELU"]) (.lt 0x7fffffff (.var 0))) 0 (.var 0))] }
+
+/-- A 32-bit integer, signed (`signed`) or not, clamped to the `w`-bit type (signed `ds` or not), as the low `w`
+bits of its two's complement (`.SAT` conversions): biased by 2^31 to compare as naturals. -/
+def clampTo (signed ds : Bool) (w : Nat) (a : Ex) : Ex :=
+  let b : Ex := if signed then .xor a 0x80000000 else a + .lit (2 ^ 31)
+  let lo : Nat := if ds then 2 ^ 31 - 2 ^ (w - 1) else 2 ^ 31
+  let hi : Nat := if ds then 2 ^ 31 + 2 ^ (w - 1) - 1 else 2 ^ 31 + 2 ^ w - 1
+  .low (.ite (.lt b (.lit lo)) (.lit lo) (.ite (.lt (.lit hi) b) (.lit hi) b) + .lit (2 ^ 31)) w
+
+/-- The narrow integer types by modifier. -/
+def narrowTypes : List (String × Bool × Nat) :=
+  [("S8", true, 8), ("U8", false, 8), ("S16", true, 16), ("U16", false, 16), ("S32", true, 32), ("U32", false, 32)]
 
 def rules : List Rule := [
   { op := "MOV", uniform := true, cases := [
@@ -340,6 +354,21 @@ def rules : List Rule := [
           .ite (.lt x y) (.sub y x) (.sub x y),
         outs := [.r 0 (.ite (.mod ["ACC"]) (s 3 + .var 0 + .var 1 + .var 2 + .var 3)
           (.var 0 + .mul (.var 1) (.lit (2 ^ 8)) + .mul (.var 2) (.lit (2 ^ 16)) + .mul (.var 3) (.lit (2 ^ 24))))] }] },
+  { op := "I2I", uniform := false, cases :=
+      -- `I2I.{S8|U8|S16|U16}.{S32|U32}.SAT Rd, a` (PTX `cvt.sat`): a clamped to the narrow type, then extended
+      -- to 32 bits by its sign.
+      narrowTypes.flatMap fun (d, ds, dw) => [("S32", true), ("U32", false)].map fun (src, ss) =>
+        { need := ["SAT"], guards := [.modAt 0 d, .modAt 1 src],
+          lets := [clampTo ss ds dw (s 1)],
+          outs := [.r 0 (if ds then .ite (.lt (.lit (2 ^ (dw - 1) - 1)) (.var 0)) (.var 0 + .lit (2 ^ 32 - 2 ^ dw)) (.var 0)
+                         else .var 0)] } },
+  { op := "I2IP", uniform := false, cases :=
+      -- `I2IP.{S8|U8|S16|U16}.S32.SAT Rd, a, b, c` (PTX `cvt.pack.sat`): a and b clamped to the narrow type, b in
+      -- the low bits and a above it, the rest of the word c's low bits (no c for 16-bit types).
+      (narrowTypes.filter (·.2.2 ≤ 16)).map fun (d, ds, dw) =>
+        { need := ["SAT"], guards := [.modAt 0 d],
+          outs := [.r 0 (.low (clampTo true ds dw (s 2) + .mul (clampTo true ds dw (s 1)) (.lit (2 ^ dw)) +
+            (if dw == 16 then 0 else .mul (s 3) (.lit (2 ^ (2 * dw))))) 32)] } },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
   { op := "FLO", uniform := true, cases := [
@@ -371,6 +400,7 @@ def Guard.holds (i : Instr) : Guard → Bool
   | .operands n => i.operands.size == n
   | .modAny names => names.any i.hasMod
   | .mod0In names => names.contains (i.mods[0]?.getD "")
+  | .modAt k name => i.mods[k]? == some name
   | .noMods => i.mods.isEmpty
 
 def Case.fits (c : Case) (i : Instr) : Bool :=

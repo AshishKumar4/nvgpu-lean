@@ -229,39 +229,6 @@ def decodeInt (d : Dec) : Option Run :=
       wr (x.o 0) l (NV.PTX.Sem.Int.dp2a (signed 2) (signed 3) (i.hasMod "HI") (← x.s l 1).toUInt64
         (← x.s l 2).toUInt64 (← x.s l 3).toUInt64).toUInt32)
     else none
-  | "I2IP" =>
-    -- `I2IP.{S8|U8|S16|U16}.S32.SAT Rd, a, b, c` (PTX `cvt.pack.sat`, §9.7.10.24): a and b clamped
-    -- to the narrow type, b in the low bits and a above it, the rest of the word c's low bits (no
-    -- c for 16-bit types).
-    match i.mods[0]?.bind Float.intType with
-    | some (ds, dw) =>
-      if !i.hasMod "SAT" || dw > 16 then none else
-      some (res fun x l => do
-        let lo : Int := if ds then -(2 ^ (dw - 1) : Nat) else 0
-        let hi : Int := if ds then (2 ^ (dw - 1) - 1 : Nat) else (2 ^ dw - 1 : Nat)
-        let cv (v : UInt32) : UInt32 :=
-          let w := max lo (min hi v.toInt32.toInt)
-          if w < 0 then (0 : UInt32) - (-w).toNat.toUInt32 else w.toNat.toUInt32
-        let a ← x.s l 1; let b ← x.s l 2
-        let c ← if dw == 16 then pure 0 else x.s l 3
-        let mask : UInt32 := (1 <<< dw.toUInt32) - 1
-        wr (x.o 0) l ((cv b &&& mask) ||| ((cv a &&& mask) <<< dw.toUInt32) |||
-          (if dw == 16 then 0 else c <<< (2 * dw).toUInt32)))
-    | none => none
-  | "I2I" =>
-    -- `I2I.{S8|U8|S16|U16}.{S32|U32}.SAT Rd, a`: a clamped to the narrow type, then extended to
-    -- 32 bits by its sign (PTX `cvt.sat`).
-    match i.mods[0]?.bind Float.intType, i.mods[1]?.bind Float.intType with
-    | some (ds, dw), some (ss, 32) =>
-      if !i.hasMod "SAT" then none else
-      let lo : Int := if ds then -(2 ^ (dw - 1) : Nat) else 0
-      let hi : Int := if ds then (2 ^ (dw - 1) - 1 : Nat) else (2 ^ dw - 1 : Nat)
-      some (res fun x l => do
-        let a ← x.s l 1
-        let v : Int := if ss then a.toInt32.toInt else a.toNat
-        let v := max lo (min hi v)
-        wr (x.o 0) l (if v < 0 then (0 : UInt32) - (-v).toNat.toUInt32 else v.toNat.toUInt32))
-    | _, _ => none
   | "SEL" =>
     -- `SEL.64` (sm_100 on): of register pairs (an immediate as written). (`SEL` is the rule table's.)
     if !i.hasMod "64" then none else
