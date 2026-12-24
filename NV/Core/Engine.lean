@@ -2766,7 +2766,11 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                              ("paramAddr", Lean.toJson paramAddr.toNat),
                              ("paramBytes", Lean.toJson l.params.size), ("kernel", Lean.toJson k.name),
                              ("module", Lean.toJson k.module.toNat), ("localBytes", Lean.toJson k.localBytes),
-                             ("unqualified", Lean.toJson (unqualified k))]
+                             ("unqualified", Lean.toJson (unqualified k)),
+                             -- Per cluster rank, the words its CTA's reserved shared memory starts with (a CTA pair's
+                             -- allocator state and barrier: `reservedInit`).
+                             ("reserved", Lean.toJson ((List.range (cx * cy * cz)).map fun rank =>
+                               (reservedInit p k (cx * cy * cz) rank).toList.map fun (off, v) => [off, v.toNat]))]
                            let json := Lean.Json.mkObj [("config", Tsim.config memCfg), ("params", Tsim.params p),
                              ("launch", launch)]
                            let statics := (Array.range k.code.size).map fun i =>

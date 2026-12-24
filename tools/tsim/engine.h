@@ -326,6 +326,7 @@ class Engine {
   std::vector<u64> phases;
   std::string kernel;
   std::vector<std::string> unqualified;
+  std::vector<std::vector<std::pair<u64, u64>>> reserved;  // per cluster rank: (offset, word) its shared memory starts with
   // Per instruction: the line its code is in.
   u64 lineBytes, prefetch, constLine, constCapacity, smsps, nSms, banks, rslots, epoch = 0;
   std::unordered_map<u64, const WarpTrace*> warpOf;
@@ -368,6 +369,10 @@ class Engine {
     localBytes = l["localBytes"].num();
     kernel = l["kernel"].s;
     for (auto& u : l["unqualified"].a) unqualified.push_back(u.s);
+    for (auto& rk : l["reserved"].a) {
+      reserved.emplace_back();
+      for (auto& w : rk.a) reserved.back().push_back({w[0].num(), w[1].num()});
+    }
     lineBytes = cfg.lineBytes;
     prefetch = p.codePrefetchLines;
     constLine = p.constLineBytes;
@@ -432,6 +437,13 @@ class Engine {
       if (!s.trace || s.trace->events.empty()) throw std::runtime_error("tsim: a warp with no recorded issue");
       sm.slots.push_back(std::move(s));
     }
+    // Its reserved shared memory's starting words, where an mbarrier may already be (a CTA pair's).
+    u64 rank = rankOf(id);
+    if (rank < reserved.size())
+      for (auto& [off, v] : reserved[rank]) {
+        u64& w = smem[si].mbar[{ci, off & ~u64(7)}];
+        w = (off & 4) ? (w & 0xFFFFFFFFull) | (v << 32) : (w & ~0xFFFFFFFFull) | v;
+      }
     ct.live = nWarps; ct.id = id; ct.placedAt = start;
     sm.ctas.push_back(std::move(ct));
     if (sm.resident == 0) sm.activeSince = start;
