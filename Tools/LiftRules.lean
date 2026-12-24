@@ -20,6 +20,7 @@ def guardJson (g : Guard) : Json :=
   | .mod0In ns => o "mod0In" [("names", toJson ns)]
   | .modAt k n => o "modAt" [("k", toJson k), ("name", toJson n)]
   | .noMods => o "noMods" []
+  | .modsIn ns seq => o "modsIn" [("names", toJson ns), ("seq", toJson seq)]
 
 def caseJson (c : Case) : Json := Id.run do
   let mut ws : Array Nat := #[]

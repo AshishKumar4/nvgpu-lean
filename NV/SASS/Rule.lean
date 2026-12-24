@@ -130,6 +130,8 @@ inductive Guard where
   | modAt (k : Nat) (name : String)
   /-- The instruction has no modifiers. -/
   | noMods
+  /-- The instruction's modifiers among `names`, in order, are `seq`. -/
+  | modsIn (names seq : List String)
   deriving Repr, BEq, Inhabited
 
 /-- One form: the modifiers it needs and those it refuses, its operand shapes, its bindings (each
@@ -416,6 +418,68 @@ def frndCases : List Case :=
     { need := if f64 then ["F64"] else [], forbid := if f64 then [] else ["F64"],
       lets := [a] ++ toIntLets 1 man ebits w 64 false false mode ftz (v 0) ++ ofIntLets 19 man bias bias w 1 (v 1) (v 16),
       outs := [if f64 then .r64 0 r else .r 0 r] }
+
+/-- `NV.Num.cvt` between IEEE formats (`man` fraction bits, `ebits` exponent bits, `w` bits each) of the word `a`:
+NaN to the destination's canonical NaN (between binary32 and binary64, `nanAcross`: sign and payload kept,
+quieted); infinity to infinity; a finite value rounded (`mode` as `ofIntLets`'), to the destination's subnormals
+and past its largest exponent to infinity or its largest finite as the rounding goes. `ftzIn` flushes a subnormal
+source to its signed zero, `ftzOut` a subnormal result. The bindings from `k` on, the word the last,
+`.var (k + 23)`. -/
+def cvtLets (k sman sebits sw dman debits dw : Nat) (mode ftzIn ftzOut a : Ex) : List Ex :=
+  let v (i : Nat) : Ex := .var (k + i)
+  let (sbias, dbias) := (2 ^ (sebits - 1) - 1, 2 ^ (debits - 1) - 1)
+  let (semax, demax) := (2 ^ sebits - 1, 2 ^ debits - 1)
+  let K := 4096
+  let sign : Ex := .mul (v 0) (.lit (2 ^ (dw - 1)))
+  let nanAcross := (sw, dw) == (32, 64) || (sw, dw) == (64, 32)
+  let nan : Ex := if nanAcross then
+      sign + .lit (demax * 2 ^ dman) +
+        .or (if dman ≥ sman then .mul (v 2) (.lit (2 ^ (dman - sman))) else .shr (v 2) (sman - dman)) (.lit (2 ^ (dman - 1)))
+      else .lit (2 ^ (dw - 1) - 1)
+  [ .shr a (sw - 1),                                                              -- 0 n
+    .low (.shr a sman) sebits,                                                    -- 1 E
+    .low a sman,                                                                  -- 2 F
+    .and (.eq (v 1) (.lit semax)) (.lt 0 (v 2)),                                  -- 3 NaN
+    .and (.eq (v 1) (.lit semax)) (.eq (v 2) 0),                                  -- 4 infinity
+    .ite (.eq (v 1) 0) (.ite ftzIn 0 (v 2)) (v 2 + .lit (2 ^ sman)),              -- 5 m
+    .ite (.eq (v 1) 0) 1 (v 1),                                                   -- 6 E, a subnormal's 1
+    .ite (.eq (v 5) 0) 0 (msb64 (v 5)),                                           -- 7 m's top bit
+    .sub (v 7 + v 6 + .lit (dbias + K)) (.lit (sbias + sman)),                    -- 8 the result's exponent + K
+    .ite (.lt (.lit K) (v 8)) 0 (.sub (.lit (K + 1)) (v 8)),                      -- 9 below the normals
+    v 7 + v 9,                                                                    -- 10 bits above the fraction
+    not1 (.lt (v 10) (.lit dman)),                                                -- 11 shifted right
+    .ite (v 11) (.ite (.lt 64 (.sub (v 10) (.lit dman))) 64 (.sub (v 10) (.lit dman))) 0,  -- 12 right shift
+    .ite (v 11) (.shrBy (v 5) (v 12)) (.shlLow (v 5) (.sub (.lit dman) (v 10)) 128),  -- 13 q
+    .ite (v 11) (.sub (v 5) (.shlLow (v 13) (v 12) 128)) 0,                       -- 14 rem
+    .ite (.eq (v 12) 0) 0 (.shlLow 1 (.sub (v 12) 1) 128),                        -- 15 half
+    .ite (.eq mode 0) (.and (.lt 0 (v 14)) (.or (.lt (v 15) (v 14)) (.and (.eq (v 14) (v 15)) (.and (v 13) 1))))
+      (.ite (.eq mode 1) 0 (.and (.lt 0 (v 14)) (.ite (.eq mode 2) (v 0) (not1 (v 0))))),  -- 16 up
+    .mul (.ite (.lt (.lit K) (v 8)) (.sub (v 8) (.lit (K + 1))) 0) (.lit (2 ^ dman)) + v 13 + v 16,  -- 17 bits
+    -- 18 past the largest finite: infinity unless the rounding goes toward zero
+    .ite (not1 (.lt (v 17) (.lit (demax * 2 ^ dman))))
+      (.ite (.ite (.eq mode 0) 1 (.ite (.eq mode 1) 0 (.ite (.eq mode 2) (v 0) (not1 (v 0)))))
+        (.lit (demax * 2 ^ dman)) (.lit (demax * 2 ^ dman - 1)))
+      (v 17),
+    .ite (.and ftzOut (.lt (v 18) (.lit (2 ^ dman)))) 0 (v 18),                   -- 19 a subnormal result flushed
+    .ite (.eq (v 5) 0) 0 (v 19),                                                  -- 20 zero
+    v 20 + sign,                                                                  -- 21 finite, signed
+    sign + .lit (demax * 2 ^ dman),                                               -- 22 infinity
+    .ite (v 3) nan (.ite (v 4) (v 22) (v 21))]                                    -- 23
+
+/-- `F2F[.FTZ].dst.src[.RZ|.RM|.RP] Rd, Ra` (PTX `cvt`): between binary64 (a pair), binary32, binary16 and bfloat16
+(16-bit ones the low half Ra selects, and written to the low half), rounded (`cvtLets`); `.FTZ` flushes a
+binary32 source's and result's subnormals. Other formats are `NV.SASS.Sem`'s. -/
+def f2fCases : List Case :=
+  let fmts : List (String × Nat × Nat × Nat) := [("F64", 52, 11, 64), ("F32", 23, 8, 32), ("F16", 10, 5, 16), ("BF16", 7, 8, 16)]
+  let names := ["F32", "F64", "F16", "BF16", "TF32", "E4M3", "E5M2", "E2M1"]
+  let mode : Ex := .ite (.mod ["RZ", "TRUNC"]) 1 (.ite (.mod ["RM", "FLOOR"]) 2 (.ite (.mod ["RP", "CEIL"]) 3 0))
+  fmts.flatMap fun (dn, dman, debits, dw) => (fmts.filter (·.1 != dn)).map fun (sn, sman, sebits, sw) =>
+    let a : Ex := if sw == 64 then .src (.d 1) else if sw == 32 then fsrc 1 else .low (h2 1) 16
+    let ftz : Ex := .mod ["FTZ"]
+    { guards := [.modsIn names [dn, sn]],
+      lets := [a] ++ cvtLets 1 sman sebits sw dman debits dw mode (if sw == 32 then ftz else 0)
+        (if dw == 32 then ftz else 0) (.var 0),
+      outs := [if dw == 64 then .r64 0 (.var 24) else .r 0 (.var 24)] }
 
 /-- `I2F`'s and `I2FP`'s cases: per destination format and integer type (`Float.format`, `Float.intType`). -/
 def i2fCases : List Case :=
@@ -709,6 +773,7 @@ def rules : List Rule := [
   { op := "I2F", uniform := false, cases := i2fCases },
   { op := "F2I", uniform := false, cases := f2iCases },
   { op := "FRND", uniform := false, cases := frndCases },
+  { op := "F2F", uniform := false, cases := f2fCases },
   { op := "I2FP", uniform := false, cases := i2fCases },
   { op := "POPC", uniform := true, cases := [{ outs := [.r 0 (.popc (s 1))] }] },
   { op := "BREV", uniform := true, cases := [{ outs := [.r 0 (.brev (s 1))] }] },
@@ -743,6 +808,7 @@ def Guard.holds (i : Instr) : Guard → Bool
   | .mod0In names => names.contains (i.mods[0]?.getD "")
   | .modAt k name => i.mods[k]? == some name
   | .noMods => i.mods.isEmpty
+  | .modsIn names seq => (i.mods.toList.filter names.contains) == seq
 
 def Case.fits (c : Case) (i : Instr) : Bool :=
   c.need.all i.hasMod && !c.forbid.any i.hasMod && c.guards.all (·.holds i)

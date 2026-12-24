@@ -816,6 +816,27 @@ def checkFloatRules : IO (List String) := do
           let want := NV.Num.roundInt fmt r ftz a
           if got != want then
             out := out ++ [s!"frnd {if f64 then "f64" else "f32"} {a} mode {mode} ftz {ftz}: {got} want {want}"]
+  -- Float to float (`cvtLets`, `F2F`'s) against `NV.Num.cvt`, every pair of the four IEEE formats, every rounding,
+  -- `.FTZ` on binary32's side: edge words of each source format and pseudo-random ones.
+  let cvtFmts : List (String × Nat × Nat × Nat × NV.Num.Format) :=
+    [("f64", 52, 11, 64, .f64), ("f32", 23, 8, 32, .f32), ("f16", 10, 5, 16, .f16), ("bf16", 7, 8, 16, .bf16)]
+  for (sn, sman, sebits, sw, sf) in cvtFmts do
+    let sexp := (2 ^ sebits - 1) * 2 ^ sman
+    let edge : List Nat := [0, 1, 2, 3, 2 ^ sman - 1, 2 ^ sman, 2 ^ sman + 1, sexp - 1, sexp, sexp + 1, sexp + 2 ^ (sman - 1),
+      2 ^ (sw - 2), 2 ^ (sw - 2) + 2 ^ (sman - 1), 2 ^ (sw - 2) - 2 ^ sman] ++
+      (if sw == 64 then f64s else if sw == 32 then f32s else []) ++
+      ((words32 (sw + sman) 24).toList.zip (words32 (sw + sman + 1) 24).toList).map fun (h, l) => h.toNat * 2 ^ 32 + l.toNat
+    let ws := edge.flatMap fun x => [x % 2 ^ (sw - 1), x % 2 ^ (sw - 1) + 2 ^ (sw - 1)]
+    for (dn, dman, debits, dw, df) in cvtFmts.filter (·.1 != sn) do
+      for a in ws do
+        for (mode, r) in modes do
+          for ftz in (if sw == 32 || dw == 32 then [false, true] else [false]) do
+            let ftzE (on : Bool) : Ex := .lit (if ftz && on then 1 else 0)
+            let lets := [Ex.lit a] ++ cvtLets 1 sman sebits sw dman debits dw (.lit mode) (ftzE (sw == 32)) (ftzE (dw == 32)) (.var 0)
+            let vals := lets.foldl (fun vs e => vs.push ((e.compile default (fun _ => none) vs).getD 0)) (#[] : Array Nat)
+            let want := NV.Num.cvt sf df r { ftz } a
+            if vals[24]? != some want then
+              out := out ++ [s!"cvt {sn}->{dn} {a} mode {mode} ftz {ftz}: {vals[24]?} want {want}"]
   IO.println s!"float rules: {if out.isEmpty then "ok" else s!"{out.length} failures"}"
   return out.take 20
 

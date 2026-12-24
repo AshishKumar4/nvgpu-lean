@@ -701,7 +701,7 @@ def decodeFloat (d : Dec) : Option Run :=
           (if width == 16 then 0 else c <<< (2 * width).toUInt32))
     | none => none
   | "F2F" =>
-    -- `F2F.dst.src Rd, Ra`: float to float, rounded.
+    -- `F2F.dst.src Rd, Ra`: float to float, rounded: the formats the rule table lacks (`Rule.f2fCases`).
     match (i.mods.filterMap Float.format).toList with
     | [dst, srcF] => some <| d.res d.uniform fun x l => do
         let a ← if srcF == .f64 then f64 x l 1 else if srcF == .f32 then fs x l 1

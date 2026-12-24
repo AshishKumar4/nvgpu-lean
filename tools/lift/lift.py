@@ -1247,51 +1247,6 @@ def f_dsetp(i):
             + wrP(ops[0], f"(_r {o} _c)") + " " + wrP(ops[1], f"(!_r {o} _c)") + " }")
 
 
-@form("F2F")
-def f_f2f(i):
-    # `F2F[.FTZ].dst.src[.RZ|.RM|.RP] Rd, Ra`: between binary64 (a register pair), binary32 and
-    # binary16 (the low half), rounded (PTX `cvt`; a widening is exact and takes no mode); and
-    # binary32 narrowed to bfloat16 (the low half).
-    mods = i["mods"]
-    fmts = [m for m in mods if m in ("F64", "F32", "F16", "BF16")]
-    if len(fmts) != 2 or any(m not in RND_F and m not in ("FTZ", "F64", "F32", "F16", "BF16") for m in mods):
-        raise Lift(f"F2F {mods}")
-    dst, srcf = fmts
-    width = {"F64": 64, "F32": 32, "F16": 16, "BF16": 16}
-    o = i["ops"]
-    if srcf == "BF16" and dst in ("F32", "F64") and not [m for m in mods if m in RND_F or m == "FTZ"]:
-        # Widened from bfloat16 (the low half), exactly; a NaN gives the wider format's canonical NaN
-        # (`NV.Num.cvt`: a NaN crosses formats keeping its payload between binary32 and binary64 only).
-        h = f"({hpair(o[1])} & 0xffffu)"
-        if dst == "F32":
-            return wr(o[0], f"((({h} & 0x7fffu) > 0x7f80u) ? 0x7fffffffu : ({h} << 16))")
-        return wr64(o[0], f"((({h} & 0x7fffu) > 0x7f80u) ? 0x7fffffffffffffffull : "
-                          f"(uint64_t)__double_as_longlong((double)__uint_as_float({h} << 16)))")
-    if dst == srcf or ("BF16" in fmts and (fmts != ["BF16", "F32"] or "FTZ" in mods)):
-        raise Lift(f"F2F {mods}")
-    rnd = "" if width[dst] > width[srcf] else "." + next((RND_F[m] for m in mods if m in RND_F), "rn")
-    ftz = ".ftz" if "FTZ" in mods and "F32" in fmts else ""
-    o = i["ops"]
-    x = o[1]
-    if srcf == "F64":
-        if x["k"] != "reg" or x["abs"] or x["neg"]:
-            raise Lift("F2F.F64 source")
-        src, sc = f"__hiloint2double((int){rhi(x['r'])}, (int){rname(x['r'])})", "d"
-    elif srcf == "F32":
-        src, sc = f"__uint_as_float({fsrc(x)})", "f"
-    else:
-        src, sc = f"(unsigned short)({hpair(x)} & 0xffffu)", "h"
-    ty = {"F64": "f64", "F32": "f32", "F16": "f16", "BF16": "bf16"}
-    asm = f"cvt{rnd}{ftz}.{ty[dst]}.{ty[srcf]} %0, %1;"
-    if dst == "F64":
-        return wr64(o[0], f"({{ double _v; asm(\"{asm}\" : \"=d\"(_v) : \"{sc}\"({src})); (uint64_t)__double_as_longlong(_v); }})")
-    if dst == "F32":
-        return wr(o[0], f"({{ float _v; asm(\"{asm}\" : \"=f\"(_v) : \"{sc}\"({src})); __float_as_uint(_v); }})")
-    return wr(o[0], f"({{ unsigned short _v; asm(\"{asm}\" : \"=h\"(_v) : \"{sc}\"({src})); (uint32_t)_v; }})")
-
-
-
-
 @form("REDUX", "CREDUX")
 def f_redux(i):
     # `REDUX[.op][.S32] URd, Ra`: over the executing lanes (no operation named: AND); `CREDUX`,
@@ -1997,6 +1952,8 @@ def guard_holds(i, g):
         return (mods[0] if mods else "") in g["names"]
     if k == "noMods":
         return not mods
+    if k == "modsIn":
+        return [m for m in mods if m in g["names"]] == g["seq"]
     if k == "modAt":
         return g["k"] < len(mods) and mods[g["k"]] == g["name"]
     raise Lift(f"rule guard {k}")
