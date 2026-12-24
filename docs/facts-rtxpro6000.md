@@ -290,6 +290,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2NearHitLatency` | 340 | published (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` GPU-Wide Memory Subsystem: L2 130.02 ns (OpenCL) |  |
 | `mem.l2FarHitLatency` | 340 | published (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` GPU-Wide Memory Subsystem: L2 130.02 ns (OpenCL) |  |
 | `mem.dramLatency` | 861 | published (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` GPU-Wide Memory Subsystem: DRAM 329 ns |  |
+| `mem.dramLatencyRefMHz` | 0 | inferred | engine | ``  |  |
 | `mem.dramBusBits` | 512 | documented | derivation input | `rtxpro6000-server` p. 3: 512-bit GDDR7 |  |
 | `mem.dramClockMHz` | 1560 | inferred | derivation input | `rtxpro6000-server` p. 3: 1597 GB/s over 512 bits |  |
 | `mem.dramBytesPerSec` | 1597000000000 | documented | engine | `rtxpro6000-server` p. 3: 1597 GB/s |  |
@@ -326,7 +327,6 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 0 | inferred | engine | `meas`  | GDDR7's refresh unmeasured |
 | `mem.dramBanks` | 0 | inferred | engine | `meas`  | GDDR7's banks unmeasured: a read waits on no bank |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
-| `mem.dramWriteBankPs` | 0 | inferred | engine | ``  |  |
 
 ## Tensor cores (per SM per cycle, dense)
 

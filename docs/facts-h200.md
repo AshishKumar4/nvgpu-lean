@@ -280,6 +280,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2NearHitLatency` | 274 | inferred | engine | `meas-h200`  |  |
 | `mem.l2FarHitLatency` | 430 | inferred (H800 PCIe) | engine | `luo2025` Table 4: L2 cache near hit 258.0, far hit 414.1 |  |
 | `mem.dramLatency` | 654 | inferred | engine | `meas-h200`  |  |
+| `mem.dramLatencyRefMHz` | 0 | inferred | engine | ``  |  |
 | `mem.dramBusBits` | 6016 | measured | derivation input | `meas-h200`  |  |
 | `mem.dramClockMHz` | 3201 | measured | derivation input | `meas-h200`  |  |
 | `mem.dramBytesPerSec` | 4800000000000 | documented | engine | `h200-product` Specifications, H200 SXM: GPU memory bandwidth 4.8 TB/s |  |
@@ -316,7 +317,6 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 39 | inferred (H100 SXM5) | engine | `meas` h100-sxm5/out/dram.ncu.csv | the read's gpu__time_duration, 342.4 µs a GiB |
 | `mem.dramBanks` | 16 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
-| `mem.dramWriteBankPs` | 0 | inferred | engine | ``  |  |
 
 ## Tensor cores (per SM per cycle, dense)
 

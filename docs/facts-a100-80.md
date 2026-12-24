@@ -256,6 +256,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2NearHitLatency` | 168 | measured | engine | `meas` a100-sxm4-40gb/out/l2hist.txt:1 |  |
 | `mem.l2FarHitLatency` | 314 | measured | engine | `meas` a100-sxm4-40gb/out/l2hist.txt:1 |  |
 | `mem.dramLatency` | 535 | inferred | engine | `meas` a100-sxm4-40gb/out/loadlat.txt:1 | the probe's 584 cycles a load alone |
+| `mem.dramLatencyRefMHz` | 1095 | measured | engine | `meas` measurements/a100-sxm4-40gb/out/loadlat.txt:1 | the clock locked for the probe |
 | `mem.dramBusBits` | 5120 | measured | derivation input | `meas`  |  |
 | `mem.dramClockMHz` | 1593 | measured | derivation input | `meas`  |  |
 | `mem.dramBytesPerSec` | 2039000000000 | documented | engine | `a100-datasheet-80` p. 1: HBM2e, 2039 GB/s (SXM) |  |
@@ -292,7 +293,6 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 60 | measured | engine | `meas` a100-sxm4-40gb/out/dram.ncu.csv | the read's gpu__time_duration |
 | `mem.dramBanks` | 8 | inferred | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM, with a 45 ns row cycle |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
-| `mem.dramWriteBankPs` | 0 | inferred | engine | ``  |  |
 
 ## Tensor cores (per SM per cycle, dense)
 

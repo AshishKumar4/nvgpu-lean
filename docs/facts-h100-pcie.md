@@ -280,6 +280,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2NearHitLatency` | 258 | published (H800 PCIe) | engine | `luo2025` Table 3 (near L2 hit) |  |
 | `mem.l2FarHitLatency` | 414 | published (H800 PCIe) | engine | `luo2025` Table 3 (far L2 hit) |  |
 | `mem.dramLatency` | 650 | published (H800 PCIe) | engine | `luo2025` Table 4: near 555.5, far 743.7 cycles |  |
+| `mem.dramLatencyRefMHz` | 0 | inferred | engine | `luo2025` Table 4 | its clock unstated: the same cycles at every clock |
 | `mem.dramBusBits` | 5120 | measured | derivation input | `meas`  |  |
 | `mem.dramClockMHz` | 1593 | measured | derivation input | `meas`  |  |
 | `mem.dramBytesPerSec` | 2039000000000 | documented | engine | `hopper-whitepaper` Table 3, H100 PCIe: 2039 GB/sec |  |
@@ -316,7 +317,6 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 39 | inferred (H100 SXM5) | engine | `meas` h100-sxm5/out/dram.ncu.csv | the read's gpu__time_duration, 342.4 µs a GiB |
 | `mem.dramBanks` | 16 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
-| `mem.dramWriteBankPs` | 0 | inferred | engine | ``  |  |
 
 ## Tensor cores (per SM per cycle, dense)
 
