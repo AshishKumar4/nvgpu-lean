@@ -2301,6 +2301,10 @@ def rule_c(i, e):
             return "true" if any(x in mods for x in a.split(",")) else "false"
         if k == "mod0":
             return "true" if mods and mods[0] == a else "false"
+        if int(a) >= len(ops):
+            # An operand the instruction lacks, read only under a modifier it lacks (`.X`'s carry in): the
+            # simulator never reads it, and the C never takes the branch.
+            return "false" if k == "p" else "0u"
         o = ops[int(a)]
         return {"s": val, "t": valN, "hi": hi, "pair": val64, "p": pred}[k](o)
     return PLACE.sub(fill, e)
