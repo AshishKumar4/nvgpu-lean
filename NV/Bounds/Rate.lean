@@ -242,7 +242,7 @@ theorem Slots.time_ge {n c T k : Nat} (u : Slots n c T) (hn : 0 < n) (hc : 0 < c
 /-! ## The engine's rates -/
 
 /-- `Rate.perSecond` is exact: `units` per `cycles` cycles is `unitsPerSec` per second at
-`clockMHz`. So the engine's DRAM channels together serve exactly `dramBytesPerSec`, and its
+`clockMHz`. So the engine's DRAM channels together serve exactly `dramBytesPerSec` less refresh's share, and its
 L2 atomic units exactly the documented reduction rate (`Memory.Config.ofParams`). -/
 theorem perSecond_exact (u c : Nat) :
     (Rate.perSecond u c).units * (c * 1000000) = u * (Rate.perSecond u c).cycles := by

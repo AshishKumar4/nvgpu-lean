@@ -8,7 +8,7 @@ The capacities the bounds use, each built from the part's `Params` exactly as th
 its ports (`Memory.Config.ofParams`, the opcode table), with the facts it rests on, so that a
 report prints its sources. The theorems here are about the engine's definitions:
 
-* `dram_rate_exact`: the engine's DRAM channels together serve exactly `mem.dramBytesPerSec`;
+* `dram_rate_exact`: the engine's DRAM channels together serve exactly `mem.dramBytesPerSec` less refresh's share;
 * `data_port_le`: the engine's L1/shared data stage moves at most `mem.l1BytesPerCycle` bytes per
   cycle per SM;
 * the pipes, issue slots and memory ports are `Port`s whose histories are chained
@@ -79,13 +79,14 @@ def clock : FactRef := .of "clockMHz" p.clockMHz
 
 def smsFact : FactRef := .of "sms" p.sms
 
-/-- DRAM: the engine's channels, each at `Rate.perSecond dramBytesPerSec (clock · channels)`. -/
+/-- DRAM: the engine's channels, each at `Rate.perSecond` of `dramBytesPerSec` less refresh's share over
+`clock · channels`. -/
 def dram : Resource where
   name := "DRAM"
   unit := "bytes"
   capacity := { instances := channels p, rate := (Memory.Config.ofParams p 0).channel }
-  facts := [.of "mem.dramBytesPerSec" p.mem.dramBytesPerSec, .of "mem.dramChannels" p.mem.dramChannels,
-    clock p]
+  facts := [.of "mem.dramBytesPerSec" p.mem.dramBytesPerSec, .of "mem.dramRefreshPermille" p.mem.dramRefreshPermille,
+    .of "mem.dramChannels" p.mem.dramChannels, clock p]
   note := ""
 
 /-- L2 slices, `l2SliceBytesPerCycle` each. -/
@@ -182,11 +183,12 @@ end Part
 
 /-! ## The engine's rates -/
 
-/-- The engine's DRAM channels together serve exactly the part's documented bandwidth: per
-channel `units / cycles = dramBytesPerSec / (clock · channels)`. -/
+/-- The engine's DRAM channels together serve exactly the part's bandwidth less its refresh's share: per
+channel `units / cycles = dramBytesPerSec · (1000 − dramRefreshPermille) / 1000 / (clock · channels)`. -/
 theorem dram_rate_exact (p : Params) (d : Nat) :
     (Memory.Config.ofParams p d).channel.units * (p.clockMHz.value * max p.mem.dramChannels.value 1 * 1000000) =
-      p.mem.dramBytesPerSec.value * (Memory.Config.ofParams p d).channel.cycles :=
+      p.mem.dramBytesPerSec.value * (1000 - min p.mem.dramRefreshPermille.value 999) / 1000 *
+        (Memory.Config.ofParams p d).channel.cycles :=
   perSecond_exact _ _
 
 /-- The engine's L1/shared data stage moves a wavefront of `banks · bankBytes` bytes per
