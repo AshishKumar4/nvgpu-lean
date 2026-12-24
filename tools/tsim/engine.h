@@ -347,8 +347,16 @@ class Engine {
       auto dot = s.find('.'), eq = s.find('=');
       if (dot == std::string::npos || eq == std::string::npos || eq < dot) throw std::runtime_error("--set " + s + ": not SECTION.NAME=N");
       Json& sec = j.o.at(s.substr(0, dot));
-      auto it = sec.o.find(s.substr(dot + 1, eq - dot - 1));
-      if (it == sec.o.end() || it->second.type != Json::Num) throw std::runtime_error("--set " + s + ": no number field");
+      std::string name = s.substr(dot + 1, eq - dot - 1);
+      auto it = sec.o.find(name);
+      if (it == sec.o.end()) {
+        // A field the recording predates (`dirtyLines`): added, said.
+        fprintf(stderr, "tsim: --set %s: the recording has no such field; added\n", s.c_str());
+        Json v;
+        v.type = Json::Num;
+        it = sec.o.emplace(name, v).first;
+      }
+      if (it->second.type != Json::Num) throw std::runtime_error("--set " + s + ": not a number field");
       it->second.n = std::stoull(s.substr(eq + 1));
     }
     return j;
