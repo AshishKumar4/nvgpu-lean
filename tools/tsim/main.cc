@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -76,6 +77,19 @@ int main(int argc, char** argv) {
         auto& first = e.sms[order.back()];
         fprintf(stderr, " first to finish %zu: %llu, %llu, %llu\n", order.back(), (unsigned long long)first.placed,
                 (unsigned long long)first.lastStart, (unsigned long long)first.lastExit);
+        // The issue mix: warp instructions by form (opcode and modifiers), the most issued first.
+        std::map<std::string, unsigned long long> byForm;
+        unsigned long long all = 0;
+        for (auto& r : e.runs)
+          for (size_t pc = 0; pc < r.issuedAt.size(); ++pc)
+            if (r.issuedAt[pc]) { byForm[e.ins(pc).form] += r.issuedAt[pc]; all += r.issuedAt[pc]; }
+        std::vector<std::pair<unsigned long long, std::string>> mix;
+        for (auto& [f, n] : byForm) mix.push_back({n, f});
+        std::sort(mix.rbegin(), mix.rend());
+        fprintf(stderr, "tsim: issue mix of %llu:", all);
+        for (size_t k = 0; k < std::min<size_t>(20, mix.size()); ++k)
+          fprintf(stderr, " %s %.1f%%;", mix[k].second.c_str(), 100.0 * mix[k].first / std::max<unsigned long long>(all, 1));
+        fprintf(stderr, "\n");
       }
       fputs(tsim::report(i, e.kernel, c).c_str(), stdout);
       if (i + 1 == files.size() && !countersOut.empty()) {
