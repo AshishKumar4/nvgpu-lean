@@ -85,8 +85,10 @@ struct MReq {
   u64 bytes = 4;
   uint8_t sem = 0, scope = 0, proxy = 0, words = 1;
   const std::vector<std::string>* hint = nullptr;
-  uint32_t mask = 0;            // lanes with an address
-  std::array<u64, 32> addr{};   // by lane
+  // Lanes with an address, by lane: up to 64, a 256-bit access's 16-byte pieces (`LDG.E.ENL2.256`, each lane's two
+  // in order); a shared-memory request has at most 32.
+  uint64_t mask = 0;
+  std::array<u64, 64> addr{};
   uint32_t sharedMask = 0;      // Req.sharedPart
   std::array<u64, 32> sharedAddr{};
   uint32_t a = 0, b = 0, c = 0;  // an mbarrier operation's operands
@@ -94,6 +96,7 @@ struct MReq {
   std::vector<u64> wide;
 
   bool has(int l) const { return mask >> l & 1; }
+  static constexpr int maxLanes = 64;
   bool returns() const { return op == Op::ld || op == Op::atom || op == Op::mbar; }
   bool writes() const { return op != Op::ld; }
   bool isAtom() const { return op == Op::atom; }
@@ -114,11 +117,11 @@ struct MReq {
       for (auto& l : r.lanes) m.wide.push_back(l.addr);
       return m;
     }
-    if (r.size > 32 || r.sharedSize > 32)
+    if (r.size > (r.space == Space::global ? maxLanes : 32) || r.sharedSize > 32)
       throw std::runtime_error("tsim: a request of more than 32 lanes (space " + std::to_string((int)r.space) + ", op " +
                                std::to_string((int)r.op) + ", " + std::to_string(r.size) + " lanes of " +
                                std::to_string(r.bytes) + " bytes, shared part " + std::to_string(r.sharedSize) + ")");
-    for (auto& l : r.lanes) { m.mask |= 1u << l.lane; m.addr[l.lane] = l.addr; }
+    for (auto& l : r.lanes) { m.mask |= uint64_t(1) << l.lane; m.addr[l.lane] = l.addr; }
     for (auto& l : r.sharedPart) { m.sharedMask |= 1u << l.lane; m.sharedAddr[l.lane] = l.addr; }
     return m;
   }
@@ -148,8 +151,8 @@ struct LineAccess {
 inline u64 sectorRange(u64 lo, u64 hi) { return (u64(1) << (hi + 1)) - (u64(1) << lo); }
 
 // Memory.coalesce: the active lanes grouped by the line their access starts in, in order of first lane.
-inline std::vector<LineAccess> coalesce(u64 sectorBytes, u64 lineBytes, u64 bytes, uint32_t mask,
-                                        const u64* addrs, int n = 32) {
+inline std::vector<LineAccess> coalesce(u64 sectorBytes, u64 lineBytes, u64 bytes, uint64_t mask,
+                                        const u64* addrs, int n = MReq::maxLanes) {
   std::vector<LineAccess> out;
   for (int lane = 0; lane < n; ++lane) {
     if (!(mask >> lane & 1)) continue;

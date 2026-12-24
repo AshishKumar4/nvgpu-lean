@@ -84,8 +84,6 @@ struct SmEv {
   std::shared_ptr<Msg> msg;    // arrive
 };
 
-inline uint32_t laneMask(const MReq& r) { return r.mask; }
-inline u64 laneCount(uint32_t m) { return (u64)__builtin_popcount(m); }
 
 // MBarrierWord: the word's fields and NV.PTX.MBarrier's operations on it (a decoded word is observed).
 struct MBarWord {
