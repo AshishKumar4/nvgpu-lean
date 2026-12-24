@@ -1116,6 +1116,22 @@
      {"names": ["AND", "OR", "XOR"], "g": "modAny"}],
     "forbid": []}]},
  {"uniform": false,
+  "op": "FCHK",
+  "cases":
+  [{"outs":
+    [{"o": 0,
+      "k": "p",
+      "e":
+      "((uint32_t)((uint32_t)((uint32_t)((uint32_t)((uint32_t)_v3 == (uint32_t)0u ? 1u : 0u) ^ (uint32_t)1u) & (uint32_t)((uint32_t)((uint32_t)_v3 == (uint32_t)255u ? 1u : 0u) ^ (uint32_t)1u)) & (uint32_t)((uint32_t)((uint32_t)((uint32_t)_v0 & (uint32_t)2147483647u) == (uint32_t)0u ? 1u : 0u) | (uint32_t)((uint32_t)((uint32_t)((uint32_t)((uint32_t)_v2 == (uint32_t)0u ? 1u : 0u) ^ (uint32_t)1u) & (uint32_t)((uint32_t)((uint32_t)_v2 == (uint32_t)255u ? 1u : 0u) ^ (uint32_t)1u)) & (uint32_t)((uint32_t)((uint32_t)((uint32_t)((uint32_t)_v2 < (uint32_t)27u ? 1u : 0u) ^ (uint32_t)1u) & (uint32_t)((uint32_t)((uint32_t)227u < (uint32_t)_v2 ? 1u : 0u) ^ (uint32_t)1u)) & (uint32_t)((uint32_t)((uint32_t)((uint32_t)((uint32_t)_v3 < (uint32_t)27u ? 1u : 0u) ^ (uint32_t)1u) & (uint32_t)((uint32_t)((uint32_t)227u < (uint32_t)_v3 ? 1u : 0u) ^ (uint32_t)1u)) & (uint32_t)((uint32_t)((uint32_t)((uint32_t)((uint32_t)_v3 + (uint32_t)100u) < (uint32_t)_v2 ? 1u : 0u) ^ (uint32_t)1u) & (uint32_t)((uint32_t)((uint32_t)((uint32_t)_v2 + (uint32_t)100u) < (uint32_t)_v3 ? 1u : 0u) ^ (uint32_t)1u))))))) ^ (uint32_t)1u)"}],
+    "need": [],
+    "lets":
+    [{"t": "uint32_t", "e": "{f:1}"},
+     {"t": "uint32_t", "e": "{f:2}"},
+     {"t": "uint32_t", "e": "((uint32_t)((uint32_t)(_v0 >> 23)) & (uint32_t)255u)"},
+     {"t": "uint32_t", "e": "((uint32_t)((uint32_t)(_v1 >> 23)) & (uint32_t)255u)"}],
+    "guards": [],
+    "forbid": []}]},
+ {"uniform": false,
   "op": "DSETP",
   "cases":
   [{"outs":
