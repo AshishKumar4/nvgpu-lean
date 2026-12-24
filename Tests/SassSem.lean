@@ -743,7 +743,8 @@ def checkFloatRules : IO (List String) := do
         for ftz in [false, true] do
           let fa := flushF f (.lit (if ftz then 1 else 0)) (.src (.s 0))
           let fb := flushF f (.lit (if ftz then 1 else 0)) (.src (.s 1))
-          for nanProp in [false, true] do
+          -- No rule takes binary64's min or max (its canonical NaN is not `FW.mag`): DSETP's comparisons alone.
+          for nanProp in (if name == "f64" then [] else [false, true]) do
             for isMin in [false, true] do
               let got := eval (fmnmxF f (.lit (if isMin then 1 else 0)) (.lit (if nanProp then 1 else 0)) fa fb) a b
               let want := if isMin then NV.Num.min fmt ftz nanProp false a b else NV.Num.max fmt ftz nanProp false a b

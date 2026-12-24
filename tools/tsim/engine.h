@@ -3,8 +3,13 @@
 // caches, barriers and fences, over the memory system's two halves (sm.h, l2.h). Each warp issues what the
 // recording says it issued, in order; tsim decides when.
 #pragma once
+#include <atomic>
+#include <cstdlib>
 #include <deque>
+#include <exception>
 #include <functional>
+#include <mutex>
+#include <thread>
 #include <tuple>
 #include <map>
 #include <memory>
@@ -200,18 +205,23 @@ struct Cta {
 };
 
 struct CodeLevel {
-  std::unordered_map<u64, u64> lines;
+  std::unordered_map<u64, u64> lines;  // line -> its last use
+  std::set<std::pair<u64, u64>> byUse;  // (last use, line): the least recently used first, the lowest line on a tie
   u64 capacity = 0, lineCycles = 0;
   Port fill;
   void touch(u64 line, u64 t) {
-    if (!lines.count(line) && lines.size() >= capacity) {
-      bool any = false;
-      u64 bl = 0, bu = 0;
-      for (auto& [l, u] : lines)
-        if (!any || u < bu || (u == bu && l < bl)) { any = true; bl = l; bu = u; }
-      if (any) lines.erase(bl);
+    auto it = lines.find(line);
+    if (it != lines.end()) byUse.erase({it->second, line});
+    else if (lines.size() >= capacity && !byUse.empty()) {
+      lines.erase(byUse.begin()->second);
+      byUse.erase(byUse.begin());
     }
     lines[line] = t;
+    byUse.insert({t, line});
+  }
+  void index() {
+    byUse.clear();
+    for (auto& [l, u] : lines) byUse.insert({u, l});
   }
 };
 
@@ -285,6 +295,7 @@ struct St {
   std::vector<u64> reserved;
   std::vector<std::pair<u64, u64>> placed;  // (sm, cta slot)
   std::vector<std::tuple<u64, u64, int>> clusterLog;  // (cluster, cycle, 1 arrival / 0 exit / -1 exit taking back an arrival)
+  std::vector<u64> exited;  // CTA slots of this SM that finished this quantum: they leave the directory as it ends
 };
 
 // A cluster's barrier, kept by the master (Engine's ClusterBar).
@@ -559,7 +570,8 @@ class Engine {
     return {waitC <= t, waitC, why};
   }
 
-  u64 readCycles(const std::vector<uint16_t>& srcs, const std::function<bool(u64)>& hit) const {
+  template <class Hit>
+  u64 readCycles(const std::vector<uint16_t>& srcs, Hit hit) const {
     std::vector<u64> per(banks, 0);
     std::vector<u64> seen;
     for (u64 i = 0; i < srcs.size(); ++i) {
@@ -1300,7 +1312,7 @@ class Engine {
         if (sm.resident == 1) sm.activeCycles += (t + 1) - std::min(t + 1, sm.activeSince);
         sm.resident -= 1;
         st.doneCtas += 1;
-        dir.remove(si, ci);
+        st.exited.push_back(ci);
         st.c.cycles = std::max(st.c.cycles, t + 1);
         if (!st.reserved.empty()) {
           u64 id = st.reserved.front();
@@ -1338,8 +1350,37 @@ class Engine {
   }
 
   // Buffers the scheduler reuses every cycle.
-  std::vector<u64> candsBuf;
-  std::vector<std::pair<u64, u64>> refsBuf;
+  static thread_local std::vector<u64> candsBuf;
+  static thread_local std::vector<std::pair<u64, u64>> refsBuf;
+
+  // The threads phase A runs on (TSIM_THREADS, else the machine's), SMs taken from a shared counter.
+  unsigned poolSize() const {
+    if (const char* e = getenv("TSIM_THREADS")) return std::max(1, atoi(e));
+    return std::max(1u, std::thread::hardware_concurrency());
+  }
+  void phaseA(u64 stop) {
+    unsigned n = std::min<unsigned>(poolSize(), (unsigned)nSms);
+    std::atomic<u64> next{0};
+    std::exception_ptr err;
+    std::mutex m;
+    auto work = [&]() {
+      try {
+        for (u64 i; (i = next.fetch_add(1)) < nSms;)
+          while (pass(i, stop, runs[i])) {
+          }
+      } catch (...) {
+        std::lock_guard<std::mutex> g(m);
+        if (!err) err = std::current_exception();
+      }
+    };
+    if (n <= 1) work();
+    else {
+      std::vector<std::thread> ts;
+      for (unsigned k = 0; k < n; ++k) ts.emplace_back(work);
+      for (auto& t : ts) t.join();
+    }
+    if (err) std::rethrow_exception(err);
+  }
 
   // ---- runOnWith ----
   Counters run(Machine& machine, bool fresh) {
@@ -1391,6 +1432,7 @@ class Engine {
       sm.fetchAt.assign(smsps, 0);
       sm.last.assign(smsps, std::nullopt);
       sm.code = i < machine.code.size() ? machine.code[i] : std::vector<CodeLevel>{};
+      for (auto& lv : sm.code) lv.index();
       if (!sm.code.empty())
         for (u64 line = entry; line < entry + launched; ++line) sm.code.back().touch(line, machine.clock);
       for (u64 line = entry; line < entry + std::min(near, codeLines - entry); ++line)
@@ -1502,10 +1544,12 @@ class Engine {
         sms[i].codeShared = codeShared[i];
         sms[i].constShared = constShared[i];
       }
+      // Phase A: each SM alone to the quantum's end, on the pool's threads (an SM touches only its own state; the
+      // directory's removals wait for the quantum's end).
+      phaseA(stop);
       for (u64 i = 0; i < nSms; ++i) {
-        St& st = runs[i];
-        while (pass(i, stop, st)) {
-        }
+        for (u64 ci : runs[i].exited) dir.remove(i, ci);
+        runs[i].exited.clear();
       }
       // Reports.
       std::vector<Stamped> msgs;
@@ -1635,6 +1679,9 @@ class Engine {
     return c;
   }
 };
+
+thread_local std::vector<u64> Engine::candsBuf;
+thread_local std::vector<std::pair<u64, u64>> Engine::refsBuf;
 
 inline std::string pct(u64 part, u64 whole) {
   if (whole == 0) return "0%";

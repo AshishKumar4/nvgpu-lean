@@ -2,7 +2,7 @@
 # (`lake exe sim SPEC --tsim DIR`, `NV.Core.Tsim`) and must time them as the Lean engine does: its report
 # (cycles, instructions, memory traffic, stalls) is the timed `lake exe sim`'s, line for line.
 lake build sim
-c++ -std=c++17 -O2 -Wall -Wextra -Werror -o /tmp/tsim tools/tsim/main.cc
+c++ -std=c++17 -O2 -pthread -Wall -Wextra -Werror -o /tmp/tsim tools/tsim/main.cc
 # The report's lines, the stall list's items in a fixed order (sorted by share, ties in any order).
 norm() {
   python3 - "$1" <<'PY'
