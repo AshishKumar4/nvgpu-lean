@@ -322,7 +322,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2ClockRefMHz` | 2617 | inferred | engine | `rtxpro-whitepaper` Table 1: boost clock 2617 MHz (workstation) |  |
 | `mem.l2LatencyFixedPermille` | 0 | inferred | engine | `meas-gh200`  |  |
 | `mem.l2LatencyRefMHz` | 2617 | inferred | engine | `rtxpro-whitepaper` Table 1: boost clock 2617 MHz (workstation) |  |
-| `mem.dramTurnaroundPs` | 1000 | inferred | engine | `meas-h100`  |  |
+| `mem.dramTurnaroundPs` | 300 | inferred (H100 SXM5) | engine | `meas` h100-sxm5/out/dram.ncu.csv | dram.cu's copy profiled at 731.3 µs for 2 GiB; with the refresh's share, the model's 738.8 µs at 500 ps and 719.0 µs at 0 |
+| `mem.dramRefreshPermille` | 0 | inferred | engine | `meas`  | GDDR7's refresh unmeasured |
 | `mem.dramBanks` | 0 | inferred | engine | `meas`  | GDDR7's banks unmeasured: a read waits on no bank |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 

@@ -346,7 +346,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2ClockRefMHz` | 1830 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2LatencyFixedPermille` | 489 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2LatencyRefMHz` | 1980 | measured | engine | `meas-h200`  |  |
-| `mem.dramTurnaroundPs` | 1000 | inferred | engine | `meas-h100`  |  |
+| `mem.dramTurnaroundPs` | 1000 | inferred | engine | `meas` b200/out/dram.txt:4 | the copy's best of five by events |
+| `mem.dramRefreshPermille` | 25 | inferred | engine | `meas` b200/out/dram.txt:2 | the read's best of five by events, less ~3 µs of launch |
 | `mem.dramBanks` | 16 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 

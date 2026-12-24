@@ -312,7 +312,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2ClockRefMHz` | 1830 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2LatencyFixedPermille` | 489 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2LatencyRefMHz` | 1980 | measured | engine | `meas-h200`  |  |
-| `mem.dramTurnaroundPs` | 1000 | inferred | engine | `meas-h100`  |  |
+| `mem.dramTurnaroundPs` | 300 | inferred (H100 SXM5) | engine | `meas` h100-sxm5/out/dram.ncu.csv | dram.cu's copy profiled at 731.3 µs for 2 GiB; with the refresh's share, the model's 738.8 µs at 500 ps and 719.0 µs at 0 |
+| `mem.dramRefreshPermille` | 20 | measured | engine | `meas` gh200/out/dram.ncu.csv | the read's gpu__time_duration |
 | `mem.dramBanks` | 16 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 
