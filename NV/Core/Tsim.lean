@@ -133,10 +133,10 @@ def static (b : ByteArray) (p : Params) (i : Instr) (fp : Footprint) (srcs : Arr
   let b := u32 b (match constIndexed with | some (bank, _, _) => bank | none => 0xFFFFFFFF)
   -- `DEPBAR.LE SBk, n`'s counter and count, `WARPGROUP.DEPBAR.LE gsb0, n`'s count (as `readiness` reads them).
   let (sb, n) : Nat × Nat := if i.opcode != "DEPBAR" then (255, 0) else match i.operands[0]?, i.operands[1]? with
-    | some (.name sbk), some (.imm n) => ((sbk.drop 2).toNat?.getD 0, n.toNat)
+    | some (Operand.name sbk), some (Operand.imm n) => ((sbk.drop 2).toNat?.getD 0, n.toNat)
     | _, _ => (255, 0)
   let wg : Nat := if !(i.opcode == "WARPGROUP" && i.hasMod "DEPBAR") then 0xFFFFFFFF else match i.operands[1]? with
-    | some (.imm n) => n.toNat
+    | some (Operand.imm n) => n.toNat
     | _ => 0xFFFFFFFF
   u32 (u32 (u8 b sb) n) wg
 
