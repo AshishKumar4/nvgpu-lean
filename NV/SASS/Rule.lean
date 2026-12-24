@@ -357,8 +357,8 @@ def rules : List Rule := [
   { op := "I2I", uniform := false, cases :=
       -- `I2I.{S8|U8|S16|U16}.{S32|U32}.SAT Rd, a` (PTX `cvt.sat`): a clamped to the narrow type, then extended
       -- to 32 bits by its sign.
-      narrowTypes.flatMap fun (d, ds, dw) => [("S32", true), ("U32", false)].map fun (src, ss) =>
-        { need := ["SAT"], guards := [.modAt 0 d, .modAt 1 src],
+      narrowTypes.flatMap fun (d, ds, dw) => [("S32", true), ("U32", false)].map fun (sty, ss) =>
+        { need := ["SAT"], guards := [.modAt 0 d, .modAt 1 sty],
           lets := [clampTo ss ds dw (s 1)],
           outs := [.r 0 (if ds then .ite (.lt (.lit (2 ^ (dw - 1) - 1)) (.var 0)) (.var 0 + .lit (2 ^ 32 - 2 ^ dw)) (.var 0)
                          else .var 0)] } },
