@@ -1459,8 +1459,9 @@ def rtxpro6000Cases : List Case :=
   icache2On "rtxpro6000" "rtxpro6000" 2280 0 ++ deplatCases
 
 def cases : List Case :=
-  -- Loaded DRAM latency on the A100 (`loadsweep.cu`, `loadlat.cu`, at its locked 1095 MHz).
+  -- Loaded DRAM latency on the A100 and the H100 SXM (`loadsweep.cu`, `loadlat.cu`, at their locked 1095 and 1980 MHz).
   bwLoadlatCases "a100-40" 108 "a100-sxm4-40gb" (some 1095) ++ loadsweepCases "a100-sxm4-40gb" "a100-40" 108 1095 ++
+  bwLoadlatCases "h100" 132 "h100-sxm5" (some 1980) ++ loadsweepCases "h100-sxm5" "h100" 132 1980 ++
   -- DRAM's sustained rate by mix (`dram.cu`), each part at its boost clock (the benches ran unlocked).
   dramCases "b200" "b200" 148 1965 ++ dramCases "h100-sxm5" "h100" 132 1980 ++ dramCases "gh200" "gh200" 132 1980 ++
   dramCases "a100-sxm4-40gb" "a100-40" 108 1410 ++
