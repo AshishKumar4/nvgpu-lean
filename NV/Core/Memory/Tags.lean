@@ -82,6 +82,15 @@ def fill (t : Tags) (line mask : Nat) (write : Bool) : Tags × Option (Nat × Na
       ({ t with set := t.set.modify s (·.set! v way), lines := t.lines.modify s (·.set! v line), clock },
         some (old.line, old.dirty))
 
+/-- Whether `line` holds all of `full` dirty; if so, those sectors clean (their write-back taken). -/
+def takeFullDirty (t : Tags) (line full : Nat) : Tags × Bool :=
+  match t.find? line with
+  | (s, some i) =>
+    if t.set[s]![i]!.dirty == full then
+      ({ t with set := t.set.modify s (·.modify i fun w => { w with dirty := 0 }) }, true)
+    else (t, false)
+  | (_, none) => (t, false)
+
 /-- Drop the sectors `mask` of `line`. -/
 def invalidate (t : Tags) (line mask : Nat) : Tags :=
   match t.find? line with
