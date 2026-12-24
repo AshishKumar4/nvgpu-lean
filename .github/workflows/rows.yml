@@ -15,6 +15,10 @@ on:
         default: false
 permissions:
   contents: read
+# A newer run on the same branch supersedes one in flight (the account's runners are shared).
+concurrency:
+  group: rows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   rows:
     runs-on: ubuntu-22.04

@@ -11,7 +11,7 @@ permissions:
   contents: write
 concurrency:
   group: bundle
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   bundle:
     runs-on: ubuntu-22.04

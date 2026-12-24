@@ -23,14 +23,14 @@ permissions:
   contents: read
 concurrency:
   group: heldout-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   cell:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 7
+      max-parallel: 2
       matrix:
         item: ${{ fromJSON(inputs.items) }}
     steps:

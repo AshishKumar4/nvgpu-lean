@@ -14,6 +14,10 @@ on:
         default: ''
 permissions:
   contents: write
+# A newer run on the same branch supersedes one in flight (the account's runners are shared).
+concurrency:
+  group: calibration-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   calibration:
     runs-on: ubuntu-22.04
