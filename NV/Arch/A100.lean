@@ -37,6 +37,8 @@ def a100_40 : Params := {
       ""
     dramTurnaroundPs := onPart "H100 SXM5" Hopper.dramTurnaroundPs
     -- loadsweep.cu's rounds of eight 512-byte loads a warp (`dramBankPs`'s fit): a 64-bit HBM2 pseudo-channel.
+    -- `dram.cu`'s read profiled at 744.3 µs a GiB against the model's 702.0 µs at the channels' full rate.
+    dramRefreshPermille := measOn 57 "a100-sxm4-40gb/out/dram.ncu.csv" "the read's gpu__time_duration"
     dramBanks := inferred 8 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
       "a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM, with a 45 ns row cycle"
     dramBankPs := Hopper.dramBankPs

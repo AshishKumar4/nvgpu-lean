@@ -622,6 +622,11 @@ def dramTurnaroundPs : Fact Nat :=
   inferred 1000 "meas-h100" ""
     ""
 
+/-- The share of an HBM3 channel's time its refresh takes, in thousandths: `dram.cu`'s reads (every SM streaming
+1 GiB), profiled on the H100 SXM at 342.4 µs against the model's 328.2 µs at the channels' full rate. -/
+def dramRefreshPermille : Fact Nat :=
+  inferred 41 "meas" "h100-sxm5/out/dram.ncu.csv" "the read's gpu__time_duration, 342.4 µs a GiB at 3352 GB/s peak" (some "H100 SXM5")
+
 /-- The banks of a 64-bit HBM3 channel a read waits on (`L2.chanStage`): two 32-bit pseudo-channels, each the
 eight the A100's 64-bit HBM2 pseudo-channel takes. -/
 def dramBanks : Fact Nat :=

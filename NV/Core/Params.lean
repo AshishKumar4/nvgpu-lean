@@ -180,6 +180,9 @@ structure MemoryParams where
   l2LatencyRefMHz : Fact Nat
   /-- Picoseconds a DRAM channel loses each time it turns between reading and writing. -/
   dramTurnaroundPs : Fact Nat
+  /-- Thousandths of a DRAM channel's time its refresh takes (the refresh cycle over the refresh interval,
+  tRFC/tREFI): the share of the peak rate (`dramBytesPerSec`) no transfer gets. -/
+  dramRefreshPermille : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
   /-- The banks a DRAM channel's reads spread over (`L2.chanStage`): a read waits for its bank, which each
   read holds `dramBankPs`, though the channel's data bus serves other banks' reads meanwhile. 0: none. -/
   dramBanks : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }

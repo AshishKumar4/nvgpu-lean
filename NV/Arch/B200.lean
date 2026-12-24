@@ -185,6 +185,9 @@ def b200 : Params := {
       ""
     dramStreamBytesPerSec := measOn 7311000000000 ""
       ""
+    -- `dram.cu`'s read, 167.7 µs a GiB by events (a few µs of it the launch's) against the model's 155.3 µs at
+    -- the channels' full rate.
+    dramRefreshPermille := inferred 25 "meas" "b200/out/dram.txt:2" "the read's best of five by events, less ~3 µs of launch"
     dramChannels := inferred 120 "meas" ""
       "" }
   tensor := {

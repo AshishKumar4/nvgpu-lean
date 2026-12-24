@@ -223,7 +223,9 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     xbarWriteBytes := m.xbarWriteBytesPerCycle.value
     xbarRed := m.xbarRedBytesPerCycle.value
     far := Rate.atClock m.l2FarBytesPerCycle.value ref clock
-    channel := Rate.perSecond m.dramBytesPerSec.value (p.clockMHz.value * channels)
+    -- Refresh takes its share of every channel's time (`dramRefreshPermille`).
+    channel := Rate.perSecond (m.dramBytesPerSec.value * (1000 - min m.dramRefreshPermille.value 999) / 1000)
+      (p.clockMHz.value * channels)
     turnBytes := m.dramTurnaroundPs.value * (m.dramBytesPerSec.value / channels) / 1000000000000
     dramBanks := m.dramBanks.value
     bankCycles := m.dramBankPs.value * p.clockMHz.value / 1000000

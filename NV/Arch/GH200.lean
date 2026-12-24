@@ -27,6 +27,8 @@ def gh200 : Params :=
       dramBusBits := measOn 6144 "" ""
       dramClockMHz := measOn 2619 "" ""
       dramBytesPerSec := measOn 4023000000000 "" ""
-      dramStreamBytesPerSec := measOn 3604900000000 "" "" } }
+      dramStreamBytesPerSec := measOn 3604900000000 "" ""
+      -- `dram.cu`'s read profiled at 286.8 µs a GiB against the model's 283.3 µs at the full rate.
+      dramRefreshPermille := measOn 12 "gh200/out/dram.ncu.csv" "the read's gpu__time_duration" } }
 
 end NV.Arch
