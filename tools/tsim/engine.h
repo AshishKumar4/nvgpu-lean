@@ -165,11 +165,21 @@ struct Slot {
   u64 lost = 0;
   std::optional<u64> codeLine;
   std::unordered_map<u64, u64> indirectLast;
+  // A try_wait spin replayed otherwise than recorded (`Engine::splice`): the events made for the path the
+  // timing takes, issued before the recording's from `cur` on; the last try_wait issued, whether it was made
+  // here, and where the recording goes on after the wait it stands for completes.
+  std::deque<Event> synth, synthIssued;  // synthIssued: those issued, kept (their requests point into them)
+  Event lastTry;
+  bool lastTrySynth = false;
+  size_t rejoinFrom = 0;
 
   const Event* current() const {
-    if (!live || !trace || cur >= trace->events.size()) return nullptr;
+    if (!live) return nullptr;
+    if (!synth.empty()) return &synth.front();
+    if (!trace || cur >= trace->events.size()) return nullptr;
     return &trace->events[cur];
   }
+  bool done() const { return synth.empty() && (!trace || cur >= trace->events.size()); }
   Pending& PW() { if (!pw) pw = std::make_unique<Pending>(); return *pw; }
   Pending& PR() { if (!pr) pr = std::make_unique<Pending>(); return *pr; }
   // Slot.settle: an exited warp with nothing in flight keeps no pending tables.
@@ -535,6 +545,77 @@ class Engine {
     st.au->start(t, Origin{si, s.smsp, s.cta, slot}, ev.op, ev.pc, st.outs);
   }
 
+  // splice: warp s's try_wait answered `ans`. Where the recording's answer was the other, the warp's path is
+  // made here through the spin loop (its branches on the wait's predicate, its sleeps, its retries) until it
+  // meets the recording's again just after a completed wait: a wait the timing holds until its barrier
+  // completes is one wait where the recording, its warps interleaved without time, may have spun.
+  void splice(Slot& s, bool ans) {
+    const Event tw = s.lastTry;
+    const auto& evs = s.trace->events;
+    auto barrier = [](const Event& e) { return e.req.lanes.empty() ? ~u64(0) : e.req.lanes[0].addr; };
+    if (!s.lastTrySynth) {
+      if (ans == tw.tryWaitTrue) return;
+      if (ans) {
+        // The recording spun: it goes on after its wait's first completed try.
+        size_t k = s.cur;
+        while (k < evs.size() && !(evs[k].kind == Kind::mem && evs[k].tryWaitTrue && barrier(evs[k]) == barrier(tw) &&
+                                   ins(evs[k].pc).opcode == "SYNCS" && ins(evs[k].pc).hasMod("TRYWAIT")))
+          ++k;
+        if (k == evs.size()) throw std::runtime_error("tsim: a try_wait's spin the recording never completes");
+        s.rejoinFrom = k + 1;
+      } else s.rejoinFrom = s.cur;
+    }
+    Loc pred = 0xFFFF;
+    for (Loc l : ins(tw.pc).writes)
+      if (l >= 512 && l < 528) { pred = l; break; }
+    std::deque<Event> out;
+    u64 pc = tw.pc + 1;
+    for (int step = 0; step < 64; ++step) {
+      if (ans)
+        for (size_t j = s.rejoinFrom; j < std::min(evs.size(), s.rejoinFrom + 8); ++j)
+          if (evs[j].pc == pc) {
+            s.cur = j;
+            s.synth = std::move(out);
+            return;
+          }
+      if (pc >= tr.code.size()) break;
+      const Static& in = ins(pc);
+      Event ev;
+      ev.pc = (uint32_t)pc; ev.m = tw.m; ev.on = tw.m; ev.kind = Kind::next;
+      if (in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) {
+        if (ans) break;
+        ev = tw;
+        ev.pc = (uint32_t)pc;
+        out.push_back(std::move(ev));
+        s.cur = s.rejoinFrom;
+        s.synth = std::move(out);
+        return;
+      }
+      if (in.opcode == "BRA" && !in.hasMod("DIV") && !in.hasMod("ANY") && !in.predOperands && in.target != 0xFFFFFFFFu) {
+        bool taken = true;
+        if (in.guard >= 0) {
+          if ((Loc)in.guard != pred) break;
+          taken = ans != in.guardNeg;
+        }
+        ev.on = taken ? tw.m : 0;
+        out.push_back(ev);
+        pc = taken ? in.target : pc + 1;
+        continue;
+      }
+      if (in.opcode == "NANOSLEEP" && in.guard < 0) {
+        for (auto& x : evs)
+          if (x.pc == pc) { ev.sleepNs = x.sleepNs; break; }
+        out.push_back(ev);
+        pc += 1;
+        continue;
+      }
+      break;
+    }
+    throw std::runtime_error("tsim: a try_wait's spin at code index " + std::to_string(tw.pc) +
+                             " leaves the recorded path at " + std::to_string(pc) + " (" +
+                             (pc < tr.code.size() ? ins(pc).opcode : std::string("?")) + ")");
+  }
+
   // ---- pass: one step of SM `focus` before `stop` ----
   bool pass(u64 focus, u64 stop, St& st) {
     u64 t = st.t;
@@ -617,6 +698,7 @@ class Engine {
         if (s.atTryWait && in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) {
           s.atTryWait = false;
           s.readyAt = std::max(s.readyAt, d.at);
+          if (d.answer >= 0) splice(s, d.answer == 1);
         }
         if (s.pw) s.pw->remove(in.writes);
         s.inflight.erase(mw.load);
@@ -815,7 +897,15 @@ class Engine {
       st.c.stalls[(int)Stall::dispatch] += lost;
     }
     s.lastIssue = t; s.why = Stall::wait; s.lost = 0;
-    const Event& e = *s.current();
+    // The event issued: the next made one, else the recording's next.
+    bool synthetic = !s.synth.empty();
+    const Event* ep;
+    if (synthetic) {
+      s.synthIssued.push_back(std::move(s.synth.front()));
+      s.synth.pop_front();
+      ep = &s.synthIssued.back();
+    } else ep = &s.trace->events[s.cur++];
+    const Event& e = *ep;
     u64 pc = e.pc;
     const Static& in = ins(pc);
     if (!in.hasTiming) throw std::runtime_error(in.opcode + " at pc " + std::to_string(in.byteOffset) + ": no timing class");
@@ -894,7 +984,6 @@ class Engine {
         u64 rr = in.readRelease == 0 ? p.readRelease : in.readRelease;
         u64 at = std::max(t + rr, s.lastMem);
         auto req = std::make_shared<MReq>(MReq::of(e.req));
-        if (in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) req->expect = e.tryWaitTrue ? 1 : 0;
         smem[si].reserve(q, SmMem::queueOf(req->space));
         std::vector<u64> after;
         for (Loc l : vectorRegs(in.reads)) {
@@ -1029,8 +1118,10 @@ class Engine {
       keep.push_back(release);
       v = std::move(keep);
     }
-    // The warp moves past the issue.
-    s.cur += 1;
+    if (e.kind == Kind::mem && in.opcode == "SYNCS" && in.hasMod("TRYWAIT")) {
+      s.lastTry = e;
+      s.lastTrySynth = synthetic;
+    }
     bool indirect = in.opcode == "BRX" || in.opcode == "JMX";
     static const std::set<std::string> transfers = {"BRA", "BRX", "JMP", "JMX", "CALL", "RET"};
     u64 redirect = 0;
@@ -1046,8 +1137,7 @@ class Engine {
     u64 hold = std::max<u64>(in.yield ? std::max<u64>(in.stall, 2) : std::max<u64>(in.stall, 1), holds ? latency : 0) +
                redirect + (in.opcode == "ERRBAR" ? p.errbarCycles : 0);
     s.readyAt = std::max(s.readyAt, t + hold);
-    bool done = !s.trace || s.cur >= s.trace->events.size();
-    s.live = s.live && !done;
+    s.live = s.live && !s.done();
     s.interlock = in.stall == 0 && p.stallZeroInterlocks;
     u64 queue = p.wgmmaQueueCycles;
     if (queue > 0 && in.pipe == 8) {

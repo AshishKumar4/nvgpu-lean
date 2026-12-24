@@ -155,7 +155,7 @@ def event (b : ByteArray) (pc m on : Nat) (a : Asked) (tryWaitTrue : Bool := fal
 
 /-- Instruction `i`'s static record (`trace.h`'s `readStatic`). -/
 def static (b : ByteArray) (p : Params) (i : Instr) (fp : Footprint) (srcs : Array Nat)
-    (constRefs : Array (Nat × Nat)) (constIndexed : Option (Nat × Nat × Int)) : ByteArray :=
+    (constRefs : Array (Nat × Nat)) (constIndexed : Option (Nat × Nat × Int)) (target : Option Nat) : ByteArray :=
   let ctrl := i.ctrl
   let bar (x : Option (Fin 6)) : Nat := match x with | some v => v.val | none => 255
   let guard := match i.guard with
@@ -181,7 +181,14 @@ def static (b : ByteArray) (p : Params) (i : Instr) (fp : Footprint) (srcs : Arr
   let wg : Nat := if !(i.opcode == "WARPGROUP" && i.hasMod "DEPBAR") then 0xFFFFFFFF else match i.operands[1]? with
     | some (Operand.imm n) => n.toNat
     | _ => 0xFFFFFFFF
-  u32 (u32 (u8 b sb) n) wg
+  let b := u32 (u32 (u8 b sb) n) wg
+  -- For replaying a try_wait's spin: a branch's target's code index, its guard's negation, whether it names
+  -- predicate operands of its own.
+  let neg := match i.guard with | some (_, true) => 1 | _ => 0
+  let preds := i.operands.any fun
+    | .reg ⟨.p, _⟩ _ | .reg ⟨.up, _⟩ _ | .not (.reg ⟨.p, _⟩ _) | .not (.reg ⟨.up, _⟩ _) => true
+    | _ => false
+  u8 (u8 (opt b target) neg) (if preds then 1 else 0)
 
 /-! ## Configuration -/
 

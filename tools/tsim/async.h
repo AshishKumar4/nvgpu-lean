@@ -435,13 +435,13 @@ struct State {
         const AsyncRec& m = *g.rec;
         u64 q = o.sm * p.smsps;
         u64 perSM = m.inBits == 16 ? p.fma16 : m.inBits == 32 ? p.fmaTF32 : p.fma8;
-        u64 macs = m.paired ? (m.macs + 1) / 2 : m.macs;
+        u64 half = m.paired ? (m.macs + 1) / 2 : m.macs;
         u64 s = t, latency = p.tcgen05Latency;
         if (m.macs == 0 && p.tcgen05CopyCycles > 0) {
           g.copyCycles = p.tcgen05CopyCycles;
           latency = p.tcgen05CopyCycles;
         } else {
-          u64 busy = std::max((macs + std::max<u64>(perSM, 1) - 1) / std::max<u64>(perSM, 1), p.tcgen05MinCycles);
+          u64 busy = std::max((half + std::max<u64>(perSM, 1) - 1) / std::max<u64>(perSM, 1), p.tcgen05MinCycles);
           s = (u64)gmma[q].reserve(t, busy);
           g.portAt = s;
           tensorBusy[q] += busy;

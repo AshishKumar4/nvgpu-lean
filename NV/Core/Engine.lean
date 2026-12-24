@@ -2770,7 +2770,10 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                            let json := Lean.Json.mkObj [("config", Tsim.config memCfg), ("params", Tsim.params p),
                              ("launch", launch)]
                            let statics := (Array.range k.code.size).map fun i =>
-                             Tsim.static ByteArray.empty p k.code[i]! fps[i]! sources[i]! constRefs[i]! constIndexed[i]!
+                             let target := match k.code[i]!.operands.toList.getLast? with
+                               | some (.target t) => k.code.findIdx? (·.pc == t)
+                               | _ => none
+                             Tsim.static ByteArray.empty p k.code[i]! fps[i]! sources[i]! constRefs[i]! constIndexed[i]! target
                            Tsim.file json statics ((tsimEvs.toArray.qsort (·.1 < ·.1)).map (·.2)) })
 
 /-- Run the launch on a machine in a given state, to completion: the machine after it, and the

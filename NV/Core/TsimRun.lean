@@ -98,7 +98,7 @@ def countersOf (j : Lean.Json) : Except String Counters := do
   let stalls ← (← (← j.getObjVal? "stalls").getArr?).mapM (·.getNat?)
   let parts ← (← (← j.getObjVal? "smActiveParts").getArr?).mapM fun x => do
     let a ← x.getArr?
-    return (← (a[0]?.getD .null).getNat?, ← (a[1]?.getD .null).getNat?)
+    return (← (a[0]?.getD Lean.Json.null).getNat?, ← (a[1]?.getD Lean.Json.null).getNat?)
   let unq ← (← (← j.getObjVal? "unqualified").getArr?).mapM (·.getStr?)
   let pipes ← (← (← j.getObjVal? "pipeBusyMax").getArr?).mapM (·.getNat?)
   return {
@@ -135,7 +135,7 @@ def runTsim (bin : String) (p : Params) (machine : Machine) (l : Launch) : IO (E
                                                          "--machine-out", (dir / "machine.bin").toString, file.toString] }
     if out.exitCode != 0 then
       IO.FS.removeDirAll dir
-      return .error s!"tsim: {out.stderr.trimRight}"
+      return .error s!"tsim: {out.stderr}"
     let counters ← IO.FS.readFile (dir / "counters.json")
     let after ← IO.FS.readBinFile (dir / "machine.bin")
     IO.FS.removeDirAll dir

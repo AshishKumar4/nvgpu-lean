@@ -89,7 +89,8 @@ struct MReq {
   uint32_t sharedMask = 0;      // Req.sharedPart
   std::array<u64, 32> sharedAddr{};
   uint32_t a = 0, b = 0, c = 0;  // an mbarrier operation's operands
-  int8_t expect = -1;            // a try_wait's answer in the recorded run (1: it returned true)
+  // A tensor-memory request's lanes (tcgen05.ld/st name up to 32 per thread): their addresses, any count.
+  std::vector<u64> wide;
 
   bool has(int l) const { return mask >> l & 1; }
   bool returns() const { return op == Op::ld || op == Op::atom || op == Op::mbar; }
@@ -108,6 +109,10 @@ struct MReq {
     MReq m;
     m.space = r.space; m.op = r.op; m.sub = r.sub; m.bytes = r.bytes; m.sem = r.sem; m.scope = r.scope;
     m.proxy = r.proxy; m.words = r.words; m.hint = &r.hint; m.a = r.a; m.b = r.b; m.c = r.c;
+    if (r.space == Space::tmem && r.size > 32) {
+      for (auto& l : r.lanes) m.wide.push_back(l.addr);
+      return m;
+    }
     if (r.size > 32 || r.sharedSize > 32) throw std::runtime_error("tsim: a request of more than 32 lanes");
     for (auto& l : r.lanes) { m.mask |= 1u << l.lane; m.addr[l.lane] = l.addr; }
     for (auto& l : r.sharedPart) { m.sharedMask |= 1u << l.lane; m.sharedAddr[l.lane] = l.addr; }
@@ -251,6 +256,7 @@ struct Delivery {
   Origin origin;
   u64 at = 0;
   bool fence = false;
+  int8_t answer = -1;  // a try_wait's answer
 };
 
 }  // namespace tsim

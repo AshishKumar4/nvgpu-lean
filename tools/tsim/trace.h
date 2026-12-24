@@ -48,6 +48,9 @@ struct Static {
   // DEPBAR.LE SBk, n (depbarSb 255: not one); WARPGROUP.DEPBAR.LE gsb0, n (wgDepbar 0xFFFFFFFF: not one).
   uint8_t depbarSb = 255;
   uint32_t depbarN = 0, wgDepbar = 0xFFFFFFFF;
+  // A branch's target's code index (0xFFFFFFFF: none), its guard's negation, predicate operands of its own.
+  uint32_t target = 0xFFFFFFFF;
+  bool guardNeg = false, predOperands = false;
   bool hasMod(const char* m) const {
     for (auto& x : mods)
       if (x == m) return true;
@@ -258,6 +261,7 @@ class Reader {
     for (auto& c : s.constRefs) { c.first = u32(); c.second = u32(); }
     s.constIndexedBank = (int32_t)u32();
     s.depbarSb = u8(); s.depbarN = u32(); s.wgDepbar = u32();
+    s.target = u32(); s.guardNeg = u8(); s.predOperands = u8();
     return s;
   }
   Event readEvent() {

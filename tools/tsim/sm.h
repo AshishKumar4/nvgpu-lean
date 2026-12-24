@@ -45,6 +45,7 @@ struct ReqState {
   bool fence = false, async = false, tensor = false, wgmma = false, code = false;
   u64 tensorShares = 1, op = 0, issued = 0, toOrder = 0, departAt = 0;
   std::optional<u64> heldUntil;
+  int8_t answer = -1;  // a try_wait's answer (1: its barrier is past the phase it waits on)
 };
 
 struct Held {
@@ -498,8 +499,26 @@ struct SmMem {
         pushBank(t, id, o.cta, req->mask, key, req);
         break;
       }
+      case Space::tmem: {
+        // The SM's own tensor memory; a CTA pair's peer's (past 2^24) is reached over the network.
+        bool own = false, peer = false;
+        auto look = [&](u64 a) { (a < (u64(1) << 24) ? own : peer) = true; };
+        if (!req->wide.empty()) for (u64 a : req->wide) look(a);
+        else for (int l = 0; l < 32; ++l) if (req->has(l)) look(req->addr[l]);
+        if (peer) throw std::runtime_error("tsim: a CTA pair's tensor memory is not ported yet");
+        u64 n = own ? 1 : 0;
+        reqs[id].parts = n;
+        reqs[id].toOrder = n + 1;
+        passed(id);
+        if (n == 0) pushDone(t, id);
+        else {
+          SmEv e; e.kind = SmEv::tmem; e.req = id;
+          push(t + c.tmemLatency, std::move(e));
+        }
+        break;
+      }
       default:
-        throw std::runtime_error("tsim: shared::cluster, tensor-memory and other spaces are not ported yet");
+        throw std::runtime_error("tsim: shared::cluster and other spaces are not ported yet");
     }
     if (req->sharedMask != 0) {
       auto part = std::make_shared<MReq>(*req);
@@ -724,8 +743,8 @@ struct SmMem {
       }
     }
     countBank(w, conflicts);
-    // A try_wait answers here: the recorded run's answer must be this one, or the warp's path would differ.
-    if (r.expect >= 0) {
+    // A try_wait answers here: its first lane's barrier past the phase of the parity it waits on.
+    if (r.hasHint("TRYWAIT")) {
       uint32_t lm = lanes & r.mask;
       long want = -1;
       if (r.hint)
@@ -733,9 +752,8 @@ struct SmMem {
           if (o.rfind("want", 0) == 0) want = std::stol(o.substr(4));
       if (lm != 0 && want >= 0) {
         auto it = mbar.find({cta, r.addr[__builtin_ctz(lm)]});
-        u64 w = it != mbar.end() ? it->second : 0;
-        if ((int)((long)(w >> 63) != want) != r.expect)
-          throw std::runtime_error("tsim: a try_wait answers otherwise than in the recorded run (spins are not replayed yet)");
+        u64 word = it != mbar.end() ? it->second : 0;
+        reqs[id].answer = (long)(word >> 63) != want ? 1 : 0;
       }
     }
     performShared(t, cta, r, lanes);
@@ -800,7 +818,7 @@ struct SmMem {
     reqs[id] = ReqState{};
     delivered.push_back(id);
     Delivery d;
-    d.id = id; d.origin = r.origin; d.at = t; d.fence = r.fence;
+    d.id = id; d.origin = r.origin; d.at = t; d.fence = r.fence; d.answer = r.answer;
     if (r.fence || r.code || r.async) return d;
     WarpMem& w = warp(r.origin.slot);
     Drained kind = drainedOf(*r.req);
@@ -832,6 +850,7 @@ struct SmMem {
         case SmEv::tag: tagStage(at, e.req, e.g); break;
         case SmEv::bank: bankStage(at, e.req, e.cta, e.lanes, e.key, e.r); break;
         case SmEv::dataShare: take(SmRes::data, at, e.cycles); break;
+        case SmEv::tmem: passed(e.req); complete(e.req, at); break;
         case SmEv::tryWaitEnd: tryWaitEnd(at, e.cta, e.addr, e.req, e.deadline); break;
         case SmEv::arrive: arriveStage(at, *e.msg); break;
         case SmEv::done: out.push_back(finish(at, e.req)); break;
