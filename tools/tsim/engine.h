@@ -712,6 +712,25 @@ class Engine {
         pc += 1;
         continue;
       }
+      // An instruction the wait's predicate turns off (`@!P0 SYNCS.PHASECHK…` after a wait that succeeded): issued,
+      // doing nothing, as recorded instances of a guarded-off instruction issue.
+      if (in.guard >= 0 && (Loc)in.guard == pred && ans == in.guardNeg) {
+        ev.on = 0;
+        out.push_back(ev);
+        pc += 1;
+        continue;
+      }
+      // A second test of the barrier the wait's predicate lets run (`@!P0 SYNCS.PHASECHK.TRANS64` after a failed
+      // wait): another try, as the wait itself.
+      if (in.guard >= 0 && (Loc)in.guard == pred && in.opcode == "SYNCS" && in.hasMod("PHASECHK")) {
+        if (ans) break;
+        ev = tw;
+        ev.pc = (uint32_t)pc;
+        out.push_back(std::move(ev));
+        s.cur = s.rejoinFrom;
+        s.synth = std::move(out);
+        return;
+      }
       // Other unguarded work on the way (YIELD, a counter's IMAD): issued as recorded instances of it issue, a
       // register result if it writes one; the wait's predicate no longer stands once it is overwritten.
       static const std::set<std::string> stops = {"BRX", "JMP", "JMX", "CALL", "RET", "EXIT", "BAR", "SYNCS", "BSYNC",
