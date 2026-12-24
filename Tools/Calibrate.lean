@@ -1736,7 +1736,9 @@ def main (args : List String) : IO UInt32 := do
     | "--only" :: s :: rest => opts rest dir gaps (some s) strict
     | "--strict" :: rest => opts rest dir gaps only true
     | _ => none
-  let some (dir, gapsFile, only, strict) := opts args "measurements" none none false
+  -- `--simulate`: print the model's values without comparing them (where the results are not).
+  let simulateOnly := args.contains "--simulate"
+  let some (dir, gapsFile, only, strict) := opts (args.filter (· != "--simulate")) "measurements" none none false
     | IO.eprintln usage; return 2
   let gaps ← match gapsFile with
     | some g => readGaps g
@@ -1767,6 +1769,23 @@ def main (args : List String) : IO UInt32 := do
   for c in todo do
     let part := partOf c
     let some p := NV.Arch.parts.lookup part | throw <| .userError s!"no part {part}"
+    -- `--simulate`: the model's values alone, read against no results (a machine without them).
+    if simulateOnly then
+      let p := match c.clockMHz with
+        | some m => { p with clockMHz := { p.clockMHz with value := m } }
+        | none => p
+      let p ← NV.Arch.sweepOverrides p
+      let key := s!"{c.bench} {p.target.value}"
+      let ks ← match benches.lookup key with
+        | some ks => pure ks
+        | none =>
+          let ks ← compile work c.bench p.target.value
+          benches := (key, ks) :: benches
+          pure ks
+      match c.run p ks with
+      | .error e => pending := pending + 1; IO.println s!"{c.out} {c.key}: pending: {e}"
+      | .ok sim => IO.println s!"{c.out} {c.key}: simulated {sim}"
+      continue
     -- Results from before a bench was added, or gained lines, lack its file or the line: not compared.
     let (path, _, n) ← IO.ofExcept (citation dir c)
     unless ← path.pathExists do

@@ -1,0 +1,50 @@
+# The model's values for calibration cases, without their measurements (`calibrate --simulate`): per item, the
+# cases `only` selects with the sweep overrides `env` (NV.Arch.sweepOverrides), on request. The measurements stay
+# where they are; this prints what the model says. Three items at once: the account's runners are shared.
+name: simulate
+on:
+  workflow_dispatch:
+    inputs:
+      items:
+        description: 'JSON list of {"only", "env"}'
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: simulate
+  cancel-in-progress: false
+jobs:
+  item:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        item: ${{ fromJSON(inputs.items) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lean toolchain
+        run: |
+          curl -fsSL -o /tmp/elan.tgz https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  /tmp/elan.tgz" | sha256sum -c
+          tar xzf /tmp/elan.tgz -C /tmp && /tmp/elan-init -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cut -d: -f2 lean-toolchain)"
+      - uses: actions/cache/restore@v4
+        with:
+          path: .lake/build
+          key: lake-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+          restore-keys: lake-${{ hashFiles('lean-toolchain') }}-
+      - name: CUDA compiler tools
+        run: sh tools/cuda/install.sh "$HOME/cuda" && echo "$HOME/cuda/bin" >> "$GITHUB_PATH"
+      - name: Simulate
+        env:
+          ONLY: ${{ matrix.item.only }}
+          SWEEP: ${{ matrix.item.env || '' }}
+        run: lake build calibrate > /dev/null && env $SWEEP lake exe calibrate --simulate --only "$ONLY" | tee simulate.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulate-${{ strategy.job-index }}
+          path: simulate.txt
