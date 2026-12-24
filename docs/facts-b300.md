@@ -348,7 +348,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2LatencyRefMHz` | 1980 | measured | engine | `meas-h200`  |  |
 | `mem.dramTurnaroundPs` | 1000 | inferred | engine | `meas` b200/out/dram.txt:4 | the copy's best of five by events |
 | `mem.dramRefreshPermille` | 25 | inferred | engine | `meas` b200/out/dram.txt:2 | the read's best of five by events, less ~3 µs of launch |
-| `mem.dramBanks` | 16 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels |
+| `mem.dramBanks` | 64 | inferred | engine | `meas` b200/out/tma.txt:16 | the chip's TMA stream from DRAM within 6% on the B200 and 10% on the B300, where more banks add nothing |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 
 ## Tensor cores (per SM per cycle, dense)
