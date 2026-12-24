@@ -135,7 +135,7 @@ def h100Pcie : Params := { h100 with
     l2FarHitLatency := pub 414 "luo2025" "Table 3 (far L2 hit)" "H800 PCIe"
     dramLatency := pub 650 "luo2025" "Table 4: near 555.5, far 743.7 cycles" "H800 PCIe"
       ""
-    dramLatencyRefMHz := inferred 0 "luo2025" "Table 4" "its clock unstated: the same cycles at every clock"""
+    dramLatencyRefMHz := inferred 0 "luo2025" "Table 4" "its clock unstated: the same cycles at every clock"
     dramBusBits := measOn 5120 ""
       ""
     dramClockMHz := measOn 1593 ""
