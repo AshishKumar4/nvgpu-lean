@@ -82,7 +82,6 @@ def fill (t : Tags) (line mask : Nat) (write : Bool) : Tags × Option (Nat × Na
       ({ t with set := t.set.modify s (·.set! v way), lines := t.lines.modify s (·.set! v line), clock },
         some (old.line, old.dirty))
 
-/-- Drop the sectors `mask` of `line`. -/
 /-- The dirty sectors of `line` (0: absent or clean). -/
 def dirtyOf (t : Tags) (line : Nat) : Nat :=
   match t.find? line with
@@ -95,6 +94,7 @@ def clean (t : Tags) (line : Nat) : Tags :=
   | (s, some i) => { t with set := t.set.modify s (·.modify i fun w => { w with dirty := 0 }) }
   | (_, none) => t
 
+/-- Drop the sectors `mask` of `line`. -/
 def invalidate (t : Tags) (line mask : Nat) : Tags :=
   match t.find? line with
   | (s, some i) =>
