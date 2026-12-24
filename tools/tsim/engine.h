@@ -726,9 +726,16 @@ class Engine {
       }
       break;
     }
+    // The way from the wait, each instruction's form, guard (its predicate's index, ! when negated) and target.
+    std::string way;
+    for (u64 q = tw.pc; q < std::min<u64>(code.size(), pc + 4); ++q) {
+      const Static& x = ins(q);
+      way += " " + std::to_string(q) + ":" + (x.guard >= 0 ? std::string(x.guardNeg ? "@!" : "@") + std::to_string(x.guard) + " " : "") +
+             x.form + (x.target != 0xFFFFFFFFu ? "->" + std::to_string(x.target) : "");
+    }
     throw std::runtime_error("tsim: a try_wait's spin at code index " + std::to_string(tw.pc) +
-                             " leaves the recorded path at " + std::to_string(pc) + " (" +
-                             (pc < code.size() ? ins(pc).opcode : std::string("?")) + ")");
+                             " leaves the recorded path at " + std::to_string(pc) + " (wait predicate " +
+                             std::to_string(pred) + ", answered " + (ans ? "true" : "false") + "):" + way);
   }
 
   // ---- pass: one step of SM `focus` before `stop` ----
