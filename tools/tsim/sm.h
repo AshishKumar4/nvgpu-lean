@@ -706,7 +706,7 @@ struct SmMem {
     w.queued -= 1;
     w.inflight += 1;
     if (r.req->acquire()) w.acquiring += 1;
-    u64 a = take(ports[resIndex(SmRes::addr, q)], kAddr, t, addrTicks(*r.req)).first;
+    u64 a = tsim::take(ports[resIndex(SmRes::addr, q)], kAddr, t, addrTicks(*r.req)).first;
     u64 s0 = (u64)ports[resIndex(SmRes::lsu)].reserve(a, c.lsuInterval);
     route(std::max(s0, r.issued + c.front), id);
     for (auto& m : mio)
