@@ -129,9 +129,13 @@ structure MemoryParams where
   storeRegCycles : Fact Nat
   /-- A sub-partition's shared-memory data path, bytes per thousand cycles: a shared load's lanes'
   bytes pass at this rate beside its address calculation (0: no such limit). -/
-  subLoadBytesPerKCycle : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  subLoadBytesPerKCycle : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" },
+      note := "no sub-partition data path measured on this part" }
   /-- The same for a shared store's bytes, after its address calculation (0: no such limit). -/
-  subStoreBytesPerKCycle : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  subStoreBytesPerKCycle : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" },
+      note := "no sub-partition data path measured on this part" }
   /-- L1 or shared memory data bytes per cycle per SM. -/
   l1BytesPerCycle : Fact Nat
   /-- L1 tag lookups (sectors) per cycle per SM. -/
@@ -200,7 +204,9 @@ structure MemoryParams where
     { value := 0, kind := .inferred, source := { ref := "meas-h200", loc := "benchA.txt: atom_relaxed_gpu" } }
   /-- The SM clock `dramLatency` was measured at. DRAM's part of a miss, beyond the L2's (`Config.dramExtra`), is time:
   at another clock it takes the cycles that time is. 0: the same cycles at every clock. -/
-  dramLatencyRefMHz : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  dramLatencyRefMHz : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" },
+      note := "no clock measured with this part's DRAM latency: its cycles at any clock" }
   deriving Repr, Inhabited
 
 /-- A sub-partition's register file: banks, read ports and the operand reuse cache. -/
