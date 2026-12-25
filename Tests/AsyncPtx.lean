@@ -148,4 +148,19 @@ def main : IO UInt32 := do
     f32OfInt ((List.range kD).foldl (fun s kk => s + ai (x / nD) kk * bi (x % nD) kk) 0)
   ok := (← check "gemm integer-valued" (run prog "gemm" (1, 1, 1) 256 ps g (4 * (8192 + 16384) + 64))
     cB (bytesOfWords want)) && ok
+  -- A 3-D reduction from a 128B-swizzled box crossing the tensor's edge in columns and rows (tests/diff/tmared3d.ptx):
+  -- the tensor {80, 129, 2} f32 at the base, the box {32, 64, 1} added at {64, 100, 1}; box row r, column c holds
+  -- 32r + c, and only r < 29, c < 16 lie inside.
+  let m3 ← IO.ofExcept (read (← IO.FS.readFile "tests/diff/tmared3d.ptx"))
+  let prog3 ← IO.ofExcept (Sem.Prog.ofModule m3)
+  let map3 : TensorMap :=
+    { dtype := .f32, rank := 3, globalAddress := base, globalDim := #v[80, 129, 2, 1, 1],
+      globalStrides := #v[320, 41280, 0, 0], boxDim := #v[32, 64, 1, 1, 1], elementStrides := #v[1, 1, 1, 1, 1],
+      swizzle := .b128 }
+  let ps3 ← IO.ofExcept (params m3 "tmared3d_sw128_edge" [le base.toNat 8, (TensorMap.encode map3).data.toList])
+  let want3 := (Array.range (80 * 129 * 2)).map fun i =>
+    let (x, y, z) := (i % 80, (i / 80) % 129, i / (80 * 129))
+    if z == 1 && 100 ≤ y && 64 ≤ x then f32OfInt (((y - 100) * 32 + (x - 64) : Nat) : Int) else 0
+  ok := (← check "tmared3d swizzled edge" (run prog3 "tmared3d_sw128_edge" (1, 1, 1) 128 ps3
+    (Store.empty base (4 * 80 * 129 * 2))) base (bytesOfWords want3)) && ok
   return if ok then 0 else 1

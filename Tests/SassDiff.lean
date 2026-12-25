@@ -209,6 +209,16 @@ def cases : List Case := [
         elementStrides := #v[1, 1, 1, 1, 1] }).data.toList],
     forms := ["UTMAREDG.2D.ADD"], formTargets := ["sm_90a"],
     skipOn := [("sm_80", "no TMA before sm_90")] },
+  -- A 3-D reduction from a 128B-swizzled box crossing the tensor's edge in columns and rows (Rime's Hopper backward
+  -- dQ form): the tensor {80, 129, 2} f32 is buffer 0 at the base.
+  { file := "tests/diff/tmared3d.ptx", kernel := "tmared3d_sw128_edge", threads := 128,
+    bufs := [Array.replicate (80 * 129 * 2) 0],
+    extra := [(NV.Async.TensorMap.encode
+      { dtype := .f32, rank := 3, globalAddress := Tests.base, globalDim := #v[80, 129, 2, 1, 1],
+        globalStrides := #v[320, 41280, 0, 0], boxDim := #v[32, 64, 1, 1, 1],
+        elementStrides := #v[1, 1, 1, 1, 1], swizzle := .b128 }).data.toList],
+    forms := ["UTMAREDG.3D.ADD"], formTargets := ["sm_90a"],
+    skipOn := [("sm_80", "no TMA before sm_90")] },
   -- A map the kernel builds on the device (tensormap.replace of a copy in global memory), then
   -- loads through.
   { file := "tests/diff/tmreplace.ptx", kernel := "tmreplace", threads := 32, per := 5,
