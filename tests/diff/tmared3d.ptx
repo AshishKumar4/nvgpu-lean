@@ -8,7 +8,7 @@
 // INTERLEAVE_NONE, SWIZZLE_128B, OOB fill none. Global starts at zero.
 // Expected: G[1][100 + r][64 + c] == r * 32 + c for r < 29, c < 16; every other element 0 (box rows 29..63 and box
 // columns 16..31 lie outside the tensor).
-.version 8.5
+.version 9.0
 .target sm_90a
 .address_size 64
 
