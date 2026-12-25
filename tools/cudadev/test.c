@@ -493,6 +493,35 @@ static void gangChecks(void) {
     }
   }
   check("two devices' kernels waiting on each other meet three times", ok);
+  // The same through graphs, as XLA launches its kernels: each device's launch captured on its stream, the
+  // graphs launched together (a captured kernel node runs on its graph launch's device).
+  CUgraphExec exec[2];
+  unsigned long long turn = 4;
+  for (int d = 0; d < 2; d++) {
+    CUdeviceptr mine = word[d], theirs = word[1 - d];
+    void *args[] = {&mine, &theirs, &turn};
+    CUgraph g;
+    CK(cuCtxSetCurrent(ctx[d]));
+    CK(cuStreamBeginCapture(stream[d], CU_STREAM_CAPTURE_MODE_THREAD_LOCAL));
+    CK(cuLaunchKernel(fn[d], 1, 1, 1, 1, 1, 1, 0, stream[d], args, NULL));
+    CK(cuStreamEndCapture(stream[d], &g));
+    CK(cuGraphInstantiateWithFlags(&exec[d], g, 0));
+    CK(cuGraphDestroy(g));
+  }
+  for (int d = 0; d < 2; d++) {
+    CK(cuCtxSetCurrent(ctx[d]));
+    CK(cuGraphLaunch(exec[d], stream[d]));
+  }
+  ok = 1;
+  for (int d = 0; d < 2; d++) {
+    unsigned long long heard[2];
+    CK(cuCtxSetCurrent(ctx[d]));
+    CK(cuStreamSynchronize(stream[d]));
+    CK(cuMemcpyDtoH(heard, word[d], sizeof heard));
+    ok = ok && heard[0] == turn && heard[1] == turn;
+    CK(cuGraphExecDestroy(exec[d]));
+  }
+  check("two devices' graphs of kernels waiting on each other meet", ok);
   for (int d = 0; d < 2; d++) {
     CK(cuCtxSetCurrent(ctx[d]));
     CK(cuMemFree(word[d]));

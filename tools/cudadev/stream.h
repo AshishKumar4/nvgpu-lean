@@ -327,8 +327,9 @@ static CUresult captureLaunch(Op *o) {
   return ok ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
 }
 
-// A launch's run; `peers`: a gang's other launches (`runGang`), run with it as one launch over every device's memory.
-static CUresult runKernelWith(Op *o, Op **peers, int npeers) {
+// A launch's run on the current device (`gcur`); `peers`: a gang's other launches (`runGang`) and the devices they run
+// on (`peerGpus`), run with it as one launch over every device's memory.
+static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers) {
   CUfunction f = o->f;
   if (xlaDelayKernel(f->name)) {
     if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s: XLA's timer delay, completed at once\n", f->name);
@@ -408,7 +409,7 @@ static CUresult runKernelWith(Op *o, Op **peers, int npeers) {
     lean_object *ps = lean_alloc_array((size_t)npeers + 1, (size_t)npeers + 1);
     for (int i = 0; i <= npeers; i++) {
       Op *x = i ? peers[i - 1] : o;
-      lean_sarray_cptr(gs)[i] = (uint8_t)x->gpu;
+      lean_sarray_cptr(gs)[i] = (uint8_t)(i ? peerGpus[i - 1] : gcur);
       lean_object *pb = lean_alloc_sarray(1, x->paramBytes, x->paramBytes);
       memcpy(lean_sarray_cptr(pb), x->params, x->paramBytes);
       lean_array_set_core(ps, (size_t)i, pb);
@@ -511,9 +512,11 @@ static CUresult runKernelWith(Op *o, Op **peers, int npeers) {
 // runs them all, and the others take its result. A peer that never comes is a deadlock, as on the hardware: every
 // 10 s the wait names the devices it waits for, and with NVGPU_LEAN_GANG_MS=N the launch fails after N milliseconds,
 // naming them. NVGPU_LEAN_GANG=0: no gangs.
+// A launch waiting for its gang, on device `gpu`: the device its stream's worker runs it on (`gcur`), not `Op.gpu`,
+// which a graph's kernel node, made in a capture, does not set.
 typedef struct GangSlot {
   Op *o;
-  int taken, done;
+  int gpu, taken, done;
   CUresult r;
 } GangSlot;
 static pthread_mutex_t gangLock = PTHREAD_MUTEX_INITIALIZER;
@@ -546,7 +549,8 @@ static int passed(const struct timespec *t) {
 }
 
 static CUresult runGang(Op *o) {
-  GangSlot me = {o, 0, 0, CUDA_SUCCESS};
+  const int dev = gcur;
+  GangSlot me = {o, dev, 0, 0, CUDA_SUCCESS};
   const char *limit = getenv("NVGPU_LEAN_GANG_MS");
   const long ms = limit && *limit ? atol(limit) : 0;
   struct timespec deadline, say;
@@ -554,8 +558,8 @@ static CUresult runGang(Op *o) {
   later(&say, 10000);
   pthread_mutex_lock(&gangLock);
   // One gang launch waits a device at a time (another stream's waits its turn).
-  while (gangSlots[o->gpu]) pthread_cond_wait(&gangCv, &gangLock);
-  gangSlots[o->gpu] = &me;
+  while (gangSlots[dev]) pthread_cond_wait(&gangCv, &gangLock);
+  gangSlots[dev] = &me;
   pthread_cond_broadcast(&gangCv);
   for (;;) {
     if (me.taken) {
@@ -568,21 +572,22 @@ static CUresult runGang(Op *o) {
     char missing[4 * MAX_GPUS] = "";
     set[n++] = &me;
     for (int d = 0; d < ngpus; d++) {
-      if (d == o->gpu || gpus[d].primary.refs <= 0) continue;
+      if (d == dev || gpus[d].primary.refs <= 0) continue;
       want++;
       if (gangSlots[d] && !gangSlots[d]->taken && sameLaunch(gangSlots[d]->o, o)) set[n++] = gangSlots[d];
       else snprintf(missing + strlen(missing), sizeof missing - strlen(missing), " %d", d);
     }
     if (n == want) {
       Op *peers[MAX_GPUS];
+      int peerGpus[MAX_GPUS];
       for (int i = 0; i < n; i++) {
         set[i]->taken = 1;
-        gangSlots[set[i]->o->gpu] = NULL;
-        if (i) peers[i - 1] = set[i]->o;
+        gangSlots[set[i]->gpu] = NULL;
+        if (i) peers[i - 1] = set[i]->o, peerGpus[i - 1] = set[i]->gpu;
       }
       pthread_cond_broadcast(&gangCv);
       pthread_mutex_unlock(&gangLock);
-      CUresult r = n > 1 ? runKernelWith(o, peers, n - 1) : runKernelWith(o, NULL, 0);
+      CUresult r = runKernelWith(o, peers, peerGpus, n - 1);
       pthread_mutex_lock(&gangLock);
       for (int i = 1; i < n; i++) {
         set[i]->r = r;
@@ -593,11 +598,11 @@ static CUresult runGang(Op *o) {
       return r;
     }
     if (ms > 0 && passed(&deadline)) {
-      gangSlots[o->gpu] = NULL;
+      gangSlots[dev] = NULL;
       pthread_cond_broadcast(&gangCv);
       pthread_mutex_unlock(&gangLock);
       pthread_mutex_lock(&lock);
-      note("%s on device %d: no launch of it on device(s)%s within NVGPU_LEAN_GANG_MS=%ld", o->f->name, o->gpu, missing,
+      note("%s on device %d: no launch of it on device(s)%s within NVGPU_LEAN_GANG_MS=%ld", o->f->name, dev, missing,
            ms);
       if (!getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s\n", lastError);
       pthread_mutex_unlock(&lock);
@@ -605,7 +610,7 @@ static CUresult runGang(Op *o) {
     }
     if (passed(&say)) {
       fprintf(stderr, "nvgpu-lean: %s on device %d waits for its launch on device(s)%s (a gang launch)\n", o->f->name,
-              o->gpu, missing);
+              dev, missing);
       later(&say, 10000);
     }
     struct timespec until = say;
@@ -625,7 +630,7 @@ static CUresult runKernel(Op *o) {
     }
     if (f->sys) return runGang(o);
   }
-  return runKernelWith(o, NULL, 0);
+  return runKernelWith(o, NULL, NULL, 0);
 }
 
 static int onDevice(uintptr_t p) { return isDevice((CUdeviceptr)p); }
