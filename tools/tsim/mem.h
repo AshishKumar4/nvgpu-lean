@@ -33,6 +33,8 @@ struct Config {
   u64 subLoadBytes = 0, subStoreBytes = 0;
   // Lines a DRAM channel takes in a row before the next channel's (a power of two; a recording before it: 4).
   u64 chanShift = 2;
+  // Cycles more a DRAM read whose row is closed takes than one whose row is open (0: none; a recording before it: 0).
+  u64 rowMiss = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -49,6 +51,7 @@ struct Config {
     if (j.has("subLoadBytes")) subLoadBytes = j["subLoadBytes"].num();
     if (j.has("subStoreBytes")) subStoreBytes = j["subStoreBytes"].num();
     if (j.has("chanShift")) chanShift = j["chanShift"].num();
+    if (j.has("rowMiss")) rowMiss = j["rowMiss"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);

@@ -171,7 +171,7 @@ struct L2Mem {
     u64 start = std::max(t, bankFree[i]);
     bankFree[i] = start + cycles;
     bankRow[i] = {grp + 1, start};
-    return start - t;
+    return start - t + c.rowMiss;
   }
 
   void writeBack(u64 t, bool evicted, u64 line, u64 dirty) {
