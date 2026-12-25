@@ -700,6 +700,18 @@ def wgldsCases : List Case :=
            let r ← go p ks
            return Float.ofNat r[0]! / Float.ofNat (max r[1]! 1) }])
 
+/-- `wglds.cu` on a Modal B300 (`measurements/b300/modal/out/wglds.txt`, lines 1, 4, 7, 10; simulated with
+`wglds16.cu`'s kernel, as `wgldsCases`): warpgroup 1 alone (sm_103a has no wgmma) times shared-memory accesses (LDS.64 eight a round, a dependent LDS.32 chain, STS.128 and LDS.128
+eight a round): cycles per access, the slowest warp's. -/
+def wgldsB300Cases : List Case :=
+  (List.range 4).map fun kind =>
+    { out := s!"measurements/b300/modal/out/wglds.txt:{1 + 3 * kind}", key := "cycles_per_access", part := "b300",
+      bench := "gh200/bench/wglds16", clockMHz := some 2032
+      run := fun p ks => do
+        let r ← launch p (← kernel ks "_Z1kPyiif") 1 256 [resultBase.toNat, kind, 0, 0x3f800000] 12
+          (dynShared := 8192 + 16384 + 16384) (bytes := 4096)
+        return Float.ofNat ((List.range 4).foldl (fun m w => max m r[8 + w]!) 0) / 4096.0 }
+
 /-- `wgmio.cu` on the GH200 (`measurements/gh200/out/wgmio.txt`, lines 2–7): warpgroup 1 streams
 STS.128 or sleeps (`__nanosleep(1000)` until told to stop) while warpgroup 0 times 4096 dependent
 steps of an LDG.CG chain through an L2-resident table, an LDS chain or an FFMA chain (each step
@@ -1509,6 +1521,7 @@ def cases : List Case :=
   -- The same benches on Modal's GPUs (2026-12-24, clocks unlocked: each part at its boost clock), B300's first.
   rwsweepCases "a100-sxm4-40gb/modal" "a100-40" 108 1410 ++ rwsweepCases "h100-sxm5/modal" "h100" 132 1980 ++
   rwsweepCases "b300/modal" "b300" 148 2032 ++
+  wgldsB300Cases ++
   -- DRAM's sustained rate by mix (`dram.cu`), each part at its boost clock (the benches ran unlocked).
   dramCases "b200" "b200" 148 1965 ++ dramCases "h100-sxm5" "h100" 132 1980 ++ dramCases "gh200" "gh200" 132 1980 ++
   dramCases "a100-sxm4-40gb" "a100-40" 108 1410 ++
