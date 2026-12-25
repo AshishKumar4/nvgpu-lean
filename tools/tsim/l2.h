@@ -27,7 +27,7 @@ struct L2Ev {
 };
 
 struct DramRead {
-  u64 slice = 0, line = 0, mask = 0, after = 0;
+  u64 slice = 0, line = 0, mask = 0, after = 0, queued = 0;
   std::vector<std::pair<u64, L2Ev>> waiters;
 };
 
@@ -147,6 +147,9 @@ struct L2Mem {
   u64 channelOf(u64 line) const { return spread(line >> c.chanShift, c.channels); }
 
   std::vector<u64> chanBytes;  // bytes each channel moved (`TSIM_PROFILE`)
+  // DRAM reads' cycles (`TSIM_PROFILE`): in their channel's queue, on the channel, waiting for their bank, then the
+  // fixed latency; and their count.
+  u64 readQueued = 0, readOnChan = 0, readBank = 0, readFixed = 0, reads = 0;
   std::pair<u64, u64> takeChan(u64 ch, u64 t, u64 bytes, bool write) {
     if (chanBytes.size() <= ch) chanBytes.resize(c.channels, 0);
     chanBytes[ch] += bytes;
@@ -200,7 +203,7 @@ struct L2Mem {
 
   void queueRead(u64 t, u64 sm, u64 s, u64 line, u64 mask, u64 after, std::pair<u64, L2Ev> waiter) {
     DramRead d;
-    d.slice = s; d.line = line; d.mask = mask; d.after = after;
+    d.slice = s; d.line = line; d.mask = mask; d.after = after; d.queued = t;
     d.waiters.push_back(std::move(waiter));
     u64 id;
     if (!freeDram.empty()) { id = freeDram.back(); freeDram.pop_back(); dram[id] = std::move(d); }
@@ -236,6 +239,8 @@ struct L2Mem {
     u64 cLast = takeChan(ch, t, popcount(d.mask) * c.sectorBytes, false).second;
     u64 wait = bankAccess(ch, d.line, t, c.bankCycles);
     u64 fill = std::max(d.after, cLast + wait + c.dramExtra);
+    readQueued += t - std::min(t, d.queued); readOnChan += cLast - std::min(cLast, t); readBank += wait;
+    readFixed += fill - (cLast + wait); reads += 1;
     auto& f = l2Fill[d.slice];
     auto fe = f.find(d.line);
     u64 m = fe != f.end() ? fe->second.first : d.mask;

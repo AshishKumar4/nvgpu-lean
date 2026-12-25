@@ -103,6 +103,10 @@ int main(int argc, char** argv) {
           fprintf(stderr, "tsim: DRAM channels: busiest %llu bytes, mean %.0f (%.2fx)\n", mx,
                   (double)sum / e.l2->chanBytes.size(), mx * (double)e.l2->chanBytes.size() / std::max<unsigned long long>(sum, 1));
         }
+        if (e.l2 && e.l2->reads)
+          fprintf(stderr, "tsim: DRAM reads %llu, cycles each: queued %.0f, on the channel %.0f, bank %.0f, then %.0f\n",
+                  (unsigned long long)e.l2->reads, (double)e.l2->readQueued / e.l2->reads, (double)e.l2->readOnChan / e.l2->reads,
+                  (double)e.l2->readBank / e.l2->reads, (double)e.l2->readFixed / e.l2->reads);
         // The issue mix: warp instructions by form (opcode and modifiers), the most issued first.
         std::map<std::string, unsigned long long> byForm;
         unsigned long long all = 0;
