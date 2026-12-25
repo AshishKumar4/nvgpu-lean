@@ -28,7 +28,10 @@ operations expanded as the async units time them). tsim decides only when things
   bench recorded from its spec) is measured from a replay, under any `--set`, in minutes.
 - Each quantum's per-SM phase, and the decoding of a recording's warps, run on `TSIM_THREADS` threads (default: the
   machine's). The SMs of a quantum touch only their own state there, as the engine's workers do, so the count does
-  not change a report. `TSIM_PROFILE=1` prints where a replay's wall time went.
+  not change a report. `TSIM_PROFILE=1` prints, to standard error, where a replay's wall time went, each SM's CTAs
+  and the last to finish, the DRAM channels' balance, the issue mix, and the 30 instructions whose warps waited
+  longest to issue them, with each one's issues and its cycles an issue by stall reason (a stall counted at the
+  instruction that waited, as ncu's source view counts it).
 - Measured on a Modal 8-CPU container, H100 `short_conv` (270563 cycles): 42 s at 8 threads and 104 s at one, where
   the engine's timed run took 661 s; the same report at both thread counts.
 
