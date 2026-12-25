@@ -327,7 +327,8 @@ static CUresult captureLaunch(Op *o) {
   return ok ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
 }
 
-static CUresult runKernel(Op *o) {
+// A launch's run; `peers`: a gang's other launches (`runGang`), run with it as one launch over every device's memory.
+static CUresult runKernelWith(Op *o, Op **peers, int npeers) {
   CUfunction f = o->f;
   if (xlaDelayKernel(f->name)) {
     if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s: XLA's timer delay, completed at once\n", f->name);
@@ -357,15 +358,16 @@ static CUresult runKernel(Op *o) {
   // simulator runs it, from the memory the accelerated launches left.
   // Preparing (`accelPreparing`): every launch simulated, its kernel lifted and compiled.
   uint64_t cycles = 0;
-  const int capturing = captureOf(f->name);
+  // A gang is the simulator's (a host GPU would run one part's kernel after the other's), and not captured.
+  const int capturing = !npeers && captureOf(f->name);
   const int functional = capturing || functionalFor(f->name);
   uint8_t flags = (functional ? LAUNCH_FUNCTIONAL : 0) | (o->programmatic ? LAUNCH_PROGRAMMATIC : 0);
   // A timed launch's gap before its first CTA, which a programmatic launch overlaps with the kernel
   // before it (`Device.launchStart`); an accelerated launch's kept time leaves it out.
   uint64_t start = G.lean && !functional && !o->programmatic ? nvgpu_device_launch_start(lend()) : 0;
   int preparing = accelPreparing();
-  int timed = accelArch() && !functional && !preparing && accelTimeOf(o, &cycles);
-  int simulated = !accelArch() || preparing || (!functional && !timed);
+  int timed = !npeers && accelArch() && !functional && !preparing && accelTimeOf(o, &cycles);
+  int simulated = npeers || !accelArch() || preparing || (!functional && !timed);
   // NVGPU_LEAN_ACCEL_NOSIM=1: an accelerated timed run simulates nothing; a shape without a kept time
   // (`accelTimeOf`) fails its launch.
   if (r == CUDA_SUCCESS && simulated && accelArch() && !preparing && getenv("NVGPU_LEAN_ACCEL_NOSIM") &&
@@ -400,7 +402,28 @@ static CUresult runKernel(Op *o) {
   }
   if (r != CUDA_SUCCESS || !simulated)
     ;
-  else if (ngpus > 1) {
+  else if (npeers) {
+    // A gang: this launch and its peers', each with its own parameters, on their devices.
+    lean_object *gs = lean_alloc_sarray(1, (size_t)npeers + 1, (size_t)npeers + 1);
+    lean_object *ps = lean_alloc_array((size_t)npeers + 1, (size_t)npeers + 1);
+    for (int i = 0; i <= npeers; i++) {
+      Op *x = i ? peers[i - 1] : o;
+      lean_sarray_cptr(gs)[i] = (uint8_t)x->gpu;
+      lean_object *pb = lean_alloc_sarray(1, x->paramBytes, x->paramBytes);
+      memcpy(lean_sarray_cptr(pb), x->params, x->paramBytes);
+      lean_array_set_core(ps, (size_t)i, pb);
+    }
+    lean_object *ds = lean_alloc_array(ngpus, ngpus);
+    for (int d = 0; d < ngpus; d++) {
+      lean_array_set_core(ds, d, gpus[d].lean);
+      gpus[d].lean = NULL;
+    }
+    lean_object *res = ioValue(nvgpu_launch_gang(ds, gs, (uint32_t)f->k[gcur], o->grid[0], o->grid[1], o->grid[2],
+                                                 o->block[0], o->block[1], o->block[2], o->cluster[0], o->cluster[1],
+                                                 o->cluster[2], o->smem, ps, flags, lean_io_mk_world()));
+    if (!takeMesh(res)) r = CUDA_ERROR_LAUNCH_FAILED;
+    if (getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s: a gang of %d devices\n", f->name, npeers + 1);
+  } else if (ngpus > 1) {
     // A mesh: the kernel may reach a peer's memory, so it runs over every device's.
     lean_object *pb = lean_alloc_sarray(1, o->paramBytes, o->paramBytes);
     memcpy(lean_sarray_cptr(pb), o->params, o->paramBytes);
@@ -428,7 +451,7 @@ static CUresult runKernel(Op *o) {
       r = CUDA_ERROR_LAUNCH_FAILED;
   }
   if (r == CUDA_SUCCESS && simulated && accelArch()) {
-    if (!functional) accelTimeKeep(o, nvgpu_device_cycles(lend()) - c0 - start);
+    if (!functional && !npeers) accelTimeKeep(o, nvgpu_device_cycles(lend()) - c0 - start);
     // Preparing, the launch is the simulator's: a kernel that cannot be lifted is noted
     // (`accelCubin`) and left out of the cache, and the program goes on as the simulator ran it
     // (its own checks hold or fail on the simulator's results); its accelerated run fails that launch.
@@ -478,6 +501,113 @@ static CUresult runKernel(Op *o) {
     h->kernel(&k);
   }
   return r;
+}
+
+// Gang launches: a kernel that may wait on another device (`CUfunc_st.sys`: a load or atomic at system scope, a peer's
+// flag polled in its memory) launched on several devices at once runs as one launch with the others
+// (`nvgpu_launch_gang`), so that each sees the others' stores while it waits: launches run one at a time otherwise
+// (the device lock), and the first would wait forever for a kernel that cannot start. A launch waits up to
+// NVGPU_LEAN_GANG_MS milliseconds (100; 0: no gangs), counted from when no other device runs work (`gangBusy`), for
+// the same kernel and shape on the other devices; the launch that completes the set, or the first at its time's end
+// with those that came, runs them all, and the others take its result.
+typedef struct GangSlot {
+  Op *o;
+  int taken, done;
+  CUresult r;
+} GangSlot;
+static pthread_mutex_t gangLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gangCv = PTHREAD_COND_INITIALIZER;
+static GangSlot *gangSlots[MAX_GPUS];
+// Work each device is running now (kernels, copies, sets, graphs: what moves a stream on, not a wait): a gang launch
+// waits for the others while any other device runs work, which may lead to their launches.
+static int gangBusy[MAX_GPUS];
+
+static long gangMs(void) {
+  const char *s = getenv("NVGPU_LEAN_GANG_MS");
+  return s && *s ? atol(s) : 100;
+}
+
+// The same kernel (by name: each device loads its own module) and shape: one gang, run with the first's code.
+static int sameLaunch(const Op *a, const Op *b) {
+  return !strcmp(a->f->name, b->f->name) && a->smem == b->smem && a->paramBytes == b->paramBytes && a->programmatic == b->programmatic &&
+         !memcmp(a->grid, b->grid, sizeof a->grid) && !memcmp(a->block, b->block, sizeof a->block) &&
+         !memcmp(a->cluster, b->cluster, sizeof a->cluster);
+}
+
+static CUresult runGang(Op *o) {
+  GangSlot me = {o, 0, 0, CUDA_SUCCESS};
+  struct timespec until;
+  clock_gettime(CLOCK_REALTIME, &until);
+  long ms = gangMs();
+  until.tv_sec += ms / 1000;
+  until.tv_nsec += (ms % 1000) * 1000000L;
+  if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+  // Waiting, it is no work of its device's (`gangBusy`): two waiting gangs would each wait for the other.
+  __atomic_sub_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
+  pthread_mutex_lock(&gangLock);
+  // One gang launch waits a device at a time (another stream's waits its turn).
+  while (gangSlots[o->gpu]) pthread_cond_wait(&gangCv, &gangLock);
+  gangSlots[o->gpu] = &me;
+  pthread_cond_broadcast(&gangCv);
+  for (;;) {
+    if (me.taken) {
+      while (!me.done) pthread_cond_wait(&gangCv, &gangLock);
+      pthread_mutex_unlock(&gangLock);
+      __atomic_add_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
+      return me.r;
+    }
+    GangSlot *set[MAX_GPUS];
+    int n = 0;
+    set[n++] = &me;
+    for (int d = 0; d < ngpus; d++)
+      if (d != o->gpu && gangSlots[d] && !gangSlots[d]->taken && sameLaunch(gangSlots[d]->o, o)) set[n++] = gangSlots[d];
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    int busy = 0;
+    for (int d = 0; d < ngpus; d++)
+      if (d != o->gpu && __atomic_load_n(&gangBusy[d], __ATOMIC_ACQUIRE)) busy = 1;
+    if (busy) {
+      until = now;
+      until.tv_sec += ms / 1000;
+      until.tv_nsec += (ms % 1000) * 1000000L;
+      if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    }
+    int late = now.tv_sec > until.tv_sec || (now.tv_sec == until.tv_sec && now.tv_nsec >= until.tv_nsec);
+    if (n == ngpus || late) {
+      Op *peers[MAX_GPUS];
+      for (int i = 0; i < n; i++) {
+        set[i]->taken = 1;
+        gangSlots[set[i]->o->gpu] = NULL;
+        if (i) peers[i - 1] = set[i]->o;
+      }
+      pthread_cond_broadcast(&gangCv);
+      pthread_mutex_unlock(&gangLock);
+      __atomic_add_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
+      CUresult r = runKernelWith(o, peers, n - 1);
+      pthread_mutex_lock(&gangLock);
+      for (int i = 1; i < n; i++) {
+        set[i]->r = r;
+        set[i]->done = 1;
+      }
+      pthread_cond_broadcast(&gangCv);
+      pthread_mutex_unlock(&gangLock);
+      return r;
+    }
+    pthread_cond_timedwait(&gangCv, &gangLock, &until);
+  }
+}
+
+static CUresult runKernel(Op *o) {
+  CUfunction f = o->f;
+  if (ngpus > 1 && gangMs() > 0) {
+    // Made on this device first, for its numbers (`CUfunc_st.sys`).
+    if (f->k[gcur] < 0) {
+      CUresult r = resolve(f);
+      if (r != CUDA_SUCCESS) return r;
+    }
+    if (f->sys) return runGang(o);
+  }
+  return runKernelWith(o, NULL, 0);
 }
 
 static int onDevice(uintptr_t p) { return isDevice((CUdeviceptr)p); }
@@ -722,7 +852,16 @@ static CUresult runSubmitted(Op *o) {
   pthread_mutex_unlock(&workLock);
   int was = gcur;
   gcur = o->gpu;
+  // Work that moves the stream on, for a gang launch waiting on the other devices (`gangBusy`).
+  int moves = o->kind == OP_KERNEL || o->kind == OP_COPY || o->kind == OP_SET || o->kind == OP_GRAPH;
+  if (moves) __atomic_add_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
   if (!r || o->kind == OP_CALLBACK) r = runOp(o);
+  if (moves) {
+    __atomic_sub_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
+    pthread_mutex_lock(&gangLock);
+    pthread_cond_broadcast(&gangCv);
+    pthread_mutex_unlock(&gangLock);
+  }
   gcur = was;
   if (o->graph) { graphFree(o->graph); o->graph = NULL; }
   if (o->exec) { execRelease(o->exec); o->exec = NULL; }

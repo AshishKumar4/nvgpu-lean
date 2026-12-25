@@ -55,6 +55,7 @@ struct CUfunc_st {
   int known;        // the kernel's numbers (the same on every device), read once it is made
   uint32_t paramBytes, nparams, *poff, *psize;
   int regs, shared, local, maxThreads, sm, cluster[3];
+  int sys;  // may wait on another device (a load or atomic at system scope): its launches are ganged (stream.h)
   // Attributes the program sets.
   int maxDynShared, nonPortable, required[3], carveout;
   struct CUfunc_st *next;
@@ -757,6 +758,7 @@ static CUresult resolve(CUfunction f) {
         f->maxThreads = (int)nvgpu_kernel_attr(lend(), k, 0);
         for (int i = 0; i < 3; i++) f->cluster[i] = (int)nvgpu_kernel_attr(lend(), k, 1 + i);
         f->sm = (int)nvgpu_kernel_attr(lend(), k, 4);
+        f->sys = (int)nvgpu_kernel_attr(lend(), k, 5);
         f->known = 1;
       }
       f->k[gcur] = (int)k;

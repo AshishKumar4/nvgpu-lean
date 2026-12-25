@@ -97,6 +97,12 @@ where a run goes wrong. -/
   `paramAt`: staged once, for the accelerated mode's export and the run alike. -/
   staged : Bool := false
   paramAt : Option UInt64 := none
+  /-- A gang launch's other parts (`Device.launchGang`): the same kernel and shape launched on other devices at the
+  same time, each with its parameter block and that block's address. Their CTAs run beside this launch's, as one
+  launch's do, after them in id order (part `i + 1`'s CTA `j` is CTA `(i + 1) * ctas + j`), each seeing its own
+  part's CTA index, constants and parameters: kernels on different devices that wait on each other (a peer's flag
+  in its memory) make progress together. -/
+  peers : Array (ByteArray × UInt64) := #[]
   /-- Each CTA's span to standard error as it finishes, `cta ID sm SM start S end E` (its linear
   index, the cycle it was placed at and its last warp's exit): what a launch's per-CTA work costs,
   for scheduling the same CTAs over a larger grid. -/
@@ -679,6 +685,10 @@ def stageGlobal (l : Launch) : Except String Store := do
   global := global.cover paramAddr (l.params.size + 128)
   for i in [0:l.params.size] do
     global := global.writeByte ((paramAddr - global.base).toNat + i) l.params[i]!
+  for (params, at_) in l.peers do
+    global := global.cover at_ (params.size + 128)
+    for i in [0:params.size] do
+      global := global.writeByte ((at_ - global.base).toNat + i) params[i]!
   for (addr, bytes) in if k.dataLoaded then #[] else k.data do
     -- The store's page table spans what it covers: module data a terabyte or more from the
     -- launch's memory would take more host memory than the machine has (`Elf.dataBase`).
@@ -916,6 +926,8 @@ private structure Kit where
   /-- What the instruction caches' uses are recorded against: the machine's clock at the launch's
   start (`Machine.clock`), so lines a later launch uses count as newer than an earlier launch's. -/
   codeEpoch : Nat := 0
+  /-- A gang launch's other parts (`Launch.peers`): each one's constant bank 0 and parameter block address. -/
+  peers : Array (Store × UInt64) := #[]
 
 /-- The launch's changing state. -/
 private structure St where
@@ -960,9 +972,14 @@ private structure St where
 warp's age (the scheduler's oldest/youngest order) is its CTA's id and warp index. -/
 private def placeCta (kit : Kit) (sm : Sm) (mem : MemSys) (si id start : Nat)
     (traces : Std.HashMap Nat WarpTrace) : Sm × MemSys × Std.HashMap Nat WarpTrace := Id.run do
-  let ⟨_, k, l, _, _, _, _, _, _, _, _, _, _, _, smsps, _, const0, threads, nWarps, (cx, cy, cz), _, _⟩ := kit
-  let (gx, gy, _) := l.grid
-  let ctaid := (id % gx, (id / gx) % gy, id / (gx * gy))
+  let ⟨_, k, l, _, _, _, _, _, _, _, _, _, _, _, smsps, _, const0, threads, nWarps, (cx, cy, cz), paramAddr, _,
+    peers⟩ := kit
+  let (gx, gy, gz) := l.grid
+  -- A gang launch's part (`Launch.peers`): its CTA index within the part, its constants and parameters.
+  let part := id / (gx * gy * gz)
+  let (const0, paramAddr) := if part == 0 then (const0, paramAddr) else peers[part - 1]!
+  let local_ := id % (gx * gy * gz)
+  let ctaid := (local_ % gx, (local_ / gx) % gy, local_ / (gx * gy))
   let (x, y, z) := ctaid
   let rank := x % cx + cx * (y % cy + cy * (z % cz))
   let cluster := x / cx + (gx / cx) * (y / cy + (gy / cy) * (z / cz))
@@ -987,7 +1004,7 @@ private def placeCta (kit : Kit) (sm : Sm) (mem : MemSys) (si id start : Nat)
                                 clusterSize := l.clusterShape.1 * l.clusterShape.2.1 * l.clusterShape.2.2,
                                 warpSlot := slot % kit.p.maxWarpsPerSM.value,
                                 smemSize := k.sharedReserved + k.sharedBytes + l.dynShared }, const0,
-                       textures := l.textures, paramAddr := kit.paramAddr }
+                       textures := l.textures, paramAddr }
     ws := ws.push sm.slots.size
     sm := { sm with bySmsp := sm.bySmsp.modify q (·.push sm.slots.size) }
     mem := mem.addWarp si ci sm.slots.size k.localBytes
@@ -1010,7 +1027,7 @@ stepped. Without, every SM steps and the memory system runs its quanta itself. -
 private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
     Except String (St × Bool) := Id.run do
   let ⟨p, k, l, ops, fps, timings, sources, constRefs, constIndexed, constLine, constCapacity, lineBytes, prefetch,
-    codeLines, smsps, _, _, _, nWarps, _, _, epoch⟩ := kit
+    codeLines, smsps, _, _, _, nWarps, _, _, epoch, _⟩ := kit
   let banks := max 1 p.regFile.banks.value
   let slots := max 1 (p.regFile.reuseEntriesPerBank.value * p.regFile.reuseSlotsPerEntry.value)
   let clusterOf (c : Ctx) : Nat := clusterOfDims c l.clusterShape
@@ -2253,7 +2270,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let (gx, gy, gz) := l.grid
   let threads := bx * by_ * bz
   let nWarps := cdiv threads 32
-  let ctaCount := gx * gy * gz
+  -- A gang launch runs its parts' CTAs together (`Launch.peers`).
+  let ctaCount := gx * gy * gz * (1 + l.peers.size)
   let regsPerWarp := cdiv (max k.regs 1 * 32) p.regAllocUnit.value * p.regAllocUnit.value
   let smemPerCta := k.sharedBytes + l.dynShared + p.smemReservedPerCta.value
   if threads == 0 || threads > 1024 then return .error s!"block of {threads} threads"
@@ -2307,10 +2325,13 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let paramAddr := paramAddrOf l
   let kit : Kit := { p, k, l, ops, fps, timings, sources, constRefs, constIndexed, constLine, constCapacity, lineBytes,
                      prefetch, codeLines, smsps, nSms, const0, threads, nWarps,
-                     cluster := l.clusterShape, paramAddr, codeEpoch := machine.clock }
+                     cluster := l.clusterShape, paramAddr, codeEpoch := machine.clock,
+                     peers := l.peers.map fun (params, at_) => (constBank0 { l with params, paramAt := some at_ }, at_) }
   -- Each cluster's barrier, kept by the master (`ClusterBar`).
   let mut clusterBars : Array ClusterBar := Array.replicate (ctaCount / csize) {}
   let clustered := csize > 1 || k.code.any (·.opcode.startsWith "UCGABAR")
+  -- A gang's parts each number their CTAs from 0, so clusters, which the engine names by CTA index, would collide.
+  if clustered && !l.peers.isEmpty then return .error "a gang launch of a kernel with clusters"
   let clusterOfId (id : Nat) : Nat :=
     let (x, y, z) := (id % gx, (id / gx) % gy, id / (gx * gy))
     x / cx + (gx / cx) * (y / cy + (gy / cy) * (z / cz))

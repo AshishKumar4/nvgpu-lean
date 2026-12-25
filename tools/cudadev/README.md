@@ -158,7 +158,14 @@ program: each its own memory, contexts, streams and loaded modules, every pair p
 runs on its stream's device and reads and writes a peer's memory through the peer's pointers, as
 over NVLink (the devices' memories lie end to end in its address space; a peer's bytes are timed
 as the device's own, not at the link's latency); the devices run one piece of work at a time
-between them.
+between them. A kernel that may wait on another device (a load or atomic at system scope: a flag a
+peer stores to its memory, polled) is the exception: its launches on several devices at once run
+as one gang launch (`stream.h`'s `runGang`, `Device.launchGang`), each part with its own CTA
+indices and parameters, so kernels that wait on each other progress together. A launch waits up
+to `NVGPU_LEAN_GANG_MS` milliseconds (100; 0 turns gangs off) for the same kernel (by name) and
+shape on the other devices; it then runs with those that came. A gang runs on the simulator, on
+the first device's SMs, L2 and DRAM, and every device in it advances by its time; `test gang`
+(`check.sh`, two H100s and an H100 with an H200) checks two kernels that each wait for the other.
 Collectives run on the emulated NCCL, `libnccl.so.2` (`nccl.c`, NCCL 2.32.6's ABI): each call is
 stream-ordered work that meets the other ranks' calls and is performed through the host, with
 reductions in rank order (deterministic, not NVIDIA's ring order). XLA dlopens `libnccl.so.2`; a

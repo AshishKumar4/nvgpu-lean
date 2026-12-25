@@ -319,6 +319,10 @@ def kernelAttr (d : Device) (k what : UInt32) : UInt64 :=
     | 2 => cy.toUInt64
     | 3 => cz.toUInt64
     | 4 => kn.sm.toUInt64
+    -- Whether it may wait on another device: a load or atomic at system scope (`.SYS`), as a flag a peer stores
+    -- to its memory is polled (`tools/cudadev` gathers its launches on several devices into a gang).
+    | 5 => if kn.code.any (fun i => i.mods.contains "SYS" && (i.opcode.startsWith "LD" || i.opcode.startsWith "ATOM"))
+           then 1 else 0
     | _ => 0
   | _, _ => 0
 
@@ -352,15 +356,19 @@ def launchStart (p : Params) : Nat :=
 a functional run, bit 1 a launch that may overlap the kernel before it (`launchStart`). The device's
 clock advances by a timed launch's time from launch to completion visible to its dependents
 (`Counters.startCycles + cycles + endCycles`), its start left out under bit 1; by a functional run's
-counted steps alone. -/
+counted steps alone. `peers`: a gang launch's other parts' parameter blocks (`Launch.peers`), placed one after
+another past this launch's. -/
 def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params : ByteArray)
-    (flags : UInt8) : IO (Device × String) := do
+    (flags : UInt8) (peers : Array ByteArray := #[]) : IO (Device × String) := do
   let functional := flags &&& 1 != 0
   -- A functional run's counters count issue steps, not time: no gap around them.
   let start := if functional || flags &&& 2 != 0 then 0 else launchStart d.p
   let finish (c : Counters) : Nat := c.cycles + (if functional then 0 else c.endCycles)
   let some l := launchOf d k gx gy gz bx by_ bz cx cy cz smem params functional
     | return (d, s!"no kernel {k}")
+  -- A gang's parameter blocks one after another from the device's place for its own, each in whole pages.
+  let stride := ((peers.foldl (fun m b => max m b.size) params.size) + 128 + 4095) / 4096 * 4096
+  let l := { l with peers := peers.mapIdx fun i b => (b, d.paramAt + ((i + 1) * stride).toUInt64) }
   -- `NVGPU_LEAN_ISSUE_TRACE`: every issued instruction to standard error (`Launch.trace`); with
   -- `NVGPU_LEAN_ISSUE_TRACE_SM`, that SM's alone (`Launch.traceSm`).
   let l := { l with trace := (← IO.getEnv "NVGPU_LEAN_ISSUE_TRACE").isSome,
@@ -436,12 +444,14 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
   -- (`NV.Core.TsimRun`: the engine's timing in C++, the same cycles).
   let tsim ← IO.getEnv "NVGPU_LEAN_TSIM"
   let res ← match tsim with
-    | some bin => if l.functional then runOnIO d.p d.machine l else NV.Core.TsimRun.runTsim bin d.p d.machine l
+    -- A gang launch (`Launch.peers`) is the engine's alone: a tsim recording holds one part's launch.
+    | some bin => if l.functional || !l.peers.isEmpty then runOnIO d.p d.machine l
+                  else NV.Core.TsimRun.runTsim bin d.p d.machine l
     | none => runOnIO d.p d.machine l
   -- `NVGPU_LEAN_TSIM_CHECK=1` with `NVGPU_LEAN_TSIM`: the engine times the launch too, and the two reports are
   -- compared (`tsim check: identical`, or both reports), each run's wall time beside: the differential check
   -- on a real launch.
-  if tsim.isSome && !l.functional && (← IO.getEnv "NVGPU_LEAN_TSIM_CHECK").any (· != "0") then
+  if tsim.isSome && !l.functional && l.peers.isEmpty && (← IO.getEnv "NVGPU_LEAN_TSIM_CHECK").any (· != "0") then
     let t1 ← IO.monoMsNow
     let lean ← runOnIO d.p d.machine l
     let t2 ← IO.monoMsNow
@@ -478,26 +488,45 @@ def launch (d : Device) (k gx gy gz bx by_ bz cx cy cz smem : UInt32) (params : 
     (flags : UInt8) : IO (Device × String) :=
   launchWith true d k gx gy gz bx by_ bz cx cy cz smem params flags
 
-/-- A launch on device `g` of a mesh whose kernel may reach the other devices' memory (a peer's
-pointer): the devices' memories, laid end to end in their address order (`Store.concat`), are its
-global memory, and are given back to each device after it. The other devices' memory is timed
-as the launching device's own (its L2 and DRAM); the launch cache is not used. -/
-@[export nvgpu_launch_mesh]
-def launchMesh (ds : Array Device) (g : UInt32) (k gx gy gz bx by_ bz cx cy cz smem : UInt32)
-    (params : ByteArray) (flags : UInt8) : IO (Array Device × String) := do
-  let some d := ds[g.toNat]? | return (ds, s!"no device {g}")
+/-- A launch on the devices `gs` of a mesh whose kernel may reach the other devices' memory (a peer's
+pointer), part `i` on device `gs[i]` with parameters `params[i]`: the devices' memories, laid end to end in
+their address order (`Store.concat`), are its global memory, and are given back to each device after it. The
+parts run as one launch on the first device (`Launch.peers`), its SMs, L2 and DRAM timing them all, and each
+other device's clock advances as far as the first's; the launch cache is not used. -/
+def launchParts (ds : Array Device) (gs : Array Nat) (k gx gy gz bx by_ bz cx cy cz smem : UInt32)
+    (params : Array ByteArray) (flags : UInt8) : IO (Array Device × String) := do
+  let some g := gs[0]? | return (ds, "a launch on no device")
+  let some d := ds[g]? | return (ds, s!"no device {g}")
+  if params.size != gs.size || gs.any (· ≥ ds.size) then return (ds, s!"a gang of {gs.size} devices with {params.size} parameter blocks")
   let sizes := ds.map (·.global.size)
   let globals := ds.map (·.global)
   let ds := ds.map fun x => { x with global := default }
   let some merged := Store.concat globals
     | return (ds.zipWith (fun x s => { x with global := s }) globals, "the devices' memories are not laid end to end")
-  -- The parameter block past the last device's memory (the merged store's end): device `g`'s own place
+  -- The parameter blocks past the last device's memory (the merged store's end): device `g`'s own place
   -- is the next device's first page here.
   let paramAt := ds.foldl (fun a x => max a x.paramAt) 0
-  let (d', msg) ← launchWith false { d with global := merged, paramAt } k gx gy gz bx by_ bz cx cy cz smem params flags
+  let (d', msg) ← launchWith false { d with global := merged, paramAt } k gx gy gz bx by_ bz cx cy cz smem params[0]!
+    flags (peers := params.extract 1 params.size)
   let back := d'.global.split sizes
-  let ds := ds.set! g.toNat { d' with global := default }
+  let ran := d'.cycles - d.cycles
+  let ds := ds.set! g { d' with global := default }
+  let ds := (gs.extract 1 gs.size).foldl (fun ds h => ds.modify h fun x => { x with cycles := x.cycles + ran }) ds
   return (ds.zipWith (fun x s => { x with global := s }) back, msg)
+
+/-- `launchParts` on device `g` alone: a kernel that may reach the other devices' memory. -/
+@[export nvgpu_launch_mesh]
+def launchMesh (ds : Array Device) (g : UInt32) (k gx gy gz bx by_ bz cx cy cz smem : UInt32)
+    (params : ByteArray) (flags : UInt8) : IO (Array Device × String) :=
+  launchParts ds #[g.toNat] k gx gy gz bx by_ bz cx cy cz smem #[params] flags
+
+/-- A gang launch (`launchParts`): the same kernel and shape launched on the devices `gs` (one byte each) at
+once, device `gs[i]`'s with parameters `params[i]`, run together so that kernels waiting on each other's
+stores to their memory make progress (`tools/cudadev`'s stream workers gather them). -/
+@[export nvgpu_launch_gang]
+def launchGang (ds : Array Device) (gs : ByteArray) (k gx gy gz bx by_ bz cx cy cz smem : UInt32)
+    (params : Array ByteArray) (flags : UInt8) : IO (Array Device × String) :=
+  launchParts ds (gs.data.map (·.toNat)) k gx gy gz bx by_ bz cx cy cz smem params flags
 
 /-- The launch `launch` would run, exported for the accelerated backend into `dir`
 (`Launch.exportLaunchFiles`: its constant bank 0, kernel and shapes, the device memory's segments

@@ -438,6 +438,69 @@ static void peerChecks(void) {
   CK(cuModuleUnload(m));
 }
 
+// Two devices meet (a gang launch, stream.h's `runGang`): each runs `meet` on its own stream, which stores its turn
+// into the other's word at system scope and waits, at system scope, until its own word holds the turn; once both came,
+// each writes what it heard after its word. Neither kernel ends unless both run at once. Three turns.
+static void gangChecks(void) {
+  static const char *meetPtx =
+    ".version 8.0\n.target sm_80\n.address_size 64\n"
+    ".visible .entry meet(.param .u64 mine, .param .u64 theirs, .param .u64 turn) {\n"
+    "  .reg .pred %p;\n  .reg .b64 %mine, %theirs, %turn, %got;\n"
+    "  ld.param.u64 %mine, [mine];\n  cvta.to.global.u64 %mine, %mine;\n"
+    "  ld.param.u64 %theirs, [theirs];\n  cvta.to.global.u64 %theirs, %theirs;\n"
+    "  ld.param.u64 %turn, [turn];\n"
+    "  st.release.sys.global.u64 [%theirs], %turn;\n"
+    "WAIT:\n  ld.acquire.sys.global.u64 %got, [%mine];\n  setp.lt.u64 %p, %got, %turn;\n  @%p bra WAIT;\n"
+    "  st.global.u64 [%mine+8], %got;\n  ret;\n}\n";
+  int n;
+  CK(cuDeviceGetCount(&n));
+  check("a mesh of two devices", n >= 2);
+  if (n < 2) return;
+  CUcontext ctx[2];
+  CUmodule mod[2];
+  CUfunction fn[2];
+  CUstream stream[2];
+  CUdeviceptr word[2];
+  for (int d = 0; d < 2; d++) {
+    CUdevice dev;
+    CK(cuDeviceGet(&dev, d));
+    CK(cuDevicePrimaryCtxRetain(&ctx[d], dev));
+  }
+  for (int d = 0; d < 2; d++) {
+    CK(cuCtxSetCurrent(ctx[d]));
+    CK(cuCtxEnablePeerAccess(ctx[1 - d], 0));
+    CK(cuModuleLoadData(&mod[d], meetPtx));
+    CK(cuModuleGetFunction(&fn[d], mod[d], "meet"));
+    CK(cuStreamCreate(&stream[d], CU_STREAM_NON_BLOCKING));
+    CK(cuMemAlloc(&word[d], 16));
+    CK(cuMemsetD8(word[d], 0, 16));
+    CK(cuCtxSynchronize());
+  }
+  int ok = 1;
+  for (unsigned long long turn = 1; turn <= 3; turn++) {
+    for (int d = 0; d < 2; d++) {
+      CUdeviceptr mine = word[d], theirs = word[1 - d];
+      void *args[] = {&mine, &theirs, &turn};
+      CK(cuCtxSetCurrent(ctx[d]));
+      CK(cuLaunchKernel(fn[d], 1, 1, 1, 1, 1, 1, 0, stream[d], args, NULL));
+    }
+    for (int d = 0; d < 2; d++) {
+      unsigned long long heard[2];
+      CK(cuCtxSetCurrent(ctx[d]));
+      CK(cuStreamSynchronize(stream[d]));
+      CK(cuMemcpyDtoH(heard, word[d], sizeof heard));
+      ok = ok && heard[0] == turn && heard[1] == turn;
+    }
+  }
+  check("two devices' kernels waiting on each other meet three times", ok);
+  for (int d = 0; d < 2; d++) {
+    CK(cuCtxSetCurrent(ctx[d]));
+    CK(cuMemFree(word[d]));
+    CK(cuStreamDestroy(stream[d]));
+    CK(cuModuleUnload(mod[d]));
+  }
+}
+
 // A CUDA array read through a texture object and written through a surface object: an 8 × 4
 // array of floats (row y, column x holds 10y + x) copied in with cuMemcpy2D; each thread (x, y)
 // fetches texel (x − 1, y), clamped at the left edge, and writes x + 100y to a second array through
@@ -1755,6 +1818,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "graph")) graphSubmissionChecks();
     else if (!strcmp(argv[1], "legacy")) legacySubmissionChecks();
     else if (!strcmp(argv[1], "peer")) peerChecks();
+    else if (!strcmp(argv[1], "gang")) gangChecks();
     else if (!strcmp(argv[1], "managed")) {
       CUcontext c0;
       CUdevice d0;

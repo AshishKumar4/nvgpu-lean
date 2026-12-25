@@ -77,6 +77,9 @@ extern lean_object *nvgpu_launch_capture(lean_obj_arg d, uint32_t k, uint32_t gx
                                          uint32_t bx, uint32_t by, uint32_t bz, uint32_t cx, uint32_t cy,
                                          uint32_t cz, uint32_t smem, lean_obj_arg params, lean_obj_arg path,
                                          lean_object *w);
+extern lean_object *nvgpu_launch_gang(lean_obj_arg ds, lean_obj_arg gs, uint32_t k, uint32_t gx, uint32_t gy,
+                                      uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz, uint32_t cx, uint32_t cy,
+                                      uint32_t cz, uint32_t smem, lean_obj_arg params, uint8_t flags, lean_object *w);
 extern lean_object *nvgpu_launch_mesh(lean_obj_arg ds, uint32_t g, uint32_t k, uint32_t gx, uint32_t gy,
                                       uint32_t gz, uint32_t bx, uint32_t by, uint32_t bz, uint32_t cx,
                                       uint32_t cy, uint32_t cz, uint32_t smem, lean_obj_arg params,

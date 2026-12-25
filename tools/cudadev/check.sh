@@ -68,6 +68,9 @@ grep -q "^unwritten: copy 0, 1024 bytes from .*: 224 bytes at \[800, 1024)$" "$d
 # A mesh: a kernel reaching a peer's memory, on two of one part and on two different parts.
 for gpu in h100x2 h100,h200; do
   NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA=$cuda "$dir/test" peer
+  # Two devices' kernels that wait on each other run as one gang launch (stream.h's `runGang`); serialized, they
+  # would wait forever.
+  NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA=$cuda timeout 900 "$dir/test" gang
 done
 # Family-specific PTX is forward compatible inside its family, never into another family.
 # The -arch shorthand also emits generic compute_100 PTX, which validly runs on sm_120.
