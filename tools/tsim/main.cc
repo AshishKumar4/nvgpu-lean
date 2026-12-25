@@ -81,6 +81,13 @@ int main(int argc, char** argv) {
         auto& first = e.sms[order.back()];
         fprintf(stderr, " first to finish %zu: %llu, %llu, %llu\n", order.back(), (unsigned long long)first.placed,
                 (unsigned long long)first.lastStart, (unsigned long long)first.lastExit);
+        // The DRAM channels' balance: the bytes the busiest moved against the mean.
+        if (e.l2 && !e.l2->chanBytes.empty()) {
+          unsigned long long mx = 0, sum = 0;
+          for (auto b : e.l2->chanBytes) { mx = std::max<unsigned long long>(mx, b); sum += b; }
+          fprintf(stderr, "tsim: DRAM channels: busiest %llu bytes, mean %.0f (%.2fx)\n", mx,
+                  (double)sum / e.l2->chanBytes.size(), mx * (double)e.l2->chanBytes.size() / std::max<unsigned long long>(sum, 1));
+        }
         // The issue mix: warp instructions by form (opcode and modifiers), the most issued first.
         std::map<std::string, unsigned long long> byForm;
         unsigned long long all = 0;

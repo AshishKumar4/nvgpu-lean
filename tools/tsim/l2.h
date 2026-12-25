@@ -146,7 +146,10 @@ struct L2Mem {
 
   u64 channelOf(u64 line) const { return spread(line >> 2, c.channels); }
 
+  std::vector<u64> chanBytes;  // bytes each channel moved (`TSIM_PROFILE`)
   std::pair<u64, u64> takeChan(u64 ch, u64 t, u64 bytes, bool write) {
+    if (chanBytes.size() <= ch) chanBytes.resize(c.channels, 0);
+    chanBytes[ch] += bytes;
     bool prev = ch < chanWrite.size() ? chanWrite[ch] : false;
     bool turn = prev != write;
     if (turn) counters.dramTurns += 1;
