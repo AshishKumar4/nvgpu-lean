@@ -149,9 +149,9 @@ private def tm (pipe : Pipe) (interval latency : Nat) (readRelease := 0) : OpTim
   { pipe, interval, latency, readRelease }
 
 /-- A memory instruction's timing on the LSU pipe: issued one per cycle, its throughput is the
-memory system's (a sub-core issues up to five consecutive memory instructions one per cycle, its
-address calculation then takes one every four cycles and the shared structures one every two:
-huerta2025 §5.4, measured on Ampere; mem.addressInterval, mem.mioQueueDepth, mem.lsuInterval). -/
+memory system's (a sub-core's queue of memory instructions, its address calculation one every two
+cycles, the SM's shared structures: mem.mioQueueDepth, mem.addressInterval, mem.lsuInterval, from
+mioq.cu). -/
 private def tmMem (latency : Nat) (readRelease := 0) : OpTiming := tm .lsu 1 latency readRelease
 
 /-- A bulk or tensor copy: issued on the uniform datapath, it hands its operands to the SM's
@@ -514,16 +514,29 @@ def dsmemLatency : Fact Nat :=
     ""
 
 def mioQueueDepth : Fact Nat :=
-  inferred 4 "huerta2025" "§5.4: the memory queue of a sub-core, estimated at 4 entries"
-    "" (some "Ampere")
+  measOn 8 "h100-sxm5/modal/out/mioq.txt"
+    "four warps of one sub-partition issuing LDS.32 back to back (N 8, 16, 32: 107, 171, 298 cycles): the model 104,
+    168, 298 at 8 entries and an address interval of 2; 131, 201, 357 at huerta2025 §5.4's estimate of 4 on Ampere.
+    The B300's (b300/modal/out/mioq.txt) agree within 3% at 16 and 32"
 
 def lsuInterval : Fact Nat :=
   pub 1 "luo2024" "Table V: shared memory 127.4–127.9, L1 125.8 bytes/clk/SM with 4-byte accesses"
     "H800 PCIe" ""
 
 def addressInterval : Fact Nat :=
-  inferred 4 "huerta2025" "§5.4: address calculation in each sub-core, one instruction every four
-    cycles" "" (some "Ampere")
+  measOn 2 "h100-sxm5/modal/out/mioq.txt"
+    "four warps of one sub-partition issuing LDS.32 back to back take one every 2 cycles (128 in 298, the last
+    load's latency in it); huerta2025 §5.4 estimated one every four on Ampere (with mioQueueDepth)"
+
+/-- A sub-partition's shared loads and stores at its data path (mioq.cu, four warps of one sub-partition, N 8 and 32):
+LDS.32, .64, .128 at 107/298, 154/385, 234/755 cycles; STS.32, .64 at 119/448, 88/695. The model's 104/298, 160/375,
+251/775 at 125000 bytes a thousand cycles for loads (100000: +11 to +13% on the widest; 87000: +20%); its stores at
+76600, the least-squares fit of STS.32 and STS.64 at N 32 over the address interval. -/
+def subLoadBytesPerKCycle : Fact Nat :=
+  measOn 125000 "h100-sxm5/modal/out/mioq.txt" "one_partition lines, LDS.32 to LDS.128"
+
+def subStoreBytesPerKCycle : Fact Nat :=
+  measOn 76600 "h100-sxm5/modal/out/mioq.txt" "one_partition lines, STS.32 and STS.64"
 
 def storeRegCycles : Fact Nat :=
   inferred 3 "meas-gh200" ""

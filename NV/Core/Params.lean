@@ -127,6 +127,11 @@ structure MemoryParams where
   /-- Cycles more a global store holds its sub-partition's address calculation per 32-bit
   register of data each lane stores. -/
   storeRegCycles : Fact Nat
+  /-- A sub-partition's shared-memory data path, bytes per thousand cycles: a shared load's lanes'
+  bytes pass at this rate beside its address calculation (0: no such limit). -/
+  subLoadBytesPerKCycle : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  /-- The same for a shared store's bytes, after its address calculation (0: no such limit). -/
+  subStoreBytesPerKCycle : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
   /-- L1 or shared memory data bytes per cycle per SM. -/
   l1BytesPerCycle : Fact Nat
   /-- L1 tag lookups (sectors) per cycle per SM. -/

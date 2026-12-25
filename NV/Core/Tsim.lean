@@ -204,6 +204,7 @@ def config (c : Memory.Config) : Json := Json.mkObj [
   ("smsps", n c.smsps), ("nearPartition", arr c.nearPartition), ("sectorBytes", n c.sectorBytes),
   ("lineBytes", n c.lineBytes), ("banks", n c.banks), ("bankBytes", n c.bankBytes), ("mioDepth", n c.mioDepth),
   ("lsuInterval", n c.lsuInterval), ("addressInterval", n c.addressInterval), ("storeRegCycles", n c.storeRegCycles),
+  ("subLoadBytes", n c.subLoadBytes), ("subStoreBytes", n c.subStoreBytes),
   ("wavefrontCycles", n c.wavefrontCycles), ("l1Sets", n c.l1Sets), ("l1Ways", n c.l1Ways), ("l1Mshrs", n c.l1Mshrs),
   ("l1TagSectors", n c.l1TagSectors), ("storeInvalidates", toJson c.storeInvalidates), ("front", n c.front),
   ("backL1", n c.backL1), ("backShared", n c.backShared), ("out", arr c.out), ("back", arr c.back),

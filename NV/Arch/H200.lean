@@ -44,10 +44,14 @@ def h200 : Params := {
   frontEnd,
   mem := {
     sectorBytes, lineBytes, l1SmemBytes, smemBanks, smemBankBytes, smemLatency, l1HitLatency,
-    dsmemLatency, l2Partitions, l2NearHitLatency, l2FarHitLatency, mioQueueDepth, lsuInterval,
-    addressInterval, storeRegCycles, l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates,
+    dsmemLatency, l2Partitions, l2NearHitLatency, l2FarHitLatency, lsuInterval, storeRegCycles, l1BytesPerCycle,
+    l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates,
     l2Ways, l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, xbarBytesPerCycle, gpcLinkBytesPerCycle, xbarWriteBytesPerCycle, xbarRedBytesPerCycle, dsmemBytesPerCycle, smemCarveoutsKB,
     l2FarBytesPerCycle, smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs
+    mioQueueDepth := onPart "H100 SXM5" mioQueueDepth
+    addressInterval := onPart "H100 SXM5" addressInterval
+    subLoadBytesPerKCycle := onPart "H100 SXM5" subLoadBytesPerKCycle
+    subStoreBytesPerKCycle := onPart "H100 SXM5" subStoreBytesPerKCycle
     dramChannels := inferred 94 "meas-h200" ""
       ""
     l2RedF32BytesPerSec := meas 3463500000000 ""

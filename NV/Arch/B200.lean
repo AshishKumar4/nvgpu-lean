@@ -123,11 +123,17 @@ def b200 : Params := {
   ops := ((((ops : Array OpRule) ++ BlackwellRTX.added).map fun (r : OpRule) =>
     { r with timing := onH200 r.timing }) ++ tcgen05Ops.toArray).map retime
   mem := {
-    sectorBytes, lineBytes, smemBanks, smemBankBytes, mioQueueDepth, lsuInterval, addressInterval,
+    sectorBytes, lineBytes, smemBanks, smemBankBytes, lsuInterval,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
     l2SliceWriteBytesPerCycle, dsmemBytesPerCycle,
     smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramBankPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
     storeRegCycles := onH200 storeRegCycles
+    -- mioq.cu's four warps of one sub-partition on the B300 (b300/modal/out/mioq.txt, LDS.32 N 16 and 32: 167, 302
+    -- cycles; the model 166, 294 with the H100's measured depth and interval).
+    mioQueueDepth := onPart "H100 SXM5" mioQueueDepth
+    addressInterval := onPart "H100 SXM5" addressInterval
+    subLoadBytesPerKCycle := onPart "H100 SXM5" subLoadBytesPerKCycle
+    subStoreBytesPerKCycle := onPart "H100 SXM5" subStoreBytesPerKCycle
     -- `tma.cu`'s chip-wide TMA stream from DRAM (line 16): 6.835 TB/s on the B200 and 7.134 on the B300; the model's
     -- 5.71 and 5.57 with Hopper's 16 banks a channel, 6.28 and 6.29 with 32, 6.47 with 64 and with 128 alike.
     dramBanks := inferred 64 "meas" "b200/out/tma.txt:16"
@@ -371,7 +377,12 @@ def b300 : Params := { b200 with
   mem := { b200.mem with
     dramLatency := inferred 880 "meas" "b300/out/modal-1224/rwsweep.txt:1-3"
       "read rounds -3, -4, -3% and the chase +1, +9, +4% against 781's -12, -13, -12% and -9, -2, -6%"
-    dramLatencyRefMHz := measOn 2032 "measurements/b300/out/modal-1224/gpu.txt:1" "nvidia-smi's SM clock, unlocked" } }
+    dramLatencyRefMHz := measOn 2032 "measurements/b300/out/modal-1224/gpu.txt:1" "nvidia-smi's SM clock, unlocked"
+    -- mioq.cu's four warps of one sub-partition: LDS.64 117/403 and LDS.128 208/721 cycles at N 8/32, the model's
+    -- 128/394 and 212/737 at 125000 (as the H100's); STS.32 107/524 and STS.64 154/710, its stores' least-squares
+    -- fit over the address interval.
+    subLoadBytesPerKCycle := measOn 125000 "b300/modal/out/mioq.txt" "one_partition lines, LDS.32 to LDS.128"
+    subStoreBytesPerKCycle := measOn 69600 "b300/modal/out/mioq.txt" "one_partition lines, STS.32 and STS.64" } }
 
 theorem b300_sms_gpcs : b300.gpcSMs.value.sum = b300.sms.value := by decide
 

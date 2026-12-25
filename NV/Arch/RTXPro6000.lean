@@ -67,11 +67,11 @@ def rtxPro6000 : Params := {
     smemBanks := doc 32 "cuda-guide" "§5.1.3 Table 34: 32 shared memory banks"
     smemBankBytes := Hopper.smemBankBytes
     dsmemLatency := onH200 Hopper.dsmemLatency
-    mioQueueDepth := { Hopper.mioQueueDepth with kind := .published }
+    mioQueueDepth := onPart "H100 SXM5" Hopper.mioQueueDepth
     lsuInterval := inferred 1 "chipsandcheese-blackwell"
       "SM Memory Subsystem: shared 62,038 GB/s on 188 SMs at 2.617 GHz, 126 bytes per cycle per SM"
       "" (some "RTX PRO 6000 Blackwell")
-    addressInterval := { Hopper.addressInterval with kind := .published }
+    addressInterval := onPart "H100 SXM5" Hopper.addressInterval
     storeRegCycles := onH200 Hopper.storeRegCycles
     l1BytesPerCycle := inferred 128 "chipsandcheese-blackwell"
       "SM Memory Subsystem: L1 63,029 GB/s, shared 62,038 GB/s (RTX PRO 6000 workstation)"

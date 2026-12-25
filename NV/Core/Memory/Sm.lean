@@ -724,6 +724,23 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
     m := m.push t (.bank id r.origin.cta lanes pkey part)
   return m
 
+/-- A sub-partition's address port counts thousandths of a cycle (`addrTicks`). -/
+def addrRate : Rate := { units := 1000 }
+
+/-- What a request holds its sub-partition's address port for, in thousandths of a cycle: an instruction takes
+`addressInterval`; a global store also moves its data through it (`storeRegCycles` per 32-bit register); a shared
+access moves its lanes' bytes through the sub-partition's data path, a load at `subLoadBytes` a thousand cycles
+beside its address, a store at `subStoreBytes` after it (mioq.cu). -/
+def addrTicks (c : Config) (r : Req) : Nat :=
+  let base := 1000 * c.addressInterval
+  let bytes := r.addrs.foldl (fun n a => if a.isSome then n + 1 else n) 0 * r.bytes
+  let through (rate : Nat) := if rate == 0 then 0 else (bytes * 1000000 + rate - 1) / rate
+  match r.space, r.op with
+  | .global, .st => base + 1000 * c.storeRegCycles * words r.bytes
+  | .shared, .ld => max base (through c.subLoadBytes)
+  | .shared, .st => base + through c.subStoreBytes
+  | _, _ => base
+
 private def dispatch (m : SmMem) (t : Nat) (dir : Directory) : Except String SmMem := do
   let c := m.cfg
   let mut m := { m with armed := false }
@@ -744,7 +761,7 @@ private def dispatch (m : SmMem) (t : Nat) (dir : Directory) : Except String SmM
         -- a load stream or the tensor core's operand reads is not held, nor are loads.
         let r := m.reqs[id]!.req
         let data := if r.space == .shared && r.op == .st then m.storesFree - min c.front m.storesFree else t
-        let ready := max (max t data) m.ports[(SmRes.addr q).index c]!.free
+        let ready := max (max t data) (m.ports[(SmRes.addr q).index c]!.free / addrRate.units)
         if pick.isNone || ready < best then
           pick := some qi; best := ready
   -- Every head waits on its warp: a delivery re-arms the LSU.
@@ -759,10 +776,7 @@ private def dispatch (m : SmMem) (t : Nat) (dir : Directory) : Except String SmM
   m := m.setWarp r.origin.slot { w with queued := w.queued - 1, inflight := w.inflight + 1,
                                         acquiring := w.acquiring + (if acq then 1 else 0) }
   let ai := (SmRes.addr q).index c
-  -- A global store also moves its data through it (`storeRegCycles` per 32-bit register).
-  let store := r.req.space == .global && (match r.req.op with | .st => true | _ => false)
-  let (a, ap) := m.ports[ai]!.reserve t
-    (c.addressInterval + if store then c.storeRegCycles * words r.req.bytes else 0)
+  let (a, _, ap) := m.ports[ai]!.take addrRate t (addrTicks c r.req)
   let li := SmRes.lsu.index c
   let (s0, lp) := m.ports[li]!.reserve a c.lsuInterval
   m := { m with ports := (m.ports.set! ai ap).set! li lp }

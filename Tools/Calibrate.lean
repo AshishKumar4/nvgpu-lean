@@ -732,6 +732,21 @@ def wgmioCases : List Case := wgmioCasesOn "gh200/out/wgmio.txt" "h200" 2 gh200C
 /-- `wgmio.cu` on a Modal B300 (`measurements/b300/modal/out/wgmio.txt`, lines 1–6, at 2032 MHz as sampled). -/
 def wgmioB300Cases : List Case := wgmioCasesOn "b300/modal/out/wgmio.txt" "b300" 1 2032
 
+/-- `mioq.cu` on a Modal GPU (`measurements/DIR/modal/out/mioq.txt`): N (8 or 32) shared loads or stores of one
+kind (LDS.32, LDS.64, LDS.128, STS.32, STS.64) back to back between two clock reads, by one warp alone, one warp on
+each of four sub-partitions, and four warps on one sub-partition; the median warp's cycles. The file's line 1 is
+its header; then each kind's N of 1, 2, 4, 8, 16, 32, each case in turn. -/
+def mioqCasesOn (dir part : String) (mhz : Nat) : List Case :=
+  (List.range 5).flatMap fun kind => [(8, 3), (32, 5)].flatMap fun (n, ni) =>
+    [(32, 0x1), (128, 0xf), (512, 0x1111)].zipIdx.map fun ((threads, active), ci) =>
+    { out := s!"measurements/{dir}/modal/out/mioq.txt:{2 + 18 * kind + 3 * ni + ci}", key := "cycles", part,
+      bench := "h200/bench/mioq", clockMHz := some mhz
+      run := fun p ks => do
+        let r ← launch p (← kernel ks s!"_Z4mioqILi{n}ELi{kind}EEvPyi") 1 threads [resultBase.toNat, active] 32
+        let ws := (List.range (threads / 32)).filter (fun w => (active >>> w) % 2 == 1) |>.map (r[2 * ·]!)
+        let sorted := ws.toArray.qsort (· < ·)
+        return Float.ofNat sorted[sorted.size / 2]! }
+
 /-- `wgbra.cu` on the GH200 (`measurements/gh200/out/wgbra.txt`, lines 2–5): four warps, one a
 sub-partition, each time 2048 steps of a 4-FFMA dependent chain: no branch; a taken forward branch
 (over 16 FFMAs) every step; every 4th step; a backward loop branch every step. Cycles a step, the
@@ -1527,6 +1542,8 @@ def cases : List Case :=
   rwsweepCases "a100-sxm4-40gb/modal" "a100-40" 108 1410 ++ rwsweepCases "h100-sxm5/modal" "h100" 132 1980 ++
   rwsweepCases "b300/modal" "b300" 148 2032 ++
   wgldsB300Cases ++ wgmioB300Cases ++
+  -- A sub-partition's shared-memory path (`mioq.cu`, 2026-12-25, clocks unlocked).
+  mioqCasesOn "a100-sxm4-40gb" "a100-40" 1410 ++ mioqCasesOn "h100-sxm5" "h100" 1980 ++ mioqCasesOn "b300" "b300" 2032 ++
   -- DRAM's sustained rate by mix (`dram.cu`), each part at its boost clock (the benches ran unlocked).
   dramCases "b200" "b200" 148 1965 ++ dramCases "h100-sxm5" "h100" 132 1980 ++ dramCases "gh200" "gh200" 132 1980 ++
   dramCases "a100-sxm4-40gb" "a100-40" 108 1410 ++

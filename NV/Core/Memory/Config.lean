@@ -58,6 +58,9 @@ structure Config where
   lsuInterval : Nat
   addressInterval : Nat
   storeRegCycles : Nat
+  /-- A sub-partition's shared-memory data path for loads and for stores, bytes per thousand cycles (0: none). -/
+  subLoadBytes : Nat := 0
+  subStoreBytes : Nat := 0
   /-- Cycles per data-port wavefront. -/
   wavefrontCycles : Nat
   l1Sets : Nat
@@ -193,6 +196,8 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     lsuInterval := m.lsuInterval.value
     addressInterval := m.addressInterval.value
     storeRegCycles := m.storeRegCycles.value
+    subLoadBytes := m.subLoadBytesPerKCycle.value
+    subStoreBytes := m.subStoreBytesPerKCycle.value
     wavefrontCycles := max 1 ((m.smemBanks.value * m.smemBankBytes.value + m.l1BytesPerCycle.value - 1)
       / max m.l1BytesPerCycle.value 1)
     l1Sets := l1Bytes / line / max m.l1Ways.value 1

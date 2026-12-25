@@ -56,10 +56,19 @@ def a100_40 : Params := {
     smemLatency, l1HitLatency
     dsmemLatency := doc 0 "cuda-guide" "§5.1 Table 32: distributed shared memory needs 9.0"
       ""
-    mioQueueDepth := { Hopper.mioQueueDepth with kind := .published }
+    mioQueueDepth := measOn 8 "a100-sxm4-40gb/modal/out/mioq.txt"
+      "four warps of one sub-partition issuing LDS.32 back to back (N 8, 16, 32: 63, 126, 249 cycles): the model 65,
+      129, 257 at 8 entries and an address interval of 2; 73, 149, 293 at 4 entries"
     lsuInterval := pub 1 "luo2024" "Table V: A100 shared memory 128.0 bytes/clk/SM" "A100 PCIe"
       ""
-    addressInterval := { Hopper.addressInterval with kind := .published }
+    addressInterval := measOn 2 "a100-sxm4-40gb/modal/out/mioq.txt"
+      "four warps of one sub-partition issuing LDS.32 back to back take one every 2 cycles (128 in 249)"
+    -- mioq.cu's four warps of one sub-partition (N 8/32): LDS.32 62/248, LDS.64 167/540, LDS.128 283/1075 cycles,
+    -- the model's 67/268, 152/564, 285/1144 at 61000 bytes a thousand cycles (128 bytes each 2.1 cycles); STS.32
+    -- 121/508 and STS.64 158/693 (the model's 86/446, 161/650), its stores' least-squares fit over the address
+    -- interval.
+    subLoadBytesPerKCycle := measOn 61000 "a100-sxm4-40gb/modal/out/mioq.txt" "one_partition lines, LDS.32 to LDS.128"
+    subStoreBytesPerKCycle := measOn 72800 "a100-sxm4-40gb/modal/out/mioq.txt" "one_partition lines, STS.32 and STS.64"
     storeRegCycles := inferred 3 "meas-a100" ""
       ""
     l1BytesPerCycle := pub 128 "luo2024" "Table V: shared 128.0, L1 99.5–120.0 bytes/clk/SM"

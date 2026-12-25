@@ -33,7 +33,8 @@ def h100 : Params := {
   ops := ops.map fun r => { r with timing := onH200 r.timing }
   mem := {
     sectorBytes, lineBytes, l1SmemBytes, smemBanks, smemBankBytes, l2Partitions,
-    l2FarHitLatency, mioQueueDepth, lsuInterval, addressInterval, storeRegCycles,
+    l2FarHitLatency, mioQueueDepth, lsuInterval, addressInterval, storeRegCycles, subLoadBytesPerKCycle,
+    subStoreBytesPerKCycle,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
     l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle,
     smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs
