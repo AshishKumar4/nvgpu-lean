@@ -171,6 +171,11 @@ struct Slot {
   Stall why = Stall::wait;
   std::optional<u64> lastIssue;
   u64 lost = 0;
+  // `TSIM_PROFILE`'s own account, a reason each cycle as ncu samples one: the reason found when the warp was last
+  // looked at, since then (`profMark`).
+  Stall profWhy = Stall::wait;
+  u64 profSince = 0;
+  bool profStarted = false;
   std::optional<u64> codeLine;
   std::unordered_map<u64, u64> indirectLast;
   // A try_wait spin replayed otherwise than recorded (`Engine::splice`): the events made for the path the
@@ -1019,6 +1024,7 @@ class Engine {
         auto [ok, at, why] = readiness(st, si, sm, q, i, s, t);
         if (ok) cands.push_back(i);
         else if (at > t) {
+          if (profiling) profMark(st, s, t, why);
           wake = std::min(wake, at);
           if (at > s.readyAt) {
             s.readyAt = at;
@@ -1035,12 +1041,30 @@ class Engine {
         pick = *sm.last[q];
       else pick = byAge(cands, sm);
       for (u64 i : cands)
-        if (i != pick) sm.slots[i].why = Stall::notSelected;
+        if (i != pick) {
+          sm.slots[i].why = Stall::notSelected;
+          if (profiling) profMark(st, sm.slots[i], t, Stall::notSelected);
+        }
       issue(st, si, sm, q, pick, t);
       issued = true;
     }
     sm.next = issued ? t + 1 : wake;
     return true;
+  }
+
+  // The cycles since the warp was last looked at go to the reason found then, at the instruction it waits to issue;
+  // `why` holds from `t` on.
+  void profMark(St& st, Slot& s, u64 t, Stall why) {
+    if (!s.profStarted) {
+      s.profStarted = true;
+      s.profSince = t;
+    } else if (t > s.profSince) {
+      u64 at = s.synth.empty() ? s.trace->events[s.cur].pc : s.synth.front().pc;
+      if (st.stallAt.size() <= at) st.stallAt.resize(code.size(), {});
+      st.stallAt[at][(int)s.profWhy] += t - s.profSince;
+      s.profSince = t;
+    }
+    s.profWhy = why;
   }
 
   std::vector<Loc> vectorRegs(const std::vector<Loc>& ls) const {
@@ -1058,12 +1082,10 @@ class Engine {
       u64 lost = std::min(s.lost, gap);
       st.c.stalls[(int)heldWhy] += gap - lost;
       st.c.stalls[(int)Stall::dispatch] += lost;
-      if (profiling) {
-        u64 at = s.synth.empty() ? s.trace->events[s.cur].pc : s.synth.front().pc;
-        if (st.stallAt.size() <= at) st.stallAt.resize(code.size(), {});
-        st.stallAt[at][(int)heldWhy] += gap - lost;
-        st.stallAt[at][(int)Stall::dispatch] += lost;
-      }
+    }
+    if (profiling) {
+      profMark(st, s, t, Stall::wait);
+      s.profSince = t + 1;
     }
     s.lastIssue = t; s.why = Stall::wait; s.lost = 0;
     // The event issued: the next made one, else the recording's next.

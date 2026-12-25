@@ -126,7 +126,9 @@ int main(int argc, char** argv) {
             for (int k = 0; k < 12; ++k) { at[pc][k] += r.stallAt[pc][k]; waited += r.stallAt[pc][k]; }
           for (size_t pc = 0; pc < r.issuedAt.size(); ++pc) issues[pc] += r.issuedAt[pc];
         }
-        // Each reason's cycles an issue over the launch, as ncu's smsp__average_warp_latency_issue_stalled_* count them.
+        // Each reason's cycles an issue over the launch, a reason a cycle (the one found when the warp was last looked
+        // at), as ncu's smsp__average_warp_latency_issue_stalled_* sample them; the report's stalls line, the engine's,
+        // gives each wait wholly to its last reason.
         std::array<unsigned long long, 12> byReason{};
         unsigned long long issuedAll = 0;
         for (size_t pc = 0; pc < at.size(); ++pc) {
