@@ -17,7 +17,8 @@ operations expanded as the async units time them). tsim decides only when things
   recordings. `validation/heldout/run.sh` takes `TSIM=1`, `TSIM_CHECK=1`, `TSIM_KEEP=DIR`.
 - `tsim --set config.NAME=N --set params.NAME=N --set timing.OPCODE.FIELD=N ...` times one recording with a
   configuration number or an opcode's timing (`latency`, `interval`, `readRelease`, `lateRead`, `holds`) changed
-  (`config.NAME=+N` or `=-N` moves a configuration number from the recording's): a what-if in minutes, against the
+  (`config.NAME=+N` or `=-N` moves a configuration number from the recording's; `config.NAME=[N,…]` replaces a list,
+  `config.OBJ.NAME=N` a number inside an object): a what-if in minutes, against the
   hour of a timed run. A change that holds is then made in the Lean parameters, where it
   belongs.
 - `lake exe replay --retime PART MHZ SRC DST` rewrites a recording's configuration and parameters for PART at MHZ

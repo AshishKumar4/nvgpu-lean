@@ -355,7 +355,8 @@ class Engine {
   std::vector<St> runs;
   u64 quantum = 1, memStart = 0;
 
-  // The recording's JSON with `sets` applied: "config.NAME=N" or "params.NAME=N", a number for a number field
+  // The recording's JSON with `sets` applied: "config.NAME=N" or "params.NAME=N", a number for a number field, a
+  // list `[N,…]` for a list
   // ("timing.OPCODE.FIELD=N" sets go to the instructions, `withTiming`).
   static Json withSets(const std::string& text, const std::vector<std::string>& sets) {
     Json j = Json::parse(text);
@@ -379,9 +380,16 @@ class Engine {
         v.type = Json::Num;
         it = sec.o.emplace(name, v).first;
       }
+      std::string v = s.substr(eq + 1);
+      // `=[N,…]`: a list of numbers replaces a list (an L2 path's latencies: config.back=[107,177]).
+      if (!v.empty() && v[0] == '[') {
+        Json l = Json::parse(v);
+        if (it->second.type != l.type) throw std::runtime_error("--set " + s + ": not a list field");
+        it->second = l;
+        continue;
+      }
       if (it->second.type != Json::Num) throw std::runtime_error("--set " + s + ": not a number field");
       // `=N` sets the number; `=+N` and `=-N` move it (a recording's derived value, its base unknown to the caller).
-      std::string v = s.substr(eq + 1);
       if (!v.empty() && (v[0] == '+' || v[0] == '-')) {
         long long d = std::stoll(v);
         if (d < 0 && (unsigned long long)-d > it->second.n) throw std::runtime_error("--set " + s + ": below 0");
