@@ -31,6 +31,8 @@ struct Config {
       tmemLatency, wgmmaOperandData, tryWaitLimit, tryWaitWake, lookahead;
   // A sub-partition's shared-memory data path, bytes a thousand cycles (0: none; a recording before it has none).
   u64 subLoadBytes = 0, subStoreBytes = 0;
+  // Lines a DRAM channel takes in a row before the next channel's (a power of two; a recording before it: 4).
+  u64 chanShift = 2;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -46,6 +48,7 @@ struct Config {
 #undef F
     if (j.has("subLoadBytes")) subLoadBytes = j["subLoadBytes"].num();
     if (j.has("subStoreBytes")) subStoreBytes = j["subStoreBytes"].num();
+    if (j.has("chanShift")) chanShift = j["chanShift"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);

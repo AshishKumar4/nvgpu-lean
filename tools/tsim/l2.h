@@ -144,7 +144,7 @@ struct L2Mem {
     } else push(t + c.out[0], e);
   }
 
-  u64 channelOf(u64 line) const { return spread(line >> 2, c.channels); }
+  u64 channelOf(u64 line) const { return spread(line >> c.chanShift, c.channels); }
 
   std::vector<u64> chanBytes;  // bytes each channel moved (`TSIM_PROFILE`)
   std::pair<u64, u64> takeChan(u64 ch, u64 t, u64 bytes, bool write) {
@@ -162,7 +162,7 @@ struct L2Mem {
   // row's activation to start, else for the bank to free, then opens the row and holds the bank `cycles`. Its wait.
   u64 bankAccess(u64 ch, u64 line, u64 t, u64 cycles) {
     if (c.dramBanks == 0) return 0;
-    u64 grp = (line >> 2) / c.channels;
+    u64 grp = (line >> c.chanShift) / c.channels;
     u64 i = ch * c.dramBanks + spread(grp, c.dramBanks);
     u64 n = c.channels * c.dramBanks;
     if (bankFree.size() <= i) { bankFree.resize(n, 0); bankRow.resize(n, {0, 0}); }
