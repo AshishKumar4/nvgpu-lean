@@ -23,6 +23,9 @@ operations expanded as the async units time them). tsim decides only when things
 - `lake exe replay --retime PART MHZ SRC DST` rewrites a recording's configuration and parameters for PART at MHZ
   (`NV.Core.Tsim.retime`, the engine's own derivation): one functional run's recordings, each timed at the clock its
   kernel ran at. The tsim row checks a retimed recording against the engine run at that clock.
+- `tsim --clocks FILE` writes each clock read's issue cycle (the value the kernel read: `%clock64`, or the global
+  timer's cycle), by CTA, warp and instruction: a microbenchmark that times itself with clock reads (a calibration
+  bench recorded from its spec) is measured from a replay, under any `--set`, in minutes.
 - Each quantum's per-SM phase, and the decoding of a recording's warps, run on `TSIM_THREADS` threads (default: the
   machine's). The SMs of a quantum touch only their own state there, as the engine's workers do, so the count does
   not change a report. `TSIM_PROFILE=1` prints where a replay's wall time went.
