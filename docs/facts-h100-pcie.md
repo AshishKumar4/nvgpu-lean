@@ -286,10 +286,12 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramBytesPerSec` | 2039000000000 | documented | engine | `hopper-whitepaper` Table 3, H100 PCIe: 2039 GB/sec |  |
 | `mem.dramStreamBytesPerSec` | 1861500000000 | published (H800 PCIe) | observed: bound input, not read by the engine | `luo2025` Table 5 (global memory throughput) |  |
 | `mem.dramChannels` | 80 | inferred | engine | `hopper-whitepaper` Table 3, H100 PCIe: 5120-bit HBM2e |  |
-| `mem.mioQueueDepth` | 4 | inferred (Ampere) | engine | `huerta2025` §5.4: the memory queue of a sub-core, estimated at 4 entries |  |
+| `mem.mioQueueDepth` | 8 | measured | engine | `meas` h100-sxm5/modal/out/mioq.txt | four warps of one sub-partition issuing LDS.32 back to back (N 8, 16, 32: 107, 171, 298 cycles): the model 104, 168, 298 at 8 entries and an address interval of 2; 131, 201, 357 at huerta2025 §5.4's estimate of 4 on Ampere. The B300's (b300/modal/out/mioq.txt) agree within 3% at 16 and 32 |
 | `mem.lsuInterval` | 1 | published (H800 PCIe) | engine | `luo2024` Table V: shared memory 127.4–127.9, L1 125.8 bytes/clk/SM with 4-byte accesses |  |
-| `mem.addressInterval` | 4 | inferred (Ampere) | engine | `huerta2025` §5.4: address calculation in each sub-core, one instruction every four cycles |  |
+| `mem.addressInterval` | 2 | measured | engine | `meas` h100-sxm5/modal/out/mioq.txt | four warps of one sub-partition issuing LDS.32 back to back take one every 2 cycles (128 in 298, the last load's latency in it); huerta2025 §5.4 estimated one every four on Ampere (with mioQueueDepth) |
 | `mem.storeRegCycles` | 3 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `mem.subLoadBytesPerKCycle` | 125000 | measured | engine | `meas` h100-sxm5/modal/out/mioq.txt | one_partition lines, LDS.32 to LDS.128 |
+| `mem.subStoreBytesPerKCycle` | 76600 | measured | engine | `meas` h100-sxm5/modal/out/mioq.txt | one_partition lines, STS.32 and STS.64 |
 | `mem.l1BytesPerCycle` | 128 | published (H800 PCIe) | engine | `luo2025` Table 5: L1 125.8 (FP32), 124.1 (FP32.v4); shared 127.4, 127.9 byte/clk/SM |  |
 | `mem.l1TagSectorsPerCycle` | 4 | inferred (H800 PCIe) | engine | `luo2025` Table 5: 128 byte/clk/SM from L1 |  |
 | `mem.l1Ways` | 64 | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 S:4:128:64 |  |

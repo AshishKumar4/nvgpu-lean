@@ -262,10 +262,12 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramBytesPerSec` | 1555000000000 | documented | engine | `a100-whitepaper` Table 4: 1555 GB/sec |  |
 | `mem.dramStreamBytesPerSec` | 1407200000000 | published (A100 PCIe) | observed: bound input, not read by the engine | `luo2024` Table V: global memory 1407.2 GB/s |  |
 | `mem.dramChannels` | 80 | inferred | engine | `a100-whitepaper` p. 35: ten 512-bit memory controllers |  |
-| `mem.mioQueueDepth` | 4 | published (Ampere) | engine | `huerta2025` §5.4: the memory queue of a sub-core, estimated at 4 entries |  |
+| `mem.mioQueueDepth` | 8 | measured | engine | `meas` a100-sxm4-40gb/modal/out/mioq.txt | four warps of one sub-partition issuing LDS.32 back to back (N 8, 16, 32: 63, 126, 249 cycles): the model 65, 129, 257 at 8 entries and an address interval of 2; 73, 149, 293 at 4 entries |
 | `mem.lsuInterval` | 1 | published (A100 PCIe) | engine | `luo2024` Table V: A100 shared memory 128.0 bytes/clk/SM |  |
-| `mem.addressInterval` | 4 | published (Ampere) | engine | `huerta2025` §5.4: address calculation in each sub-core, one instruction every four cycles |  |
+| `mem.addressInterval` | 2 | measured | engine | `meas` a100-sxm4-40gb/modal/out/mioq.txt | four warps of one sub-partition issuing LDS.32 back to back take one every 2 cycles (128 in 249) |
 | `mem.storeRegCycles` | 3 | inferred | engine | `meas-a100`  |  |
+| `mem.subLoadBytesPerKCycle` | 61000 | measured | engine | `meas` a100-sxm4-40gb/modal/out/mioq.txt | one_partition lines, LDS.32 to LDS.128 |
+| `mem.subStoreBytesPerKCycle` | 72800 | measured | engine | `meas` a100-sxm4-40gb/modal/out/mioq.txt | one_partition lines, STS.32 and STS.64 |
 | `mem.l1BytesPerCycle` | 128 | published (A100 PCIe) | engine | `luo2024` Table V: shared 128.0, L1 99.5–120.0 bytes/clk/SM |  |
 | `mem.l1TagSectorsPerCycle` | 4 | inferred (H800 PCIe) | engine | `luo2025` Table 5: 128 byte/clk/SM from L1 |  |
 | `mem.l1Ways` | 64 | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 S:4:128:64 |  |

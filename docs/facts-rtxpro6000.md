@@ -290,16 +290,18 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l2NearHitLatency` | 340 | published (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` GPU-Wide Memory Subsystem: L2 130.02 ns (OpenCL) |  |
 | `mem.l2FarHitLatency` | 340 | published (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` GPU-Wide Memory Subsystem: L2 130.02 ns (OpenCL) |  |
 | `mem.dramLatency` | 861 | published (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` GPU-Wide Memory Subsystem: DRAM 329 ns |  |
-| `mem.dramLatencyRefMHz` | 0 | inferred | engine | ``  |  |
+| `mem.dramLatencyRefMHz` | 0 | inferred | engine | `meas`  | no clock measured with this part's DRAM latency: its cycles at any clock |
 | `mem.dramBusBits` | 512 | documented | derivation input | `rtxpro6000-server` p. 3: 512-bit GDDR7 |  |
 | `mem.dramClockMHz` | 1560 | inferred | derivation input | `rtxpro6000-server` p. 3: 1597 GB/s over 512 bits |  |
 | `mem.dramBytesPerSec` | 1597000000000 | documented | engine | `rtxpro6000-server` p. 3: 1597 GB/s |  |
 | `mem.dramStreamBytesPerSec` | 1530000000000 | inferred (H200) | observed: bound input, not read by the engine | `meas-h200`  |  |
 | `mem.dramChannels` | 32 | inferred | engine | `rtxpro6000-server` p. 3: 512-bit GDDR7 |  |
-| `mem.mioQueueDepth` | 4 | published (Ampere) | engine | `huerta2025` §5.4: the memory queue of a sub-core, estimated at 4 entries |  |
+| `mem.mioQueueDepth` | 8 | measured (H100 SXM5) | engine | `meas` h100-sxm5/modal/out/mioq.txt | four warps of one sub-partition issuing LDS.32 back to back (N 8, 16, 32: 107, 171, 298 cycles): the model 104, 168, 298 at 8 entries and an address interval of 2; 131, 201, 357 at huerta2025 §5.4's estimate of 4 on Ampere. The B300's (b300/modal/out/mioq.txt) agree within 3% at 16 and 32 |
 | `mem.lsuInterval` | 1 | inferred (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` SM Memory Subsystem: shared 62,038 GB/s on 188 SMs at 2.617 GHz, 126 bytes per cycle per SM |  |
-| `mem.addressInterval` | 4 | published (Ampere) | engine | `huerta2025` §5.4: address calculation in each sub-core, one instruction every four cycles |  |
+| `mem.addressInterval` | 2 | measured (H100 SXM5) | engine | `meas` h100-sxm5/modal/out/mioq.txt | four warps of one sub-partition issuing LDS.32 back to back take one every 2 cycles (128 in 298, the last load's latency in it); huerta2025 §5.4 estimated one every four on Ampere (with mioQueueDepth) |
 | `mem.storeRegCycles` | 3 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `mem.subLoadBytesPerKCycle` | 0 | inferred | engine | `meas`  | no sub-partition data path measured on this part |
+| `mem.subStoreBytesPerKCycle` | 0 | inferred | engine | `meas`  | no sub-partition data path measured on this part |
 | `mem.l1BytesPerCycle` | 128 | inferred (RTX PRO 6000 Blackwell) | engine | `chipsandcheese-blackwell` SM Memory Subsystem: L1 63,029 GB/s, shared 62,038 GB/s (RTX PRO 6000 workstation) |  |
 | `mem.l1TagSectorsPerCycle` | 4 | inferred (H800 PCIe) | engine | `luo2025` Table 5: 128 byte/clk/SM from L1 |  |
 | `mem.l1Ways` | 64 | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 S:4:128:64 |  |
