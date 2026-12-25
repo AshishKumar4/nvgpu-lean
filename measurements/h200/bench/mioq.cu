@@ -18,7 +18,7 @@ __global__ void mioq(u64* r, int active) {
   u64 t0, t1;
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t0) :: "memory");
 #pragma unroll
-  for (int i = 0; i < N; ++i) asm volatile("ld.shared.u32 %0, [%1];" : "=r"(v[i]) : "r"(base + (i % 8) * 128) : "memory");
+  for (int i = 0; i < N; ++i) asm volatile("ld.shared.u32 %0, [%1];" : "=r"(v[i]) : "r"(base + i * 128) : "memory");
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t1) :: "memory");
   unsigned s = 0;
 #pragma unroll
