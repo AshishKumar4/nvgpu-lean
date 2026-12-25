@@ -1,0 +1,90 @@
+// A 3-D tensor reduction from a 128B-swizzled box that crosses the tensor's edge in columns and rows (Rime's Hopper
+// backward dQ form, from RimeCodingOpus55): run by the PTX interpreter against its expected tensor (Tests/AsyncPtx.lean)
+// and compared between the interpreter and the SASS simulator (Tests/SassDiff.lean, UTMAREDG.3D.ADD). `out` is the
+// tensor's buffer, which the map addresses (the diff harness's first buffer); the kernel reads only the map.
+// tmared3d_sw128_edge: one CTA of 128 threads stages a 64 x 32 box of fp32 (value row * 32 + col) in shared memory
+// as SWIZZLE_128B lays it out, then thread 0 adds it by TMA into an fp32 tensor at coordinates {64, 100, 1}.
+// Tensor map: FLOAT32, rank 3, dims {80, 129, 2}, byte strides {320, 41280}, box {32, 64, 1}, element strides 1,
+// INTERLEAVE_NONE, SWIZZLE_128B, OOB fill none. Global starts at zero.
+// Expected: G[1][100 + r][64 + c] == r * 32 + c for r < 29, c < 16; every other element 0 (box rows 29..63 and box
+// columns 16..31 lie outside the tensor).
+.version 8.5
+.target sm_90a
+.address_size 64
+
+.visible .entry tmared3d_sw128_edge(
+    .param .u64 out,
+    .param .align 64 .b8 tmap_dq[128]
+)
+.reqntid 128, 1, 1
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .f32 %f<4>;
+    .reg .b64 %rd<2>;
+    .shared .align 1024 .b8 smem_buf[8192];
+
+    mov.u32 %r0, %tid.x;
+    shr.u32 %r1, %r0, 1;
+    and.b32 %r2, %r0, 1;
+    and.b32 %r4, %r1, 7;
+    mov.u32 %r3, smem_buf;
+    mad.lo.u32 %r5, %r1, 128, %r3;
+    shl.b32 %r6, %r2, 2;
+    mul.lo.u32 %r7, %r1, 32;
+    add.u32 %r8, %r6, 0;
+    xor.b32 %r9, %r8, %r4;
+    mad.lo.u32 %r10, %r9, 16, %r5;
+    shl.b32 %r11, %r8, 2;
+    add.u32 %r11, %r11, %r7;
+    cvt.rn.f32.u32 %f0, %r11;
+    add.f32 %f1, %f0, 0f3F800000;
+    add.f32 %f2, %f0, 0f40000000;
+    add.f32 %f3, %f0, 0f40400000;
+    st.shared.v4.f32 [%r10], {%f0, %f1, %f2, %f3};
+    add.u32 %r8, %r6, 1;
+    xor.b32 %r9, %r8, %r4;
+    mad.lo.u32 %r10, %r9, 16, %r5;
+    shl.b32 %r11, %r8, 2;
+    add.u32 %r11, %r11, %r7;
+    cvt.rn.f32.u32 %f0, %r11;
+    add.f32 %f1, %f0, 0f3F800000;
+    add.f32 %f2, %f0, 0f40000000;
+    add.f32 %f3, %f0, 0f40400000;
+    st.shared.v4.f32 [%r10], {%f0, %f1, %f2, %f3};
+    add.u32 %r8, %r6, 2;
+    xor.b32 %r9, %r8, %r4;
+    mad.lo.u32 %r10, %r9, 16, %r5;
+    shl.b32 %r11, %r8, 2;
+    add.u32 %r11, %r11, %r7;
+    cvt.rn.f32.u32 %f0, %r11;
+    add.f32 %f1, %f0, 0f3F800000;
+    add.f32 %f2, %f0, 0f40000000;
+    add.f32 %f3, %f0, 0f40400000;
+    st.shared.v4.f32 [%r10], {%f0, %f1, %f2, %f3};
+    add.u32 %r8, %r6, 3;
+    xor.b32 %r9, %r8, %r4;
+    mad.lo.u32 %r10, %r9, 16, %r5;
+    shl.b32 %r11, %r8, 2;
+    add.u32 %r11, %r11, %r7;
+    cvt.rn.f32.u32 %f0, %r11;
+    add.f32 %f1, %f0, 0f3F800000;
+    add.f32 %f2, %f0, 0f40000000;
+    add.f32 %f3, %f0, 0f40400000;
+    st.shared.v4.f32 [%r10], {%f0, %f1, %f2, %f3};
+    fence.proxy.async.shared::cta;
+    bar.sync 0;
+    setp.ne.u32 %p0, %r0, 0;
+    @%p0 bra L_DONE;
+    mov.u64 %rd0, tmap_dq;
+    cvta.param.u64 %rd0, %rd0;
+    mov.u32 %r12, 64;
+    mov.u32 %r13, 100;
+    mov.u32 %r14, 1;
+    cp.reduce.async.bulk.tensor.3d.global.shared::cta.add.tile.bulk_group [%rd0, {%r12, %r13, %r14}], [%r3];
+    cp.async.bulk.commit_group;
+    cp.async.bulk.wait_group.read 0;
+    cp.async.bulk.wait_group 0;
+L_DONE:
+    ret;
+}
