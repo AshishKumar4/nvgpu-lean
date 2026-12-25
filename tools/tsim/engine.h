@@ -299,6 +299,7 @@ struct St {
   std::vector<std::tuple<u64, u64, int>> clusterLog;  // (cluster, cycle, 1 arrival / 0 exit / -1 exit taking back an arrival)
   std::vector<u64> exited;  // CTA slots of this SM that finished this quantum: they leave the directory as it ends
   std::vector<u64> issuedAt;  // issues per instruction (`TSIM_PROFILE`)
+  std::vector<std::array<u64, 12>> stallAt;  // the cycles each instruction's warps waited to issue it, by reason
   // Clock reads (`--clocks`): CTA, warp, code index, the issue cycle (the value read), 1 clock / 2 global timer.
   std::vector<std::array<u64, 5>> clockReads;
 };
@@ -1049,6 +1050,12 @@ class Engine {
       u64 lost = std::min(s.lost, gap);
       st.c.stalls[(int)heldWhy] += gap - lost;
       st.c.stalls[(int)Stall::dispatch] += lost;
+      if (profiling) {
+        u64 at = s.synth.empty() ? s.trace->events[s.cur].pc : s.synth.front().pc;
+        if (st.stallAt.size() <= at) st.stallAt.resize(code.size(), {});
+        st.stallAt[at][(int)heldWhy] += gap - lost;
+        st.stallAt[at][(int)Stall::dispatch] += lost;
+      }
     }
     s.lastIssue = t; s.why = Stall::wait; s.lost = 0;
     // The event issued: the next made one, else the recording's next.
@@ -1416,6 +1423,8 @@ class Engine {
   // Wall time in phase A and the quanta run (`TSIM_PROFILE`).
   double phaseASec = 0;
   u64 quanta = 0;
+  // Whether each instruction's stalls are kept (`stallAt`).
+  bool profiling = getenv("TSIM_PROFILE") != nullptr;
 
   Counters run(Machine& machine, bool fresh) {
     if (fresh) machine = Machine::fresh(p, lineBytes);

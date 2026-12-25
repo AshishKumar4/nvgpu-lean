@@ -101,6 +101,33 @@ int main(int argc, char** argv) {
         for (size_t k = 0; k < std::min<size_t>(20, mix.size()); ++k)
           fprintf(stderr, " %s %.1f%%;", mix[k].second.c_str(), 100.0 * mix[k].first / std::max<unsigned long long>(all, 1));
         fprintf(stderr, "\n");
+        // The instructions waited on most: each one's warps' cycles waiting to issue it, by reason, as ncu's source
+        // view counts them (a stall is the next instruction's).
+        std::vector<std::array<unsigned long long, 12>> at(e.code.size(), std::array<unsigned long long, 12>{});
+        std::vector<unsigned long long> issues(e.code.size(), 0);
+        unsigned long long waited = 0;
+        for (auto& r : e.runs) {
+          for (size_t pc = 0; pc < r.stallAt.size(); ++pc)
+            for (int k = 0; k < 12; ++k) { at[pc][k] += r.stallAt[pc][k]; waited += r.stallAt[pc][k]; }
+          for (size_t pc = 0; pc < r.issuedAt.size(); ++pc) issues[pc] += r.issuedAt[pc];
+        }
+        std::vector<std::pair<unsigned long long, size_t>> worst;
+        for (size_t pc = 0; pc < at.size(); ++pc) {
+          unsigned long long n = 0;
+          for (auto x : at[pc]) n += x;
+          if (n) worst.push_back({n, pc});
+        }
+        std::sort(worst.rbegin(), worst.rend());
+        fprintf(stderr, "tsim: waited on most (offset form: share of all waiting, issues, cycles an issue by reason):\n");
+        for (size_t k = 0; k < std::min<size_t>(30, worst.size()); ++k) {
+          auto [n, pc] = worst[k];
+          fprintf(stderr, "  %#06x %-28s %5.1f%% %10llu", e.ins(pc).byteOffset, e.ins(pc).form.c_str(),
+                  100.0 * n / std::max<unsigned long long>(waited, 1), issues[pc]);
+          for (int r = 0; r < 12; ++r)
+            if (at[pc][r] * 20 >= n)
+              fprintf(stderr, " %s %.1f", tsim::stallName(r), (double)at[pc][r] / std::max<unsigned long long>(issues[pc], 1));
+          fprintf(stderr, "\n");
+        }
       }
       fputs(tsim::report(i, e.kernel, c).c_str(), stdout);
       if (!clocksOut.empty()) {
