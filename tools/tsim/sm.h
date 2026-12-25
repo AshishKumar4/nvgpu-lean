@@ -664,6 +664,21 @@ struct SmMem {
     send(last, std::move(m));
   }
 
+  // The sub-partition's address port counts thousandths of a cycle: an instruction takes `addressInterval`; a global
+  // store also moves its data through it (`storeRegCycles` per 32-bit register); a shared access moves its lanes'
+  // bytes through the sub-partition's data path, a load at `subLoadBytes` a thousand cycles beside its address, a
+  // store at `subStoreBytes` after it.
+  static constexpr Rate kAddr{1000, 1};
+  u64 addrTicks(const MReq& r) const {
+    u64 base = 1000 * c.addressInterval;
+    if (r.space == Space::global && r.op == Op::st) return base + 1000 * c.storeRegCycles * wordsOf(r.bytes);
+    if (r.space != Space::shared || (r.op != Op::ld && r.op != Op::st)) return base;
+    u64 bytes = (u64)__builtin_popcountll(r.mask) * r.bytes;
+    if (r.op == Op::ld)
+      return c.subLoadBytes ? std::max(base, (bytes * 1000000 + c.subLoadBytes - 1) / c.subLoadBytes) : base;
+    return base + (c.subStoreBytes ? (bytes * 1000000 + c.subStoreBytes - 1) / c.subStoreBytes : 0);
+  }
+
   void dispatch(u64 t) {
     armed = false;
     long pick = -1;
@@ -677,7 +692,7 @@ struct SmMem {
       if (gated(id)) continue;
       const MReq& r = *reqs[id].req;
       u64 data = (r.space == Space::shared && r.op == Op::st) ? storesFree - std::min(c.front, storesFree) : t;
-      u64 ready = std::max<u64>(std::max(t, data), (u64)ports[resIndex(SmRes::addr, q)].free);
+      u64 ready = std::max<u64>(std::max(t, data), freeCycle(ports[resIndex(SmRes::addr, q)], kAddr));
       if (pick < 0 || ready < best) { pick = (long)qi; best = ready; }
     }
     if (pick < 0) return;
@@ -691,8 +706,7 @@ struct SmMem {
     w.queued -= 1;
     w.inflight += 1;
     if (r.req->acquire()) w.acquiring += 1;
-    bool store = r.req->space == Space::global && r.req->op == Op::st;
-    u64 a = (u64)ports[resIndex(SmRes::addr, q)].reserve(t, c.addressInterval + (store ? c.storeRegCycles * wordsOf(r.req->bytes) : 0));
+    u64 a = take(ports[resIndex(SmRes::addr, q)], kAddr, t, addrTicks(*r.req)).first;
     u64 s0 = (u64)ports[resIndex(SmRes::lsu)].reserve(a, c.lsuInterval);
     route(std::max(s0, r.issued + c.front), id);
     for (auto& m : mio)

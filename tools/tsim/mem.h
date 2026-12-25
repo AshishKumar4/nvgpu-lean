@@ -29,6 +29,8 @@ struct Config {
       slices, partitions, l2Sets, l2Ways, channels, gpcs, tpcs, sliceRead, sliceWrite, xbarWriteBytes, xbarRed,
       turnBytes, dramBanks, bankCycles, atomCycles, dsmemOut, dsmemBack, pairOut, pairBack, smemAtomInterval,
       tmemLatency, wgmmaOperandData, tryWaitLimit, tryWaitWake, lookahead;
+  // A sub-partition's shared-memory data path, bytes a thousand cycles (0: none; a recording before it has none).
+  u64 subLoadBytes = 0, subStoreBytes = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -42,6 +44,8 @@ struct Config {
     F(bankCycles); F(atomCycles); F(dsmemOut); F(dsmemBack); F(pairOut); F(pairBack); F(smemAtomInterval);
     F(tmemLatency); F(wgmmaOperandData); F(tryWaitLimit); F(tryWaitWake); F(lookahead);
 #undef F
+    if (j.has("subLoadBytes")) subLoadBytes = j["subLoadBytes"].num();
+    if (j.has("subStoreBytes")) subStoreBytes = j["subStoreBytes"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);
