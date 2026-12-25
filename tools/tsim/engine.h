@@ -175,7 +175,7 @@ struct Slot {
   // looked at, since then (`profMark`).
   Stall profWhy = Stall::wait;
   u64 profSince = 0;
-  bool profStarted = false;
+  bool profStarted = false, profFromWhy = false;
   std::optional<u64> codeLine;
   std::unordered_map<u64, u64> indirectLast;
   // A try_wait spin replayed otherwise than recorded (`Engine::splice`): the events made for the path the
@@ -974,6 +974,7 @@ class Engine {
             if (ready > t) {
               wake = std::min(wake, ready);
               s.readyAt = ready;
+              if (profiling) profMark(st, s, t, Stall::fetch);
               s.why = Stall::fetch;
               continue;
             }
@@ -1004,6 +1005,7 @@ class Engine {
           if (late > t) {
             wake = std::min(wake, late);
             s.readyAt = late;
+            if (profiling) profMark(st, s, t, Stall::fetch);
             s.why = Stall::fetch;
             continue;
           }
@@ -1042,8 +1044,8 @@ class Engine {
       else pick = byAge(cands, sm);
       for (u64 i : cands)
         if (i != pick) {
-          sm.slots[i].why = Stall::notSelected;
           if (profiling) profMark(st, sm.slots[i], t, Stall::notSelected);
+          sm.slots[i].why = Stall::notSelected;
         }
       issue(st, si, sm, q, pick, t);
       issued = true;
@@ -1061,10 +1063,11 @@ class Engine {
     } else if (t > s.profSince) {
       u64 at = s.synth.empty() ? s.trace->events[s.cur].pc : s.synth.front().pc;
       if (st.stallAt.size() <= at) st.stallAt.resize(code.size(), {});
-      st.stallAt[at][(int)s.profWhy] += t - s.profSince;
+      st.stallAt[at][(int)(s.profFromWhy ? s.why : s.profWhy)] += t - s.profSince;
       s.profSince = t;
     }
     s.profWhy = why;
+    s.profFromWhy = false;
   }
 
   std::vector<Loc> vectorRegs(const std::vector<Loc>& ls) const {
@@ -1086,6 +1089,9 @@ class Engine {
     if (profiling) {
       profMark(st, s, t, Stall::wait);
       s.profSince = t + 1;
+      // What issuing it leaves the warp waiting on (a barrier, a fence, its pipe, a sleep) is `why` once it has
+      // issued: the next look takes it from there.
+      s.profFromWhy = true;
     }
     s.lastIssue = t; s.why = Stall::wait; s.lost = 0;
     // The event issued: the next made one, else the recording's next.
