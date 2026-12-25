@@ -504,12 +504,13 @@ static CUresult runKernelWith(Op *o, Op **peers, int npeers) {
 }
 
 // Gang launches: a kernel that may wait on another device (`CUfunc_st.sys`: a load or atomic at system scope, a peer's
-// flag polled in its memory) launched on several devices at once runs as one launch with the others
-// (`nvgpu_launch_gang`), so that each sees the others' stores while it waits: launches run one at a time otherwise
-// (the device lock), and the first would wait forever for a kernel that cannot start. A launch waits up to
-// NVGPU_LEAN_GANG_MS milliseconds (100; 0: no gangs), counted from when no other device runs work (`gangBusy`), for
-// the same kernel and shape on the other devices; the launch that completes the set, or the first at its time's end
-// with those that came, runs them all, and the others take its result.
+// flag polled in its memory) launched on several devices runs as one launch with the others (`nvgpu_launch_gang`), so
+// that each sees the others' stores while it waits: launches run one at a time otherwise (the device lock), and the
+// first would wait forever for a kernel that cannot start. A launch waits, with no limit, for the same kernel and shape
+// on every other device with a live context (a process on one device never waits); the launch that completes the set
+// runs them all, and the others take its result. A peer that never comes is a deadlock, as on the hardware: every
+// 10 s the wait names the devices it waits for, and with NVGPU_LEAN_GANG_MS=N the launch fails after N milliseconds,
+// naming them. NVGPU_LEAN_GANG=0: no gangs.
 typedef struct GangSlot {
   Op *o;
   int taken, done;
@@ -518,32 +519,39 @@ typedef struct GangSlot {
 static pthread_mutex_t gangLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gangCv = PTHREAD_COND_INITIALIZER;
 static GangSlot *gangSlots[MAX_GPUS];
-// Work each device is running now (kernels, copies, sets, graphs: what moves a stream on, not a wait): a gang launch
-// waits for the others while any other device runs work, which may lead to their launches.
-static int gangBusy[MAX_GPUS];
 
-static long gangMs(void) {
-  const char *s = getenv("NVGPU_LEAN_GANG_MS");
-  return s && *s ? atol(s) : 100;
+static int gangOn(void) {
+  const char *s = getenv("NVGPU_LEAN_GANG");
+  return !(s && !strcmp(s, "0"));
 }
 
 // The same kernel (by name: each device loads its own module) and shape: one gang, run with the first's code.
 static int sameLaunch(const Op *a, const Op *b) {
-  return !strcmp(a->f->name, b->f->name) && a->smem == b->smem && a->paramBytes == b->paramBytes && a->programmatic == b->programmatic &&
-         !memcmp(a->grid, b->grid, sizeof a->grid) && !memcmp(a->block, b->block, sizeof a->block) &&
-         !memcmp(a->cluster, b->cluster, sizeof a->cluster);
+  return !strcmp(a->f->name, b->f->name) && a->smem == b->smem && a->paramBytes == b->paramBytes &&
+         a->programmatic == b->programmatic && !memcmp(a->grid, b->grid, sizeof a->grid) &&
+         !memcmp(a->block, b->block, sizeof a->block) && !memcmp(a->cluster, b->cluster, sizeof a->cluster);
+}
+
+static void later(struct timespec *t, long ms) {
+  clock_gettime(CLOCK_REALTIME, t);
+  t->tv_sec += ms / 1000;
+  t->tv_nsec += (ms % 1000) * 1000000L;
+  if (t->tv_nsec >= 1000000000L) { t->tv_sec++; t->tv_nsec -= 1000000000L; }
+}
+
+static int passed(const struct timespec *t) {
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  return now.tv_sec > t->tv_sec || (now.tv_sec == t->tv_sec && now.tv_nsec >= t->tv_nsec);
 }
 
 static CUresult runGang(Op *o) {
   GangSlot me = {o, 0, 0, CUDA_SUCCESS};
-  struct timespec until;
-  clock_gettime(CLOCK_REALTIME, &until);
-  long ms = gangMs();
-  until.tv_sec += ms / 1000;
-  until.tv_nsec += (ms % 1000) * 1000000L;
-  if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
-  // Waiting, it is no work of its device's (`gangBusy`): two waiting gangs would each wait for the other.
-  __atomic_sub_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
+  const char *limit = getenv("NVGPU_LEAN_GANG_MS");
+  const long ms = limit && *limit ? atol(limit) : 0;
+  struct timespec deadline, say;
+  later(&deadline, ms);
+  later(&say, 10000);
   pthread_mutex_lock(&gangLock);
   // One gang launch waits a device at a time (another stream's waits its turn).
   while (gangSlots[o->gpu]) pthread_cond_wait(&gangCv, &gangLock);
@@ -553,27 +561,19 @@ static CUresult runGang(Op *o) {
     if (me.taken) {
       while (!me.done) pthread_cond_wait(&gangCv, &gangLock);
       pthread_mutex_unlock(&gangLock);
-      __atomic_add_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
       return me.r;
     }
     GangSlot *set[MAX_GPUS];
-    int n = 0;
+    int n = 0, want = 1;
+    char missing[4 * MAX_GPUS] = "";
     set[n++] = &me;
-    for (int d = 0; d < ngpus; d++)
-      if (d != o->gpu && gangSlots[d] && !gangSlots[d]->taken && sameLaunch(gangSlots[d]->o, o)) set[n++] = gangSlots[d];
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    int busy = 0;
-    for (int d = 0; d < ngpus; d++)
-      if (d != o->gpu && __atomic_load_n(&gangBusy[d], __ATOMIC_ACQUIRE)) busy = 1;
-    if (busy) {
-      until = now;
-      until.tv_sec += ms / 1000;
-      until.tv_nsec += (ms % 1000) * 1000000L;
-      if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    for (int d = 0; d < ngpus; d++) {
+      if (d == o->gpu || gpus[d].primary.refs <= 0) continue;
+      want++;
+      if (gangSlots[d] && !gangSlots[d]->taken && sameLaunch(gangSlots[d]->o, o)) set[n++] = gangSlots[d];
+      else snprintf(missing + strlen(missing), sizeof missing - strlen(missing), " %d", d);
     }
-    int late = now.tv_sec > until.tv_sec || (now.tv_sec == until.tv_sec && now.tv_nsec >= until.tv_nsec);
-    if (n == ngpus || late) {
+    if (n == want) {
       Op *peers[MAX_GPUS];
       for (int i = 0; i < n; i++) {
         set[i]->taken = 1;
@@ -582,8 +582,7 @@ static CUresult runGang(Op *o) {
       }
       pthread_cond_broadcast(&gangCv);
       pthread_mutex_unlock(&gangLock);
-      __atomic_add_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
-      CUresult r = runKernelWith(o, peers, n - 1);
+      CUresult r = n > 1 ? runKernelWith(o, peers, n - 1) : runKernelWith(o, NULL, 0);
       pthread_mutex_lock(&gangLock);
       for (int i = 1; i < n; i++) {
         set[i]->r = r;
@@ -593,13 +592,32 @@ static CUresult runGang(Op *o) {
       pthread_mutex_unlock(&gangLock);
       return r;
     }
+    if (ms > 0 && passed(&deadline)) {
+      gangSlots[o->gpu] = NULL;
+      pthread_cond_broadcast(&gangCv);
+      pthread_mutex_unlock(&gangLock);
+      pthread_mutex_lock(&lock);
+      note("%s on device %d: no launch of it on device(s)%s within NVGPU_LEAN_GANG_MS=%ld", o->f->name, o->gpu, missing,
+           ms);
+      if (!getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s\n", lastError);
+      pthread_mutex_unlock(&lock);
+      return CUDA_ERROR_LAUNCH_FAILED;
+    }
+    if (passed(&say)) {
+      fprintf(stderr, "nvgpu-lean: %s on device %d waits for its launch on device(s)%s (a gang launch)\n", o->f->name,
+              o->gpu, missing);
+      later(&say, 10000);
+    }
+    struct timespec until = say;
+    if (ms > 0 && (deadline.tv_sec < until.tv_sec || (deadline.tv_sec == until.tv_sec && deadline.tv_nsec < until.tv_nsec)))
+      until = deadline;
     pthread_cond_timedwait(&gangCv, &gangLock, &until);
   }
 }
 
 static CUresult runKernel(Op *o) {
   CUfunction f = o->f;
-  if (ngpus > 1 && gangMs() > 0) {
+  if (ngpus > 1 && gangOn()) {
     // Made on this device first, for its numbers (`CUfunc_st.sys`).
     if (f->k[gcur] < 0) {
       CUresult r = resolve(f);
@@ -852,16 +870,7 @@ static CUresult runSubmitted(Op *o) {
   pthread_mutex_unlock(&workLock);
   int was = gcur;
   gcur = o->gpu;
-  // Work that moves the stream on, for a gang launch waiting on the other devices (`gangBusy`).
-  int moves = o->kind == OP_KERNEL || o->kind == OP_COPY || o->kind == OP_SET || o->kind == OP_GRAPH;
-  if (moves) __atomic_add_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
   if (!r || o->kind == OP_CALLBACK) r = runOp(o);
-  if (moves) {
-    __atomic_sub_fetch(&gangBusy[o->gpu], 1, __ATOMIC_ACQ_REL);
-    pthread_mutex_lock(&gangLock);
-    pthread_cond_broadcast(&gangCv);
-    pthread_mutex_unlock(&gangLock);
-  }
   gcur = was;
   if (o->graph) { graphFree(o->graph); o->graph = NULL; }
   if (o->exec) { execRelease(o->exec); o->exec = NULL; }
