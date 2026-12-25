@@ -19,6 +19,8 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -189,11 +191,66 @@ inline unsigned poolSize() {
   return std::max(1u, std::thread::hardware_concurrency());
 }
 
+// The pool's threads, started once and kept: an engine runs a parallel phase every quantum (tens of thousands of
+// them where the quantum is a cycle), so a thread each time costs more than the phase.
+class Pool {
+  std::vector<std::thread> threads;
+  std::mutex m;
+  std::condition_variable start, done;
+  std::function<void()> job;
+  uint64_t gen = 0;
+  unsigned busy = 0;
+  bool stop = false;
+
+ public:
+  explicit Pool(unsigned helpers) {
+    for (unsigned k = 0; k < helpers; ++k)
+      threads.emplace_back([this] {
+        uint64_t seen = 0;
+        for (;;) {
+          std::function<void()> j;
+          {
+            std::unique_lock<std::mutex> g(m);
+            start.wait(g, [&] { return stop || gen != seen; });
+            if (stop) return;
+            seen = gen;
+            j = job;
+          }
+          j();
+          std::lock_guard<std::mutex> g(m);
+          if (--busy == 0) done.notify_all();
+        }
+      });
+  }
+  ~Pool() {
+    {
+      std::lock_guard<std::mutex> g(m);
+      stop = true;
+    }
+    start.notify_all();
+    for (auto& t : threads) t.join();
+  }
+  size_t helpers() const { return threads.size(); }
+  // `work` on every helper and on the caller, returning when all have finished it.
+  void run(const std::function<void()>& work) {
+    {
+      std::lock_guard<std::mutex> g(m);
+      job = work;
+      busy = (unsigned)threads.size();
+      gen += 1;
+    }
+    start.notify_all();
+    work();
+    std::unique_lock<std::mutex> g(m);
+    done.wait(g, [&] { return busy == 0; });
+  }
+};
+
 // f(0) … f(n - 1) on the pool's threads, each index taken once from a shared counter; the first exception
 // thrown is rethrown here once all are done.
 template <class F>
 void parallelFor(uint64_t n, F f) {
-  unsigned k = (unsigned)std::min<uint64_t>(poolSize(), n);
+  static Pool pool(poolSize() - 1);
   std::atomic<uint64_t> next{0};
   std::exception_ptr err;
   std::mutex m;
@@ -205,12 +262,8 @@ void parallelFor(uint64_t n, F f) {
       if (!err) err = std::current_exception();
     }
   };
-  if (k <= 1) work();
-  else {
-    std::vector<std::thread> ts;
-    for (unsigned j = 0; j < k; ++j) ts.emplace_back(work);
-    for (auto& t : ts) t.join();
-  }
+  if (n <= 1 || pool.helpers() == 0) work();
+  else pool.run(work);
   if (err) std::rethrow_exception(err);
 }
 
