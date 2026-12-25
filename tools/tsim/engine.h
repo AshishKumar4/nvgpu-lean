@@ -362,8 +362,14 @@ class Engine {
       if (s.rfind("timing.", 0) == 0) continue;
       auto dot = s.find('.'), eq = s.find('=');
       if (dot == std::string::npos || eq == std::string::npos || eq < dot) throw std::runtime_error("--set " + s + ": not SECTION.NAME=N");
-      Json& sec = j.o.at(s.substr(0, dot));
+      Json* secp = &j.o.at(s.substr(0, dot));
       std::string name = s.substr(dot + 1, eq - dot - 1);
+      // SECTION.OBJECT.NAME: a number inside an object (a rate's `units` or `cycles`: config.slice.units=48).
+      for (size_t sub; (sub = name.find('.')) != std::string::npos;) {
+        secp = &secp->o.at(name.substr(0, sub));
+        name = name.substr(sub + 1);
+      }
+      Json& sec = *secp;
       auto it = sec.o.find(name);
       if (it == sec.o.end()) {
         // A field the recording predates: added, said.
