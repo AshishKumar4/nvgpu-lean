@@ -1,6 +1,7 @@
 # The model's values for calibration cases, without their measurements (`calibrate --simulate`): per item, the
 # cases `only` selects with the sweep overrides `env` (NV.Arch.sweepOverrides), on request. The measurements stay
-# where they are; this prints what the model says. Three items at once: the account's runners are shared.
+# where they are; this prints what the model says. Three items at once: the account's runners are shared. A run
+# started while one runs waits (a newer one replaces a waiting one), as heldout.yml's.
 name: simulate
 on:
   workflow_dispatch:
@@ -12,7 +13,7 @@ permissions:
   contents: read
 concurrency:
   group: simulate-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   item:
     runs-on: ubuntu-22.04
