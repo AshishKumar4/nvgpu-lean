@@ -32,6 +32,7 @@ operations expanded as the async units time them). tsim decides only when things
   and the last to finish, the DRAM channels' balance, the issue mix, and the 30 instructions whose warps waited
   longest to issue them, with each one's issues and its cycles an issue by stall reason (a stall counted at the
   instruction that waited, as ncu's source view counts it).
+  `TSIM_CODE=LO:HI` (hex byte offsets) lists the instructions there with their control words and register footprints.
 - Measured on a Modal 8-CPU container, H100 `short_conv` (270563 cycles): 42 s at 8 threads and 104 s at one, where
   the engine's timed run took 661 s; the same report at both thread counts.
 

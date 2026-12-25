@@ -65,6 +65,21 @@ int main(int argc, char** argv) {
         fprintf(stderr, "tsim: read %.1f s, setup %.1f s, run %.1f s (phase A %.1f s over %llu quanta, %u threads)\n",
                 readSec, setupSec - readSec, since() - setupSec, e.phaseASec, (unsigned long long)e.quanta, tsim::poolSize());
       // The tail: CTAs per SM, and the SMs that finish last with their CTA counts and last CTAs' starts.
+      // `TSIM_CODE=LO:HI` (byte offsets, hex): the instructions there, each with its control word and footprint.
+      if (const char* range = getenv("TSIM_CODE")) {
+        unsigned long lo = strtoul(range, nullptr, 16), hi = lo;
+        if (const char* colon = strchr(range, ':')) hi = strtoul(colon + 1, nullptr, 16);
+        for (size_t pc = 0; pc < e.code.size(); ++pc) {
+          const auto& in = e.ins(pc);
+          if (in.byteOffset < lo || in.byteOffset > hi) continue;
+          fprintf(stderr, "  %#06x %-28s stall %u wbar %d rbar %d wait %#x guard %d reads", in.byteOffset, in.form.c_str(),
+                  in.stall, in.wbar, in.rbar, in.wait, in.guard);
+          for (auto l : in.reads) fprintf(stderr, " %u", l);
+          fprintf(stderr, " writes");
+          for (auto l : in.writes) fprintf(stderr, " %u", l);
+          fprintf(stderr, "\n");
+        }
+      }
       if (getenv("TSIM_PROFILE")) {
         std::vector<size_t> order(e.sms.size());
         for (size_t k = 0; k < order.size(); ++k) order[k] = k;
