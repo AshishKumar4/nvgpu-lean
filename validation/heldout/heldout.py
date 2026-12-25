@@ -1,7 +1,7 @@
 """nvgpu-lean's held-out timing cells, never fitted to: Dew's kernels at real training shapes, compute-bound (the
 MXFP8 grouped GEMM, attention at 32K keys) and memory-bound (the RMS norm's rows, the short conv, the gated delta
-rule's recurrence at 32K tokens). The same script runs on the GPU and on its emulation (`run.sh`; the workflow
-heldout.yml runs it on the emulated B300):
+rule's recurrence at 32K tokens). The same script runs on the GPU and on its emulation (`run.sh`; `modal_cell.py`
+runs it on the emulated B300 on a Modal CPU container):
 
     MODE=device CELLS=gmm,attn32k,... python heldout.py     # CUPTI per kernel, median of 5 rounds of 3 calls
     MODE=once CELL=gmm python heldout.py                    # one call (on an emulated GPU nvgpu-lean's launch log
