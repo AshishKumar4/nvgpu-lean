@@ -299,6 +299,8 @@ struct St {
   std::vector<std::tuple<u64, u64, int>> clusterLog;  // (cluster, cycle, 1 arrival / 0 exit / -1 exit taking back an arrival)
   std::vector<u64> exited;  // CTA slots of this SM that finished this quantum: they leave the directory as it ends
   std::vector<u64> issuedAt;  // issues per instruction (`TSIM_PROFILE`)
+  // Clock reads (`--clocks`): CTA, warp, code index, the issue cycle (the value read), 1 clock / 2 global timer.
+  std::vector<std::array<u64, 5>> clockReads;
 };
 
 // A cluster's barrier, kept by the master (Engine's ClusterBar).
@@ -1056,6 +1058,7 @@ class Engine {
     const Static& in = ins(pc);
     if (st.issuedAt.size() <= pc) st.issuedAt.resize(code.size(), 0);
     st.issuedAt[pc] += 1;
+    if (in.clockRead && e.on) st.clockReads.push_back({s.ctaId, s.warpIdx, pc, t, in.clockRead});
     if (!in.hasTiming) throw std::runtime_error(in.opcode + " at pc " + std::to_string(in.byteOffset) + ": no timing class");
     u64 latency = in.latency, interval = in.interval;
     bool holds = in.holds;

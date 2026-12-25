@@ -188,7 +188,10 @@ def static (b : ByteArray) (p : Params) (i : Instr) (fp : Footprint) (srcs : Arr
   let preds := i.operands.any fun
     | .reg ⟨.p, _⟩ _ | .reg ⟨.up, _⟩ _ | .not (.reg ⟨.p, _⟩ _) | .not (.reg ⟨.up, _⟩ _) => true
     | _ => false
-  u8 (u8 (opt b target) neg) (if preds then 1 else 0)
+  -- A read of the SM clock (1) or the global timer (2): the cycle it issues at is the value it reads (`Exec.specialReg`).
+  let clock := if i.operands.any (fun o => o == .name "SR_CLOCKLO" || o == .name "SR_CLOCKHI") then 1
+    else if i.operands.any (fun o => o == .name "SR_GLOBALTIMERLO" || o == .name "SR_GLOBALTIMERHI") then 2 else 0
+  u8 (u8 (u8 (opt b target) neg) (if preds then 1 else 0)) clock
 
 /-! ## Configuration -/
 
@@ -261,7 +264,7 @@ def params (p : Params) : Json :=
 /-- The file `trace.h`'s `Reader.read` reads: its JSON (`config`, `params`, `launch`), the instructions' static
 records, and each warp's events (by key `cta * warps + warp`, in key order), each warp's preceded by their bytes. -/
 def file (json : Json) (statics : Array ByteArray) (warps : Array (Nat × Nat × Nat × ByteArray)) : ByteArray :=
-  let b := "TSIM0002".toUTF8
+  let b := "TSIM0003".toUTF8
   let b := str b json.compress
   let b := statics.foldl (· ++ ·) (u32 b statics.size)
   warps.foldl (fun b (cta, warp, count, evs) => u64 (u32 (u32 (u32 b cta) warp) count) evs.size ++ evs) (u32 b warps.size)
@@ -285,7 +288,8 @@ functional run then times its launches at each launch's own clock. -/
 def retime (p : Params) (src dst : System.FilePath) : IO Unit := do
   let h ← IO.FS.Handle.mk src .read
   let magic ← readExact h 8
-  unless magic == "TSIM0002".toUTF8 do throw (IO.userError s!"{src}: not a TSIM0002 recording")
+  unless magic == "TSIM0002".toUTF8 || magic == "TSIM0003".toUTF8 do
+    throw (IO.userError s!"{src}: not a TSIM0002 or TSIM0003 recording")
   let nb ← readExact h 4
   let len := nb[0]!.toNat + 256 * (nb[1]!.toNat + 256 * (nb[2]!.toNat + 256 * nb[3]!.toNat))
   let some text := String.fromUTF8? (← readExact h len)

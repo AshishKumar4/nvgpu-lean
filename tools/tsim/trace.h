@@ -5,7 +5,7 @@
 // when things happen.
 //
 // Layout, little-endian:
-//   "TSIM0002" ("TSIM0001": no byte count before a warp's events)
+//   "TSIM0003" ("TSIM0002": no clock-read byte in a static record; "TSIM0001": no byte count before a warp's events)
 //   u32 n, n bytes of JSON: {"config": {...}, "params": {...}, "launch": {...}}
 //   u32 count of instructions, then per instruction a Static record (`readStatic`)
 //   u32 count of warps, then per warp: u32 cta (linear index), u32 warp (index in its CTA), u32 events,
@@ -58,6 +58,8 @@ struct Static {
   // A branch's target's code index (0xFFFFFFFF: none), its guard's negation, predicate operands of its own.
   uint32_t target = 0xFFFFFFFF;
   bool guardNeg = false, predOperands = false;
+  // A read of the SM clock (1) or the global timer (2), 0 none (TSIM0003 on).
+  uint8_t clockRead = 0;
   // Derived once (`derive`), for the engine's hot paths: what the opcode and modifiers say.
   bool isDepbar = false, isBar = false, isWarpgroup = false, isTryWait = false, isShfl = false, isLdsLike = false,
        isUtcbar = false, isArrives = false, isSleep = false, sleepSyncs = false, isIndirect = false, isTransfer = false,
@@ -318,7 +320,7 @@ class Reader {
     }
     return a;
   }
-  Static readStatic() {
+  Static readStatic(bool withClock) {
     Static s;
     s.byteOffset = u32();
     s.opcode = str();
@@ -336,6 +338,7 @@ class Reader {
     s.constIndexedBank = (int32_t)u32();
     s.depbarSb = u8(); s.depbarN = u32(); s.wgDepbar = u32();
     s.target = u32(); s.guardNeg = u8(); s.predOperands = u8();
+    if (withClock) s.clockRead = u8();
     return s;
   }
   Event readEvent() {
@@ -364,11 +367,11 @@ class Reader {
     char magic[8];
     bytes(magic, 8);
     std::string version(magic, 8);
-    if (version != "TSIM0001" && version != "TSIM0002") fail("not a tsim trace");
+    if (version != "TSIM0001" && version != "TSIM0002" && version != "TSIM0003") fail("not a tsim trace");
     Trace t;
     t.json = str();
     t.code.resize(u32());
-    for (auto& s : t.code) s = readStatic();
+    for (auto& s : t.code) s = readStatic(version == "TSIM0003");
     t.warps.resize(u32());
     if (version == "TSIM0001") {
       for (auto& w : t.warps) {

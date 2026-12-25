@@ -9,6 +9,9 @@
 //   `--set SECTION.NAME=N` (repeatable): a number of the recording's configuration changed (`config.dramBanks=32`,
 //   `params.barrierCycles=20`, `timing.FFMA.latency=5`): what-if timing on one recording, a derived value set directly; the Lean
 //   parameters stay the source of truth.
+//   `--clocks FILE`: each launch's clock reads (TSIM0003 recordings), a line each: launch, CTA, warp, code index, the
+//   cycle it issued at (the value it read: `%clock64`, or with kind 2 the global timer's cycle), kind. A
+//   microbenchmark that times itself with its clock reads is then measured from the replay.
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -23,7 +26,7 @@
 
 int main(int argc, char** argv) {
   bool fresh = false, machineIn = false;
-  std::string countersOut, machineOut;
+  std::string countersOut, machineOut, clocksOut;
   std::vector<std::string> files, sets;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--fresh") == 0) fresh = true;
@@ -31,6 +34,7 @@ int main(int argc, char** argv) {
     else if (std::strcmp(argv[i], "--counters") == 0 && i + 1 < argc) countersOut = argv[++i];
     else if (std::strcmp(argv[i], "--machine-out") == 0 && i + 1 < argc) machineOut = argv[++i];
     else if (std::strcmp(argv[i], "--set") == 0 && i + 1 < argc) sets.push_back(argv[++i]);
+    else if (std::strcmp(argv[i], "--clocks") == 0 && i + 1 < argc) clocksOut = argv[++i];
     else files.push_back(argv[i]);
   }
   if (files.empty()) {
@@ -92,6 +96,17 @@ int main(int argc, char** argv) {
         fprintf(stderr, "\n");
       }
       fputs(tsim::report(i, e.kernel, c).c_str(), stdout);
+      if (!clocksOut.empty()) {
+        FILE* o = fopen(clocksOut.c_str(), i == 0 ? "w" : "a");
+        if (!o) throw std::runtime_error("cannot write " + clocksOut);
+        std::vector<std::array<tsim::u64, 5>> all;
+        for (auto& r : e.runs) all.insert(all.end(), r.clockReads.begin(), r.clockReads.end());
+        std::sort(all.begin(), all.end());
+        for (auto& x : all)
+          fprintf(o, "%zu %llu %llu %llu %llu %llu\n", i, (unsigned long long)x[0], (unsigned long long)x[1],
+                  (unsigned long long)x[2], (unsigned long long)x[3], (unsigned long long)x[4]);
+        fclose(o);
+      }
       if (i + 1 == files.size() && !countersOut.empty()) {
         FILE* o = fopen(countersOut.c_str(), "w");
         if (!o) throw std::runtime_error("cannot write " + countersOut);
