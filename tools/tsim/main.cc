@@ -126,6 +126,17 @@ int main(int argc, char** argv) {
             for (int k = 0; k < 12; ++k) { at[pc][k] += r.stallAt[pc][k]; waited += r.stallAt[pc][k]; }
           for (size_t pc = 0; pc < r.issuedAt.size(); ++pc) issues[pc] += r.issuedAt[pc];
         }
+        // Each reason's cycles an issue over the launch, as ncu's smsp__average_warp_latency_issue_stalled_* count them.
+        std::array<unsigned long long, 12> byReason{};
+        unsigned long long issuedAll = 0;
+        for (size_t pc = 0; pc < at.size(); ++pc) {
+          for (int r = 0; r < 12; ++r) byReason[r] += at[pc][r];
+          issuedAll += issues[pc];
+        }
+        fprintf(stderr, "tsim: stall cycles an issue:");
+        for (int r = 0; r < 12; ++r)
+          if (byReason[r]) fprintf(stderr, " %s %.2f;", tsim::stallName(r), (double)byReason[r] / std::max<unsigned long long>(issuedAll, 1));
+        fprintf(stderr, "\n");
         std::vector<std::pair<unsigned long long, size_t>> worst;
         for (size_t pc = 0; pc < at.size(); ++pc) {
           unsigned long long n = 0;
