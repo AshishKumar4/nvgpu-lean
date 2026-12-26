@@ -63,7 +63,7 @@ def chain (paths : List String) : IO Bool := do
       if e != "" then throw (IO.userError e)
       d := { d' with global := d.global, paramAt := c.paramAt.toUInt64 }
     match ← runCapture path c d (d.kernels.size - 1) with
-    | some d => dev := some d
+    | some after => dev := some after
     | none => return false
   return true
 
