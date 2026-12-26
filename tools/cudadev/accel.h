@@ -1271,7 +1271,7 @@ static CUresult accelKernel(Op *o) {
   tp[0] = accelNow();
   CUfunction f = o->f;
   if (accelSimulated(f->name)) {
-    accelLiftFailed = 1;
+    accelLiftFailed = 2;  // the simulator's by NVGPU_LEAN_ACCEL_SIMULATE: no "not lifted" note
     accelLastDir[0] = 0;
     return CUDA_ERROR_LAUNCH_FAILED;
   }

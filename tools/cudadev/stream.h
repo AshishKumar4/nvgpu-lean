@@ -139,7 +139,7 @@ static CUresult runExec(Op *o);              // graph.h
 static CUresult accelKernel(Op *o);          // accel.h
 static CUresult accelChecked(Op *o);         // accel.h
 static int accelCheckOf(const char *name);   // accel.h
-static int accelLiftFailed;                  // accel.h: the last accelerated launch is the simulator's (1 not lifted, 2 no room)
+static int accelLiftFailed;                  // accel.h: the last accelerated launch is the simulator's (1 not lifted, 2 no room or named)
 static const char *accelArch(void);          // accel.h
 static int accelFlushed(void);               // accel.h: the pipelined launches answered, and all succeeded
 static int accelTimeOf(const Op *o, uint64_t *cycles);    // accel.h
