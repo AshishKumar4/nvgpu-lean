@@ -63,16 +63,31 @@ structure Placed where
   at_ : UInt64 := base
   addrs : Array UInt64 := #[]
   tensor : Array (UInt64 × UInt64) := #[]
-  contents : Array (UInt64 × Array UInt32) := #[]
+  contents : Array (UInt64 × Words) := #[]
 
-/-- A buffer's known words: an array of them, or `{count, pattern, ...}` making word `i < count` (the low 32 bits
-of): `split`, `⌊i · end / max 1 (count - 1)⌋`; `constant`, `value`; `index`, `i`; `reversed`, `count - 1 - i`;
-`alternating`, `i % 2`. `none`: tensor data (`null`). -/
-def wordsOf (j : Json) : Except String (Option (Array UInt32)) := do
-  match j with
+/-- A buffer's known words, made on demand: `count` of them, word `i` the low 32 bits of `get i`, each `stride`
+bytes apart (4 or 8: an 8-byte word's high half zero). -/
+structure Words where
+  count : Nat
+  stride : Nat := 4
+  get : Nat → UInt32
+
+/-- The most bytes of known words an audit lays out: its memory holds them, page by page. -/
+def wordsBytesMax : Nat := 1 <<< 32
+
+/-- A buffer's known words from its record: `words` an array of them, or `{count, pattern, ...}` making word
+`i < count`: `split`, `⌊i · end / max 1 (count - 1)⌋`; `constant`, `value`; `index`, `i`; `reversed`,
+`count - 1 - i`; `alternating`, `i % 2`; `word_bytes` (4 by default) their stride. `none`: tensor data (`null`).
+Nothing is generated here: the pattern is a function of the index. -/
+def wordsOf (b : Json) : Except String (Option Words) := do
+  let stride := ((b.getObjValAs? Nat "word_bytes").toOption).getD 4
+  unless stride == 4 || stride == 8 do throw s!"words: word_bytes {stride}, neither 4 nor 8"
+  match (b.getObjVal? "words").toOption.getD .null with
   | .null => return none
-  | .arr ws => return some (← ws.mapM fun w => do pure (← w.getNat?).toUInt32)
-  | .obj _ =>
+  | .arr ws =>
+    let ws ← ws.mapM fun w => do pure (← w.getNat?).toUInt32
+    return some { count := ws.size, stride, get := fun i => ws[i]! }
+  | j@(.obj _) =>
     let n ← j.getObjValAs? Nat "count"
     let f : Nat → Nat ← match ← j.getObjValAs? String "pattern" with
       | "split" => do let e ← j.getObjValAs? Nat "end"; pure fun i => i * e / max 1 (n - 1)
@@ -81,16 +96,29 @@ def wordsOf (j : Json) : Except String (Option (Array UInt32)) := do
       | "reversed" => pure fun i => n - 1 - i
       | "alternating" => pure (· % 2)
       | p => throw s!"words: pattern {p} unknown"
-    return some ((Array.range n).map fun i => (f i).toUInt32)
+    return some { count := n, stride, get := fun i => (f i).toUInt32 }
   | _ => throw "words: neither an array, a pattern nor null"
 
-#guard (wordsOf (Json.mkObj [("count", Json.num 8), ("pattern", Json.str "split"), ("end", Json.num 100)])).toOption == some ((some #[0, 14, 28, 42, 57, 71, 85, 100]))
-#guard (wordsOf (Json.mkObj [("count", Json.num 3), ("pattern", Json.str "constant"), ("value", Json.num 7)])).toOption == some ((some #[7, 7, 7]))
-#guard (wordsOf (Json.mkObj [("count", Json.num 3), ("pattern", Json.str "reversed")])).toOption == some ((some #[2, 1, 0]))
-#guard (wordsOf (Json.mkObj [("count", Json.num 4), ("pattern", Json.str "alternating")])).toOption == some ((some #[0, 1, 0, 1]))
-#guard (wordsOf (Json.mkObj [("count", Json.num 1), ("pattern", Json.str "split"), ("end", Json.num 9)])).toOption == some ((some #[0]))
-#guard (wordsOf (Json.arr #[Json.num 1, Json.num 2])).toOption == some ((some #[1, 2]))
-#guard (wordsOf .null).toOption == some (none)
+/-- The first `k` words, for checking a record's reading. -/
+def Words.take (w : Words) (k : Nat) : Array UInt32 := (Array.range (min k w.count)).map w.get
+
+private def pat (fs : List (String × Json)) : Json := Json.mkObj [("words", Json.mkObj fs)]
+#guard ((wordsOf (pat [("count", Json.num 8), ("pattern", Json.str "split"), ("end", Json.num 100)])).toOption.join.map
+  (·.take 8)) == some #[0, 14, 28, 42, 57, 71, 85, 100]
+#guard ((wordsOf (pat [("count", Json.num 3), ("pattern", Json.str "constant"), ("value", Json.num 7)])).toOption.join.map
+  (·.take 3)) == some #[7, 7, 7]
+#guard ((wordsOf (pat [("count", Json.num 3), ("pattern", Json.str "reversed")])).toOption.join.map (·.take 3)) ==
+  some #[2, 1, 0]
+#guard ((wordsOf (pat [("count", Json.num 4), ("pattern", Json.str "alternating")])).toOption.join.map (·.take 4)) ==
+  some #[0, 1, 0, 1]
+#guard ((wordsOf (pat [("count", Json.num 1), ("pattern", Json.str "split"), ("end", Json.num 9)])).toOption.join.map
+  (·.take 1)) == some #[0]
+-- A count past 2³² costs nothing to read: its words are made only as asked for.
+#guard ((wordsOf (pat [("count", Json.num (1 <<< 40)), ("pattern", Json.str "reversed")])).toOption.join.map
+  (·.take 2)) == some #[0xffffffff, 0xfffffffe]
+#guard ((wordsOf (Json.mkObj [("words", Json.arr #[Json.num 1, Json.num 2])])).toOption.join.map (·.take 2)) ==
+  some #[1, 2]
+#guard ((wordsOf (Json.mkObj [("words", .null)])).toOption.join.map (·.count)) == none
 
 /-- Place buffers one after another, each at its recorded address's offset within a page. -/
 def place (bufs : Array Json) : Except String Placed := do
@@ -100,15 +128,26 @@ def place (bufs : Array Json) : Except String Placed := do
     let bytes ← b.getObjValAs? Nat "bytes"
     let a := pl.at_ + (rec_ % 4096).toUInt64
     pl := { pl with addrs := pl.addrs.push a }
-    match ← wordsOf ((b.getObjVal? "words").toOption.getD .null) with
-    | some ws => pl := { pl with contents := pl.contents.push (a, ws) }
+    match ← wordsOf b with
+    | some ws =>
+      -- Laid out in the audit's memory, so at most `wordsBytesMax` bytes of them.
+      unless ws.count * ws.stride ≤ wordsBytesMax do
+        throw s!"words: {ws.count} words of {ws.stride} bytes, past the {wordsBytesMax} bytes an audit lays out"
+      pl := { pl with contents := pl.contents.push (a, ws) }
     | none => pl := { pl with tensor := pl.tensor.push (a, a + bytes.toUInt64) }
     pl := { pl with at_ := (a + bytes.toUInt64 + 4095) / 4096 * 4096 }
   return pl
 
 /-- Global memory holding what `pl` placed. -/
-def Placed.global (pl : Placed) : Store :=
-  pl.contents.foldl (fun g (a, ws) => g.write a (4 * ws.size) ws 0) (Store.empty base ((pl.at_ - base).toNat + 4096))
+def Placed.global (pl : Placed) : Store := Id.run do
+  let mut g := Store.empty base ((pl.at_ - base).toNat + 4096)
+  for (a, ws) in pl.contents do
+    let off := (a - base).toNat
+    for i in [0:ws.count] do
+      let v := ws.get i
+      -- A zero word is the store's own.
+      if v != 0 then g := g.writeWord (off + ws.stride * i) v
+  return g
 
 /-- A launch of `entry` over the buffers `pl` placed (its global memory left empty), and `pl` with its tensor maps'
 tensors placed after. -/
