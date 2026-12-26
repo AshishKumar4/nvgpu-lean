@@ -431,6 +431,36 @@ static void peerChecks(void) {
   ok = 1;
   for (int i = 0; i < N; i++) ok = ok && z[i] == 2.0f * (float)i + 1.0f;
   check("a kernel writes a peer's memory", ok);
+  // Physical memory made for device 1 from device 0's context counts on device 1, and is given back to it when
+  // released from device 0's (NCCL's buffers, made per rank and destroyed on threads of their own).
+  {
+    CUmemAllocationProp prop = {0};
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id = d1;
+    size_t gran, f0a, f1a, f0b, f1b, f0c, f1c, total;
+    CK(cuMemGetAllocationGranularity(&gran, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM));
+    CK(cuCtxSetCurrent(c0));
+    CK(cuMemGetInfo(&f0a, &total));
+    CK(cuCtxSetCurrent(c1));
+    CK(cuMemGetInfo(&f1a, &total));
+    CK(cuCtxSetCurrent(c0));
+    CUmemGenericAllocationHandle h;
+    CK(cuMemCreate(&h, 4 * gran, &prop, 0));
+    CUmemAllocationProp back;
+    CK(cuMemGetAllocationPropertiesFromHandle(&back, h));
+    CK(cuMemGetInfo(&f0b, &total));
+    CK(cuCtxSetCurrent(c1));
+    CK(cuMemGetInfo(&f1b, &total));
+    CK(cuCtxSetCurrent(c0));
+    CK(cuMemRelease(h));
+    CK(cuMemGetInfo(&f0c, &total));
+    CK(cuCtxSetCurrent(c1));
+    CK(cuMemGetInfo(&f1c, &total));
+    check("memory made for a peer counts on the peer", f0b == f0a && f1a - f1b == 4 * gran && back.location.id == d1);
+    check("memory released from another device's context goes back to its own", f0c == f0a && f1c == f1a);
+  }
+  CK(cuCtxSetCurrent(c0));
   CK(cuMemFree(dx));
   CK(cuMemFree(dy1));
   CK(cuCtxSetCurrent(c0));

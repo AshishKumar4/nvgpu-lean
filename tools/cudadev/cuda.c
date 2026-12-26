@@ -1148,8 +1148,11 @@ CUresult CUDAAPI cuPointerSetAttribute(const void *v, CUpointer_attribute a, CUd
 // in use, `inUse`) mapped into it. The device's memory is one store, so mapping is bookkeeping: a mapped
 // range is usable, and unmapping it gives its pages back ----
 
+// A physical handle: its bytes, on device `dev` (the allocation's location, not the calling thread's device: a
+// program may create memory for one device and release it from a thread working on another).
 typedef struct Phys {
   size_t size;
+  int dev;
 } Phys;
 
 CUresult CUDAAPI cuMemGetAllocationGranularity(size_t *g, const CUmemAllocationProp *prop,
@@ -1171,16 +1174,19 @@ CUresult CUDAAPI cuMemAddressFree(CUdeviceptr p, size_t size) {
 CUresult CUDAAPI cuMemCreate(CUmemGenericAllocationHandle *h, size_t size,
                              const CUmemAllocationProp *prop, unsigned long long flags) {
   NEED_INIT();
-  (void)prop; (void)flags;
+  (void)flags;
   if (size == 0) return CUDA_ERROR_INVALID_VALUE;
+  const int dev = prop && prop->location.type == CU_MEM_LOCATION_TYPE_DEVICE ? prop->location.id : gcur;
+  if (dev < 0 || dev >= ngpus) return CUDA_ERROR_INVALID_DEVICE;
   pthread_mutex_lock(&lock);
-  if (G.inUse + size > G.part->memBytes) {
+  if (gpus[dev].inUse + size > gpus[dev].part->memBytes) {
     pthread_mutex_unlock(&lock);
     return CUDA_ERROR_OUT_OF_MEMORY;
   }
   Phys *ph = malloc(sizeof *ph);
   ph->size = size;
-  G.inUse += size;
+  ph->dev = dev;
+  gpus[dev].inUse += size;
   publish((int64_t)size);
   pthread_mutex_unlock(&lock);
   *h = (CUmemGenericAllocationHandle)(uintptr_t)ph;
@@ -1189,7 +1195,7 @@ CUresult CUDAAPI cuMemCreate(CUmemGenericAllocationHandle *h, size_t size,
 CUresult CUDAAPI cuMemRelease(CUmemGenericAllocationHandle h) {
   Phys *ph = (Phys *)(uintptr_t)h;
   pthread_mutex_lock(&lock);
-  G.inUse -= ph->size;
+  gpus[ph->dev].inUse -= ph->size;
   publish(-(int64_t)ph->size);
   pthread_mutex_unlock(&lock);
   free(ph);
@@ -1234,11 +1240,10 @@ CUresult CUDAAPI cuMemRetainAllocationHandle(CUmemGenericAllocationHandle *h, vo
 }
 CUresult CUDAAPI cuMemGetAllocationPropertiesFromHandle(CUmemAllocationProp *prop,
                                                         CUmemGenericAllocationHandle h) {
-  (void)h;
   memset(prop, 0, sizeof *prop);
   prop->type = CU_MEM_ALLOCATION_TYPE_PINNED;
   prop->location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-  prop->location.id = 0;
+  prop->location.id = h ? ((const Phys *)(uintptr_t)h)->dev : 0;
   return CUDA_SUCCESS;
 }
 
