@@ -39,9 +39,9 @@ for arch in sm_80 sm_120a sm_100a sm_103a; do
                if [ $arch = sm_103a ]; then sed -E 's/^\.version 8\.[0-7]$/.version 8.8/; s/^\.target sm_100a\b/.target sm_103a/'
                else cat; fi > "$tmp/k.ptx"
              ptxas -arch=$arch -m64 $(sed -n 's|^// ptxas-flags: ||p' "$src" | head -1) "$tmp/k.ptx" -o "$tmp/k.cubin" \
-               > /dev/null 2>&1 || true ;;
+               > "$tmp/$arch-$name.err" 2>&1 || true ;;
       *.cu) nvcc -arch=$arch -cubin -o "$tmp/k.cubin" "$src" \
-              > /dev/null 2>&1 || true ;;
+              > "$tmp/$arch-$name.err" 2>&1 || true ;;
     esac
     if [ ! -s "$tmp/k.cubin" ]; then echo "$name" >> "$out/$arch/SKIPPED"; continue; fi
     cuobjdump -sass "$tmp/k.cubin" > "$out/$arch/$name.sass"
@@ -62,7 +62,8 @@ done
 status=0
 for arch in sm_80 sm_120a sm_100a sm_103a; do
   while read -r name; do
-    grep -qx "$name" "$arch/SKIPPED" || { echo "$arch: $name does not assemble, and $arch/SKIPPED does not declare it" >&2; status=1; }
+    grep -qx "$name" "$arch/SKIPPED" || { echo "$arch: $name does not assemble, and $arch/SKIPPED does not declare it:" >&2
+                                          head -3 "$tmp/$arch-$name.err" >&2; status=1; }
   done < "$out/$arch/SKIPPED"
   while read -r name; do
     grep -qx "$name" "$out/$arch/SKIPPED" || { echo "$arch: $name assembles, but $arch/SKIPPED declares it" >&2; status=1; }
