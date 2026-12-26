@@ -231,6 +231,34 @@ static int firstSeconds(void) {
   return v ? atoi(v) : 300;
 }
 
+static int accelJobs(void);
+
+// The address space a first build's ptxas -O0 may take, in KiB (NVGPU_LEAN_ACCEL_FIRST_KB; 0: no limit): by default
+// the memory the process may use (its cgroup's limit, else the machine's) shared by the background builds and one
+// more, at most 8 GiB. Past it ptxas fails and the kernel is built optimized, as past its time: ptxas -O0 on one
+// lifted kernel of Dew's emulated A100 attention routes held 33 GB at 287 s beside two more at 5 and 2.5 GB, in a
+// task of 36 GiB.
+static unsigned long firstKB(void) {
+  const char *v = getenv("NVGPU_LEAN_ACCEL_FIRST_KB");
+  if (v) return strtoul(v, NULL, 10);
+  unsigned long long total = 0;
+  FILE *f = fopen("/sys/fs/cgroup/memory.max", "r");
+  if (f) {
+    char b[64] = "";
+    if (fgets(b, sizeof b, f) && b[0] >= '0' && b[0] <= '9') total = strtoull(b, NULL, 10);
+    fclose(f);
+  }
+  if (!total && (f = fopen("/proc/meminfo", "r"))) {
+    unsigned long long kb = 0;
+    if (fscanf(f, "MemTotal: %llu kB", &kb) == 1) total = kb * 1024;
+    fclose(f);
+  }
+  const int jobs = accelJobs() > 0 ? accelJobs() : 0;
+  unsigned long long cap = total ? total / 1024 / (unsigned long long)(jobs + 1) : 0;
+  if (!cap || cap > (8ull << 20)) cap = 8ull << 20;
+  return (unsigned long)cap;
+}
+
 // The cache's directory for the lifted kernel of a listing whose digest is `kh`, at `threads` a block,
 // and its cubin there; the key they are named by returned.
 static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift, int optimized, char *kdir,
@@ -342,9 +370,11 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       if (stat(byPtx, &st) != 0) {
         // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same.
         const int capped = attempt == 0 && limit > 0;
-        char cap[64] = "";
-        if (capped) snprintf(cap, sizeof cap, "timeout -s KILL %d ", limit);
-        snprintf(cmd, sizeof cmd, "%s'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
+        const unsigned long kb = capped ? firstKB() : 0;
+        char cap[96] = "";
+        if (capped && kb) snprintf(cap, sizeof cap, "ulimit -v %lu && timeout -s KILL %d ", kb, limit);
+        else if (capped) snprintf(cap, sizeof cap, "timeout -s KILL %d ", limit);
+        snprintf(cmd, sizeof cmd, "(%s'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx') && mv '%s/ptx.cubin' '%s'",
                  cap, nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
         tAt = seconds();
@@ -354,6 +384,18 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
           if (!quiet) note("assembling lifted kernel %s at -O0 ran past %d s (NVGPU_LEAN_ACCEL_FIRST_SECONDS); building it optimized", name, limit);
           opt = asmOpt = "";
           continue;
+        }
+        // Past its memory: ptxas's own report of it in the log, or the allocator's.
+        if (!assembled && capped && kb) {
+          size_t n = 0;
+          char *out = slurp(log, &n);
+          const int oom = out && (strstr(out, "emory") || strstr(out, "bad_alloc") || strstr(out, "Killed"));
+          free(out);
+          if (oom) {
+            if (!quiet) note("assembling lifted kernel %s at -O0 ran past %lu KiB (NVGPU_LEAN_ACCEL_FIRST_KB); building it optimized", name, kb);
+            opt = asmOpt = "";
+            continue;
+          }
         }
         if (!assembled) {
           if (capped && !quiet) {  // noted here, as accelRun would have: the log's end
