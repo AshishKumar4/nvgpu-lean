@@ -599,6 +599,18 @@ def f_ldgdepbar(i):
     return ""
 
 
+@form("ARRIVES")
+def f_arrives(i):
+    # `ARRIVES.LDGSTSBAR.64.ARVCNT|TRANSCNT [URa+off]` (`cp.async.mbarrier.arrive[.noinc]`, Async's `ARRIVES`): once
+    # the thread's earlier cp.async copies are done (here, done when issued: `LDGSTS`), one arrival (`ARVCNT`) or one
+    # transaction (`TRANSCNT`) of each executing thread on the mbarrier; the Ampere word's form (neither) is refused.
+    mods = i["mods"]
+    if "LDGSTSBAR" not in mods or ("ARVCNT" in mods) == ("TRANSCNT" in mods):
+        raise Lift("the Ampere mbarrier word's arrive (neither ARVCNT nor TRANSCNT)")
+    kind, n, t = (1, "1u", "0") if "ARVCNT" in mods else (2, "0u", "1")
+    return (f"{{ __threadfence(); (void)mbAtomic(MB(ctx, (uint32_t){addr(i['ops'][0])}), {kind}, {n}, {t}, false, &FAULT); }}")
+
+
 @form("UTMACMDFLUSH", "UTMACCTL")
 def f_tmanop(i):
     return ""
