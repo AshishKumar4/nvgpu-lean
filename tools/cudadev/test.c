@@ -1964,6 +1964,11 @@ static void managedChecks(void) {
   CK(cuModuleUnload(m));
 }
 
+static void CUDA_CB stallHost(void *user) {
+  (void)user;
+  sleep(6);
+}
+
 int main(int argc, char **argv) {
   // A deadlock in a broken driver must terminate the test process, including on the parent.
   alarm(120);
@@ -2004,6 +2009,20 @@ int main(int argc, char **argv) {
     CK(getContext(stream, &context, &green));
     check("CUDA 12.5 context query ABI", context != NULL && green == NULL);
     CK(cuStreamDestroy(stream));
+  }
+  // `stall`: a stream held by a host function sleeping past NVGPU_LEAN_STALL_SECONDS, and another's event wait
+  // behind it; check.sh looks for the stall report on standard error.
+  if (argc == 2 && !strcmp(argv[1], "stall")) {
+    CUstream a, b;
+    CUevent e;
+    CK(cuStreamCreate(&a, CU_STREAM_NON_BLOCKING));
+    CK(cuStreamCreate(&b, CU_STREAM_NON_BLOCKING));
+    CK(cuEventCreate(&e, CU_EVENT_DISABLE_TIMING));
+    CK(cuLaunchHostFunc(a, stallHost, NULL));
+    CK(cuEventRecord(e, a));
+    CK(cuStreamWaitEvent(b, e, 0));
+    CK(cuStreamSynchronize(b));
+    return 0;
   }
   if (argc == 3 && !strncmp(argv[1], "family-", 7)) {
     CUmodule family;
