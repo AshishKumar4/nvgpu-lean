@@ -10,7 +10,8 @@ JSON in the form an emitter's audit records it (Rime's `RIME_AUDIT_DUMP` launch 
 
 * `grid`, `block`, `cluster`: three numbers each; `smem_bytes`: dynamic shared memory;
 * `buffers`: each `{address, bytes, words, ...}`, `words` its contents as 32-bit words when they are known
-  (integer operands), `null` when they are tensor data;
+  (integer operands), `null` when they are tensor data: an array of the words, or one pattern
+  `{count, pattern, ...}` (`wordsOf`);
 * `params`: each `[name, value]`, the value `{"word": n}`, `{"buffer": i, "offset": o}` (buffer `i`'s
   address plus `o`), or `{"tensor_map": {rows, row_bytes, swizzle}}` (a copy's box: `rows` lines of
   `row_bytes` bytes, swizzled within `swizzle` bytes).
@@ -64,6 +65,33 @@ structure Placed where
   tensor : Array (UInt64 × UInt64) := #[]
   contents : Array (UInt64 × Array UInt32) := #[]
 
+/-- A buffer's known words: an array of them, or `{count, pattern, ...}` making word `i < count` (the low 32 bits
+of): `split`, `⌊i · end / max 1 (count - 1)⌋`; `constant`, `value`; `index`, `i`; `reversed`, `count - 1 - i`;
+`alternating`, `i % 2`. `none`: tensor data (`null`). -/
+def wordsOf (j : Json) : Except String (Option (Array UInt32)) := do
+  match j with
+  | .null => return none
+  | .arr ws => return some (← ws.mapM fun w => do pure (← w.getNat?).toUInt32)
+  | .obj _ =>
+    let n ← j.getObjValAs? Nat "count"
+    let f : Nat → Nat ← match ← j.getObjValAs? String "pattern" with
+      | "split" => do let e ← j.getObjValAs? Nat "end"; pure fun i => i * e / max 1 (n - 1)
+      | "constant" => do let v ← j.getObjValAs? Nat "value"; pure fun _ => v
+      | "index" => pure id
+      | "reversed" => pure fun i => n - 1 - i
+      | "alternating" => pure (· % 2)
+      | p => throw s!"words: pattern {p} unknown"
+    return some ((Array.range n).map fun i => (f i).toUInt32)
+  | _ => throw "words: neither an array, a pattern nor null"
+
+#guard (wordsOf (Json.mkObj [("count", Json.num 8), ("pattern", Json.str "split"), ("end", Json.num 100)])).toOption == some ((some #[0, 14, 28, 42, 57, 71, 85, 100]))
+#guard (wordsOf (Json.mkObj [("count", Json.num 3), ("pattern", Json.str "constant"), ("value", Json.num 7)])).toOption == some ((some #[7, 7, 7]))
+#guard (wordsOf (Json.mkObj [("count", Json.num 3), ("pattern", Json.str "reversed")])).toOption == some ((some #[2, 1, 0]))
+#guard (wordsOf (Json.mkObj [("count", Json.num 4), ("pattern", Json.str "alternating")])).toOption == some ((some #[0, 1, 0, 1]))
+#guard (wordsOf (Json.mkObj [("count", Json.num 1), ("pattern", Json.str "split"), ("end", Json.num 9)])).toOption == some ((some #[0]))
+#guard (wordsOf (Json.arr #[Json.num 1, Json.num 2])).toOption == some ((some #[1, 2]))
+#guard (wordsOf .null).toOption == some (none)
+
 /-- Place buffers one after another, each at its recorded address's offset within a page. -/
 def place (bufs : Array Json) : Except String Placed := do
   let mut pl : Placed := {}
@@ -72,9 +100,9 @@ def place (bufs : Array Json) : Except String Placed := do
     let bytes ← b.getObjValAs? Nat "bytes"
     let a := pl.at_ + (rec_ % 4096).toUInt64
     pl := { pl with addrs := pl.addrs.push a }
-    match b.getObjVal? "words" with
-    | .ok (.arr ws) => pl := { pl with contents := pl.contents.push (a, ← ws.mapM fun w => do pure (← w.getNat?).toUInt32) }
-    | _ => pl := { pl with tensor := pl.tensor.push (a, a + bytes.toUInt64) }
+    match ← wordsOf ((b.getObjVal? "words").toOption.getD .null) with
+    | some ws => pl := { pl with contents := pl.contents.push (a, ws) }
+    | none => pl := { pl with tensor := pl.tensor.push (a, a + bytes.toUInt64) }
     pl := { pl with at_ := (a + bytes.toUInt64 + 4095) / 4096 * 4096 }
   return pl
 
