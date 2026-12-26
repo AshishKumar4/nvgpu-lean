@@ -650,6 +650,52 @@ static void gangGroupChecks(void) {
   TOSS("two pairs of devices meet through graphs", 4, all, swap, 1);
   TOSS("two of four devices meet through graphs, the other two idle", 2, pair01, swap, 1);
   #undef TOSS
+  // A gang whose peer never comes (its rank's host failed): device 0's launch reaches device 1, which launches
+  // nothing; after NVGPU_LEAN_GANG_MS it runs without it, as a GPU would, and waiting for device 1's word it takes
+  // the cancellation exit a host-mapped word gives it.
+  {
+    static const char *cancelPtx =
+      ".version 8.0\n.target sm_80\n.address_size 64\n"
+      ".visible .entry tossc(.param .u64 mine, .param .u64 table, .param .u64 turn, .param .u64 cancel) {\n"
+      "  .reg .pred %p, %q;\n  .reg .b64 %mine, %table, %theirs, %turn, %got, %cancel, %c;\n"
+      "  ld.param.u64 %mine, [mine];\n  cvta.to.global.u64 %mine, %mine;\n"
+      "  ld.param.u64 %table, [table];\n  cvta.to.global.u64 %table, %table;\n"
+      "  ld.param.u64 %cancel, [cancel];\n  cvta.to.global.u64 %cancel, %cancel;\n"
+      "  ld.global.u64 %theirs, [%table];\n  ld.param.u64 %turn, [turn];\n"
+      "  st.release.sys.global.u64 [%theirs], %turn;\n"
+      "WAIT:\n  ld.acquire.sys.global.u64 %got, [%mine];\n  setp.ge.u64 %p, %got, %turn;\n  @%p bra DONE;\n"
+      "  ld.volatile.global.u64 %c, [%cancel];\n  setp.ne.u64 %q, %c, 0;\n  @%q bra CANCEL;\n  bra WAIT;\n"
+      "CANCEL:\n  st.global.u64 [%mine+8], 99;\n  ret;\n"
+      "DONE:\n  st.global.u64 [%mine+8], %got;\n  ret;\n}\n";
+    CUmodule cm;
+    CUfunction cf;
+    CK(cuCtxSetCurrent(ctx[0]));
+    CK(cuModuleLoadData(&cm, cancelPtx));
+    CK(cuModuleGetFunction(&cf, cm, "tossc"));
+    unsigned long long *host;
+    CUdeviceptr cancel;
+    CK(cuMemHostAlloc((void **)&host, 8, CU_MEMHOSTALLOC_DEVICEMAP | CU_MEMHOSTALLOC_PORTABLE));
+    *host = 1;
+    CK(cuMemHostGetDevicePointer(&cancel, host, 0));
+    CK(cuMemsetD8(word[0], 0, 16));
+    CK(cuMemcpyHtoD(table[0], &word_[1], 8));
+    turn++;
+    CUdeviceptr mine = word[0], tab = table[0];
+    void *args[] = {&mine, &tab, &turn, &cancel};
+    const char *was = getenv("NVGPU_LEAN_GANG_MS");
+    char keep[32] = "";
+    if (was) snprintf(keep, sizeof keep, "%s", was);
+    setenv("NVGPU_LEAN_GANG_MS", "2000", 1);
+    CK(cuLaunchKernel(cf, 1, 1, 1, 1, 1, 1, 0, stream[0], args, NULL));
+    CUresult r = cuStreamSynchronize(stream[0]);
+    if (keep[0]) setenv("NVGPU_LEAN_GANG_MS", keep, 1); else unsetenv("NVGPU_LEAN_GANG_MS");
+    unsigned long long heard[2] = {0, 0};
+    if (r == CUDA_SUCCESS) CK(cuMemcpyDtoH(heard, word[0], sizeof heard));
+    check("a gang launch whose peer never launches runs without it and takes its cancellation exit",
+          r == CUDA_SUCCESS && heard[1] == 99);
+    CK(cuMemFreeHost(host));
+    CK(cuModuleUnload(cm));
+  }
   for (int d = 0; d < D; d++) {
     CK(cuCtxSetCurrent(ctx[d]));
     CK(cuMemFree(word[d]));

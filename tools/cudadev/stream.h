@@ -519,8 +519,9 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
 // that do not reach each other are two gangs, though they run the same kernel); the launch that completes the set runs
 // them all, and the others take its result. A gang's launches must be one kernel at one shape (the engine runs them
 // with the first's code), or each fails, saying so. A peer that never comes is a deadlock, as on the hardware: every
-// 10 s the wait names the devices it waits for, and with NVGPU_LEAN_GANG_MS=N the launch fails after N milliseconds,
-// naming them. NVGPU_LEAN_GANG=0: no gangs.
+// 10 s the wait names the devices it waits for, and with NVGPU_LEAN_GANG_MS=N the launches that came run as the gang
+// after N milliseconds, naming those that did not, as GPUs would have run them (their kernels take the program's own
+// way out, a cancellation word it maps, or never end, which the engine reports). NVGPU_LEAN_GANG=0: no gangs.
 // A launch waiting for its gang, on device `gpu`: the device its stream's worker runs it on (`gcur`), not `Op.gpu`,
 // which a graph's kernel node, made in a capture, does not set.
 typedef struct GangSlot {
@@ -630,7 +631,8 @@ static CUresult runGang(Op *o) {
         differs = differs || !sameLaunch(gangSlots[d]->o, o);
       } else snprintf(missing + strlen(missing), sizeof missing - strlen(missing), " %d", d);
     }
-    if (n == want && differs) {
+    const int expired = ms > 0 && passed(&deadline);
+    if ((n == want || expired) && differs) {
       // Launches that reach each other but are not one kernel at one shape: the engine cannot run them as one.
       for (int i = 0; i < n; i++) {
         set[i]->taken = 1;
@@ -649,7 +651,16 @@ static CUresult runGang(Op *o) {
       pthread_mutex_unlock(&lock);
       return CUDA_ERROR_LAUNCH_FAILED;
     }
-    if (n == want) {
+    // NVGPU_LEAN_GANG_MS past with launches missing: the gang runs as far as it came, as the launches made would
+    // on GPUs, which start each its own (a rank whose host failed launches nothing; the others' kernels, waiting
+    // at a barrier for it, take a cancellation exit the program maps, or never end, which the engine reports).
+    if (expired && n < want) {
+      pthread_mutex_lock(&lock);
+      fprintf(stderr, "nvgpu-lean: %s on device %d: no launch of it on device(s)%s within NVGPU_LEAN_GANG_MS=%ld; "
+              "the gang runs without them\n", o->f->name, dev, missing, ms);
+      pthread_mutex_unlock(&lock);
+    }
+    if (n == want || expired) {
       Op *peers[MAX_GPUS];
       int peerGpus[MAX_GPUS];
       for (int i = 0; i < n; i++) {
@@ -668,17 +679,6 @@ static CUresult runGang(Op *o) {
       pthread_cond_broadcast(&gangCv);
       pthread_mutex_unlock(&gangLock);
       return r;
-    }
-    if (ms > 0 && passed(&deadline)) {
-      gangSlots[dev] = NULL;
-      pthread_cond_broadcast(&gangCv);
-      pthread_mutex_unlock(&gangLock);
-      pthread_mutex_lock(&lock);
-      note("%s on device %d: no launch of it on device(s)%s within NVGPU_LEAN_GANG_MS=%ld", o->f->name, dev, missing,
-           ms);
-      if (!getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s\n", lastError);
-      pthread_mutex_unlock(&lock);
-      return CUDA_ERROR_LAUNCH_FAILED;
     }
     if (passed(&say)) {
       fprintf(stderr, "nvgpu-lean: %s on device %d waits for its launch on device(s)%s (a gang launch)\n", o->f->name,

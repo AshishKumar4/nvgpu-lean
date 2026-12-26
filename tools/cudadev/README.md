@@ -166,7 +166,9 @@ as one gang launch (`stream.h`'s `runGang`, `Device.launchGang`), each part with
 indices and parameters, so kernels that wait on each other progress together. A launch waits, with
 no limit, for the same kernel (by name) and shape on every other device with a live context; a peer
 that never comes is a deadlock, as on the hardware, and every 10 s the wait names the devices it
-waits for (`NVGPU_LEAN_GANG_MS=N`: the launch fails after N ms instead, naming them;
+waits for (`NVGPU_LEAN_GANG_MS=N`: after N ms the launches that came run as the gang without the others, naming them,
+as GPUs would have started them: a rank whose host failed launches nothing, and the rest take the kernel's own
+cancellation exit;
 `NVGPU_LEAN_GANG=0`: no gangs). A gang runs on the simulator, on
 the first device's SMs, L2 and DRAM, and every device in it advances by its time; `test gang`
 (`check.sh`, two H100s and an H100 with an H200) checks two kernels that each wait for the other.
