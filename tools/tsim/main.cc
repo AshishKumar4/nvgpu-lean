@@ -96,6 +96,16 @@ int main(int argc, char** argv) {
         auto& first = e.sms[order.back()];
         fprintf(stderr, " first to finish %zu: %llu, %llu, %llu\n", order.back(), (unsigned long long)first.placed,
                 (unsigned long long)first.lastStart, (unsigned long long)first.lastExit);
+        // Every SM, in order: its GPC, CTAs, active cycles (sm__cycles_active's instances), and last CTA's start and end.
+        fprintf(stderr, "tsim: SMs (sm gpc ctas active lastStart end):");
+        std::vector<unsigned long long> gpc;
+        for (size_t g = 0; g < e.p.gpcSMs.size(); ++g)
+          for (unsigned long long n = 0; n < e.p.gpcSMs[g]; ++n) gpc.push_back(g);
+        for (size_t k = 0; k < e.sms.size(); ++k)
+          fprintf(stderr, " %zu %llu %llu %llu %llu %llu;", k, k < gpc.size() ? gpc[k] : 0ull, (unsigned long long)e.sms[k].placed,
+                  (unsigned long long)e.sms[k].activeCycles, (unsigned long long)e.sms[k].lastStart,
+                  (unsigned long long)e.sms[k].lastExit);
+        fprintf(stderr, "\n");
         // The DRAM channels' balance: the bytes the busiest moved against the mean.
         if (e.l2 && !e.l2->chanBytes.empty()) {
           unsigned long long mx = 0, sum = 0;
