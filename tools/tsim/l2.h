@@ -67,6 +67,9 @@ struct L2Mem {
   std::vector<std::unordered_map<u64, u64>> dirtyAt;
   std::vector<std::deque<std::pair<u64, u64>>> dirtyQ;
   u64 dirtySeq = 0;
+  // Per channel, under Config::writeBuffer: its written-back lines' bytes waiting, and whether it is draining them.
+  std::vector<std::deque<u64>> writeQ;
+  std::vector<bool> draining;
 
   u64 atomBase() const { return c.slices; }
   u64 chanBase() const { return 2 * c.slices; }
@@ -200,8 +203,15 @@ struct L2Mem {
   void writeBack(u64 t, bool evicted, u64 line, u64 dirty) {
     if (!evicted || dirty == 0) return;
     u64 bytes = popcount(dirty) * c.sectorBytes;
-    takeChan(channelOf(line), t, bytes, true);
     counters.dramWriteBytes += bytes;
+    u64 ch = channelOf(line);
+    if (c.writeBuffer == 0) {
+      takeChan(ch, t, bytes, true);
+      return;
+    }
+    if (writeQ.size() <= ch) { writeQ.resize(c.channels); draining.resize(c.channels, false); }
+    writeQ[ch].push_back(bytes);
+    armChan(ch, t);
   }
 
   void fillL2(u64 t, u64 s, u64 line, u64 mask, bool write) {
@@ -262,12 +272,26 @@ struct L2Mem {
     u64 ci = chanBase() + ch;
     auto freeIn = [&]() { return (u64)(ports[ci].free / std::max<u64>(c.channel.units, 1)); };
     if (freeIn() > t) { armChan(ch, freeIn()); return; }
-    if (ch >= chanTurn.size() || chanTurn[ch].empty()) return;
+    bool reads = ch < chanTurn.size() && !chanTurn[ch].empty();
+    if (ch < writeQ.size() && !writeQ[ch].empty()) {
+      // The write buffer drains from full down to half, and whenever no read waits.
+      auto& q = writeQ[ch];
+      if (q.size() >= c.writeBuffer) draining[ch] = true;
+      if (q.size() <= c.writeBuffer / 2) draining[ch] = false;
+      if (draining[ch] || !reads) {
+        takeChan(ch, t, q.front(), true);
+        q.pop_front();
+        armChan(ch, std::max(t + 1, freeIn()));
+        return;
+      }
+    }
+    if (!reads) return;
     u64 sm = chanTurn[ch].front();
     chanTurn[ch].pop_front();
     auto it = chanQ.find({ch, sm});
     if (it == chanQ.end() || it->second.empty()) {
       // The SM's queue was empty: its turn is dropped.
+      if (ch < writeQ.size() && !writeQ[ch].empty()) armChan(ch, t + 1);
       return;
     }
     u64 id = it->second.front();
@@ -290,7 +314,7 @@ struct L2Mem {
     e.kind = L2Ev::filled; e.id = d.slice; e.line = d.line; e.ready = fill;
     push(fill, e);
     for (auto& [ready, ev] : d.waiters) push(std::max(ready, fill), ev);
-    if (!chanTurn[ch].empty()) armChan(ch, std::max(t, freeIn()));
+    if (!chanTurn[ch].empty() || (ch < writeQ.size() && !writeQ[ch].empty())) armChan(ch, std::max(t, freeIn()));
   }
 
   void dropCopies(const LineReq& x) {

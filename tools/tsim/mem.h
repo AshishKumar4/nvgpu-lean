@@ -39,6 +39,10 @@ struct Config {
   // oldest back (`dirtyLines`), and the slice's bytes, at its read rate, a written sector the slice lacks takes beyond
   // its write (`writeMissBytes`).
   u64 dirtyLines = 0, writeMissBytes = 0;
+  // A what-if, 0 (and a recording's absent field) changing nothing: a channel's write buffer, in written-back lines.
+  // A write-back waits there while reads go first; the channel drains it once it holds that many (down to half), or
+  // when no read waits.
+  u64 writeBuffer = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -58,6 +62,7 @@ struct Config {
     if (j.has("rowMiss")) rowMiss = j["rowMiss"].num();
     if (j.has("dirtyLines")) dirtyLines = j["dirtyLines"].num();
     if (j.has("writeMissBytes")) writeMissBytes = j["writeMissBytes"].num();
+    if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);
