@@ -170,6 +170,16 @@ struct Arena {
 // the segment as a `dirty` request found it), so `dirty` finds the pages runs changed since.
 struct Segment { uint8_t* d = nullptr; uint8_t* seen = nullptr; uint64_t base = 0, size = 0; };
 
+// Whether the context is gone: a failure every later call reports too (a kernel's fault), not one a call
+// returned and that was answered for (an allocation the GPU had no room for, a launch's resources), whose error
+// is cleared here. Only a lost context ends `--serve`: its exit takes every resident segment with it, and with
+// them every later launch of the program (Dew's emulated attention and recurrence cells, 2026-12-26: a refused
+// `seg` left its out-of-memory error for the next run's check, which ended the harness).
+static bool contextLost() {
+  cudaGetLastError();
+  return cudaFree(nullptr) != cudaSuccess;
+}
+
 // flags[p]: whether page p (`page` bytes, a multiple of 16) of `a` differs from `b`'s.
 __global__ void pageDiff(const uint8_t* a, const uint8_t* b, uint64_t size, uint64_t page, uint8_t* flags) {
   const uint64_t lo = (uint64_t)blockIdx.x * page, hi = lo + page < size ? lo + page : size;
@@ -652,7 +662,7 @@ int main(int argc, char** argv) {
       const int code = finish(d);
       printf("exit %d\n", code);
       fflush(stdout);
-      return cudaGetLastError() == cudaSuccess;
+      return !contextLost();
     };
     auto inputWaits = [&]() {
       if (std::cin.rdbuf()->in_avail() > 0) return true;
@@ -706,6 +716,7 @@ int main(int argc, char** argv) {
         }
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
+        if (!ok && contextLost()) return 1;
         continue;
       }
       if (cmd == "put" || cmd == "get") {
@@ -719,6 +730,7 @@ int main(int argc, char** argv) {
           ok = cudaMemcpy(stage, segs[i].d + off, n, cudaMemcpyDeviceToHost) == cudaSuccess;
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
+        if (!ok && contextLost()) return 1;
         continue;
       }
       if (cmd == "dirty") {
@@ -746,6 +758,7 @@ int main(int argc, char** argv) {
         }
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
+        if (!ok && contextLost()) return 1;
         continue;
       }
       // `copy SD DOFF SS SOFF N`: N bytes from segment SS at SOFF to segment SD at DOFF, the ranges apart;
@@ -764,6 +777,7 @@ int main(int argc, char** argv) {
         }
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
+        if (!ok && contextLost()) return 1;
         continue;
       }
       // `run CUBIN DIR` on the resident segments, or `CUBIN DIR` from the files in DIR.
@@ -798,7 +812,7 @@ int main(int argc, char** argv) {
       printf("exit %d\n", code);
       fflush(stdout);
       // A failed CUDA call may have left the context unusable: the next request starts afresh.
-      if (cudaGetLastError() != cudaSuccess) return 1;
+      if (contextLost()) return 1;
     }
     while (!pending.empty())
       if (!answerOldest()) return 1;
