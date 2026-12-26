@@ -43,7 +43,21 @@ structure Move where
   /-- When nonempty, the move loads nothing: each destination stores these words (lane-major, as
   a response is), the issuer's register values (`st.async`, `red.async`). -/
   imm : Array UInt32 := #[]
+  /-- A TMA load under a `TFLOAT32` or `TFLOAT32_FTZ` tensor map: each loaded word arrives as TF32 (`toTf32`). -/
+  tf32 : Bool := false
   deriving Repr, Inhabited
+
+/-- A binary32 word as a TMA load under a TF32 tensor map delivers it (measurements/h100-sxm5/out/tmaconv.txt,
+measurements/b200/out/tmaconv.txt, the H100 and the B200 alike; the driver documents none of it): rounded to TF32's
+10 mantissa bits, to nearest with ties to even, the low 13 bits cleared; denormals rounded as well, not flushed (FTZ
+or not); a carry past the largest finite value gives infinity; infinities kept; every NaN the positive NaN
+0x7FFFE000. Stores and `FLOAT32_FTZ` change nothing. -/
+def toTf32 (w : UInt32) : UInt32 :=
+  if w &&& 0x7F800000 == 0x7F800000 then (if w &&& 0x007FFFFF != 0 then 0x7FFFE000 else w)
+  else
+    let low := w &&& 0x1FFF
+    let up := low > 0x1000 || (low == 0x1000 && (w >>> 13) &&& 1 == 1)
+    (w &&& 0xFFFFE000) + (if up then 0x2000 else 0)
 
 /-- The words a destination request of `m` stores, given the load's response (lane-major,
 `words bytes` per lane for every lane, as `Resp` is). -/
@@ -54,7 +68,8 @@ def Move.data (m : Move) (dst : Req) (resp : Resp) : Array UInt32 := Id.run do
     if dst.addrs[l]!.isNone then continue
     let loaded := !m.imm.isEmpty || (m.src.addrs[l]?.join).isSome
     for j in [0:n] do
-      out := out.set! (l * n + j) (if loaded then resp[l * n + j]?.getD 0 else m.fill)
+      let v := if loaded then resp[l * n + j]?.getD 0 else m.fill
+      out := out.set! (l * n + j) (if m.tf32 && loaded then toTf32 v else v)
   return out
 
 /-- The store request a destination of `m` issues once the load answered `resp`. -/

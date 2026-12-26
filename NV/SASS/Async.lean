@@ -349,8 +349,8 @@ def utma (k : Kernel) (env : Env) (w : View) (i : Instr) : Except String Op := d
     if load then
       match ranks with
       | some rs =>
-        return loadMulticast env ps smem (w.getUR (a + 1)).toUInt64 bytes rs (i.hasMod "2CTA")
-      | none => return loadOp env ps smem (w.getUR (a + 1)).toUInt64 bytes
+        return m.delivering (loadMulticast env ps smem (w.getUR (a + 1)).toUInt64 bytes rs (i.hasMod "2CTA"))
+      | none => return m.delivering (loadOp env ps smem (w.getUR (a + 1)).toUInt64 bytes)
     else
       let hi := smem >>> 24 <<< 24
       let at_ (off : Nat) : UInt64 := (sharedAt env (hi ||| off.toUInt64)).2

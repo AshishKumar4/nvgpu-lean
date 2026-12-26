@@ -292,6 +292,11 @@ def loadCopy (ps : Array Piece) (dsts : Array (Nat → Space × UInt64)) (signal
         asyncReq space .st bytes (b.map fun p => some (d p.smem).2) : Move }
   { moves, signals, group }
 
+/-- A load's copy as tensor map `m` delivers its elements: under `TFLOAT32` and `TFLOAT32_FTZ`, as TF32
+(`Move.tf32`). -/
+def TensorMap.delivering (m : TensorMap) (c : Copy) : Copy :=
+  if m.dtype == .tf32 || m.dtype == .tf32Ftz then { c with moves := c.moves.map ({ · with tf32 := true }) } else c
+
 /-- A store from shared memory at the pieces' shared addresses (space `space`, address map
 `addr`) to global memory; out-of-bound pieces are not written. `op` is `.st`, or `.red` for
 `cp.reduce.async.bulk`. -/

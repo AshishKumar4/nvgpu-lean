@@ -305,8 +305,8 @@ def cpAsyncBulkTensor : X (Effect Thread) := do
       let sig (s : NV.Space) (a : UInt64) : Req :=
         { space := s, op := .mbar (.completeTx bytes), bytes := 8, sem := .release,
           scope := .cluster, addrs := #[some a] }
-      return loadCopy ps dsts (if multicast i then
-        dsts.map fun d => let (s, a) := d moff.toNat; sig s a else #[sig ms ma])
+      return m.delivering (loadCopy ps dsts (if multicast i then
+        dsts.map fun d => let (s, a) := d moff.toNat; sig s a else #[sig ms ma]))
     return issue t (NV.Async.Op.tensor { desc, build })
   | .global :: src :: _ =>
     if gather then throw ".tile::gather4 is a load mode"

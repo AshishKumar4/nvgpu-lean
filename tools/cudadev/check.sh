@@ -79,6 +79,15 @@ done
   -o "$dir/family.fatbin" "$root/tools/cudadev/vectoradd.cu"
 NVGPU_LEAN_GPU=b200 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-ok "$dir/family.fatbin"
 NVGPU_LEAN_GPU=rtxpro6000 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-refused "$dir/family.fatbin"
+# What a TMA copy does to 4-byte floats under each float tensor-map type: the emulated H200 and B200 print what an
+# H100 and a B200 printed (measurements/*/out/tmaconv.txt; TF32 maps' loads round to TF32).
+for t in "sm_90a h200 h100-sxm5" "sm_100a b200 b200"; do
+  set -- $t
+  "$cuda/bin/nvcc" -O2 -arch=$1 -c -o "$dir/tmaconv-$1.o" "$root/measurements/h200/bench/tmaconv.cu"
+  c++ -o "$dir/tmaconv-$1" "$dir/tmaconv-$1.o" "$rt" -L"$dir" -lcuda -Wl,-rpath,"$dir" -Wl,-rpath,"$(dirname "$rt")" -ldl -lpthread
+  NVGPU_LEAN_GPU=$2 NVGPU_LEAN_CUDA=$cuda "$dir/tmaconv-$1" > "$dir/tmaconv-$2.txt"
+  diff "$root/measurements/$3/out/tmaconv.txt" "$dir/tmaconv-$2.txt"
+done
 # sm_103a's K=96 NVFP4 MMA with absolute leading-dimension descriptors (Rime's emitter, GemmNeon's fixtures):
 # each fixture's output against its references (measurements/b300/k96/k96check.c).
 cc -O2 -o "$dir/k96check" "$root/measurements/b300/k96/k96check.c" -I"$cuda/include" -L"$dir" -lcuda -lm -Wl,-rpath,"$dir"

@@ -1003,7 +1003,18 @@ struct TensorMapView {
   uint64_t addr; uint64_t dims[5]; uint64_t strides[4]; uint32_t box[5]; uint32_t es[5];
   int rank; int esz; int swizzle; int dt; bool ok;  // dt: the element type's code (`decodeMap`)
   int pack0;  // 4-bit elements a byte in dimension 0: 2 for the dense 4-bit type, else 1
+  bool tf32;  // TFLOAT32 or TFLOAT32_FTZ (the tf32 flag, bit 80): a load delivers TF32 (`toTf32`)
 };
+
+// `NV.Async.toTf32`: a binary32 word as a TMA load under a TF32 map delivers it (round to nearest even at bit 13,
+// denormals too; infinities kept; any NaN 0x7FFFE000).
+__device__ __forceinline__ uint32_t toTf32(uint32_t w) {
+  if ((w & 0x7F800000u) == 0x7F800000u) return (w & 0x007FFFFFu) ? 0x7FFFE000u : w;
+  const uint32_t low = w & 0x1FFFu;
+  const bool up = low > 0x1000u || (low == 0x1000u && ((w >> 13) & 1u));
+  return (w & 0xFFFFE000u) + (up ? 0x2000u : 0u);
+}
+__device__ __forceinline__ uint4 toTf32(uint4 v) { return make_uint4(toTf32(v.x), toTf32(v.y), toTf32(v.z), toTf32(v.w)); }
 
 __device__ __forceinline__ uint64_t leAt(const uint8_t* p, int off, int bytes) {
   uint64_t v = 0;
@@ -1035,6 +1046,7 @@ __device__ inline TensorMapView decodeMap(const uint8_t* p) {
   m.ok = mapBits(p, 75, 2) == 0 && mapBits(p, 86, 1) == 0 && mapBits(p, 64, 1) == 0 &&
          (atom == 0 || mode == 3);
   m.rank = (int)mapBits(p, 68, 3) + 1; m.esz = esz[dt]; m.dt = (int)dt;
+  m.tf32 = mapBits(p, 80, 1) != 0 && (dt == 7 || dt == 8);
   m.swizzle = atom == 0 ? (int)mode : (int)(3 + atom);
   m.addr = leAt(p, 0, 8);
   for (int i = 0; i < 5; ++i) m.dims[i] = (uint64_t)mapBits(p, 256 + 32 * i, 32) + 1;
@@ -1983,7 +1995,12 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
     if (inb && x0 >= 0 && x1 <= (int64_t)m.dims[0] && (lin & 15) == 0 && m.swizzle != 5) {
       uint8_t* g = gptr(x, (uint64_t)(base + x0 * m.esz));
       const uint32_t off = tmaSwizzle(m.swizzle, lin);
-      if (j.kind == 0) each([&](uint8_t* w) { copy16(w + off, g, nb); });
+      if (j.kind == 0 && m.tf32) {
+        // Whole 4-byte elements (`esz` 4), aligned in both memories here.
+        uint32_t v[4];
+        for (uint32_t q = 0; q < nb / 4; ++q) v[q] = toTf32(__ldcg((const uint32_t*)g + q));
+        each([&](uint8_t* w) { for (uint32_t q = 0; q < nb / 4; ++q) ((uint32_t*)(w + off))[q] = v[q]; });
+      } else if (j.kind == 0) each([&](uint8_t* w) { copy16(w + off, g, nb); });
       else copy16(g, own + off, nb);
       return;
     }
@@ -1992,6 +2009,13 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
       const bool in = inb && xe >= 0 && xe < (int64_t)m.dims[0];
       const uint32_t off = tmaSwizzle(m.swizzle, off0 + row * bs.pitch + e * m.esz);
       uint8_t* g = in ? gptr(x, (uint64_t)(base + xe * m.esz)) : nullptr;
+      if (j.kind == 0 && m.tf32) {
+        uint32_t v = 0;
+        for (int b = 0; b < 4; ++b) v |= in ? (uint32_t)__ldcg(g + b) << (8 * b) : 0u;
+        v = toTf32(v);
+        each([&](uint8_t* w) { for (int b = 0; b < 4; ++b) w[off + b] = (uint8_t)(v >> (8 * b)); });
+        continue;
+      }
       for (int b = 0; b < m.esz; ++b) {
         if (j.kind == 0) {
           const uint8_t v = in ? __ldcg(g + b) : 0;
@@ -2020,7 +2044,10 @@ static __device__ __noinline__ void copyTask(const Ctx& x, const CopyJob& j, uin
 #pragma unroll
         for (uint32_t k = 0; k < 16; ++k)
           if (k < units) {
-            if (j.kind == 0) each([&](uint8_t* w) { *(uint4*)(w + tmaSwizzle(m.swizzle, lin + 16 * k)) = v[k]; });
+            if (j.kind == 0) {
+              const uint4 u = m.tf32 ? toTf32(v[k]) : v[k];
+              each([&](uint8_t* w) { *(uint4*)(w + tmaSwizzle(m.swizzle, lin + 16 * k)) = u; });
+            }
             else *(uint4*)(g + 16 * k) = v[k];
           }
         continue;
