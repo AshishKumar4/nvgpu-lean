@@ -143,7 +143,7 @@ struct AsyncRec {
   uint64_t macs = 0, dKey = 0;
   uint32_t n = 0, dst = 0, src = 0xFFFFFFFF, warpInGroup = 0xFFFFFFFF, bFrom = 0xFFFFFFFF;
   uint8_t inBits = 0;
-  bool aRegs = false, commit = false, hasAcc = false, paired = false;
+  bool aRegs = false, commit = false, hasAcc = false, paired = false, k96 = false;
   uint32_t accO = 0, accN = 0, dL0 = 0, dLn = 0;
   uint8_t group() const {
     switch (kind) {
@@ -366,6 +366,7 @@ class Reader {
         a->loads = reqs();
         a->stores = reqs();
         a->macs = u64(); a->n = u32(); a->inBits = u8();
+        a->k96 = a->inBits >> 7; a->inBits &= 127;  // bit 7: a K of 96 (`NV.Core.Tsim.asyncOp`)
         a->hasAcc = u8(); a->accO = u32(); a->accN = u32();
         a->dKey = u64(); a->paired = u8(); a->dL0 = u32(); a->dLn = u32();
         break;

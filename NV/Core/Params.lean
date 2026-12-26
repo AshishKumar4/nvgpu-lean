@@ -343,6 +343,10 @@ structure TensorParams where
   (`fmaPerCycle8`). -/
   fmaPerCycle4 : Fact Nat :=
     { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18.10: .kind::mxf4 needs sm_100a" } }
+  /-- The same at K of 96 (the instruction descriptor's K code 1, `sm_103a`); 0 where none is issued, or to take
+  them at `fmaPerCycle4`. -/
+  fmaPerCycle4K96 : Fact Nat :=
+    { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18.4.2: K = 96 needs sm_103a" } }
   deriving Repr, Inhabited
 
 /-- Synchronization costs on an idle machine, in cycles unless the name says otherwise. -/

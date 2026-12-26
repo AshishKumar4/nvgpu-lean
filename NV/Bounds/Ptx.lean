@@ -141,7 +141,10 @@ def tensorFact (p : Params) (bits : Nat) : Option (String × String × Fact Nat)
   | 16 => some ("16-bit inputs", "fmaPerCycle16", p.tensor.fmaPerCycle16)
   | 32 => some ("TF32 inputs", "fmaPerCycleTF32", p.tensor.fmaPerCycleTF32)
   | 8 => some ("8-bit inputs", "fmaPerCycle8", p.tensor.fmaPerCycle8)
-  | 4 => some ("FP4 inputs two to a byte", "fmaPerCycle4", p.tensor.fmaPerCycle4)
+  -- At K of 96 where faster: a bound for either shape.
+  | 4 => some (if p.tensor.fmaPerCycle4K96.value > p.tensor.fmaPerCycle4.value
+      then ("FP4 inputs two to a byte", "fmaPerCycle4K96", p.tensor.fmaPerCycle4K96)
+      else ("FP4 inputs two to a byte", "fmaPerCycle4", p.tensor.fmaPerCycle4))
   | _ => none
 
 /-- A per-SM resource limited to the `n` SMs a launch of `n` CTAs can occupy: each CTA runs on one SM, so its

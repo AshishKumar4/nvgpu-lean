@@ -160,6 +160,8 @@ structure MmaT where
   dKey : Nat := 0
   /-- `.cta_group::2`: the pair's two tensor cores each take half the multiply-adds. -/
   paired : Bool := false
+  /-- A packed FP4 MMA of K 96 (`sm_103a`), at its own rate (`tensorPerSM`). -/
+  k96 : Bool := false
   /-- The loads that read D to accumulate onto (first index in `loads`, count): an MMA chained onto
   one still in flight takes that one's result for D and reads none of them. -/
   dLoads : Nat × Nat := (0, 0)

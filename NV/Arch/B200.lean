@@ -374,10 +374,13 @@ def b300 : Params := { b200 with
     fmaPerCycleF64 := inferred 2 "hgx-b200" "HGX B300: FP64/FP64 Tensor Core 10 TFLOPS for eight GPUs"
       ""
     -- The 1.5x of the B300's dense FP4 over the B200's (HGX: 108 PFLOPS to 72) is sm_103a's K=96 FP4 MMA's (its
-    -- instruction descriptor's K code 1, PTX ISA §9.7.18.10, which JAX's Mosaic emits for sm_103a); a K=64 one, the
-    -- only packed-FP4 shape the engine models, takes its time on the B200 (inferred: one issue's time unchanged).
+    -- instruction descriptor's K code 1, PTX ISA §9.7.18.4.2, which JAX's Mosaic and Rime emit for sm_103a): a K=64
+    -- one takes its time on the B200, a K=96 one the same time for half as many again (inferred: one issue's time
+    -- unchanged).
     fmaPerCycle4 := inferred 16384 "hgx-b200" "HGX B300: FP4 tensor 144 PFLOPS sparse, 108 dense, for eight GPUs"
-      "a K=64 MMA at the B200's rate; the dense peak's 24576 is K=96's, which the engine does not model" }
+      "a K=64 MMA at the B200's rate; the dense peak's 24576 is K=96's (fmaPerCycle4K96)"
+    fmaPerCycle4K96 := inferred 24576 "hgx-b200" "HGX B300: FP4 tensor 144 PFLOPS sparse, 108 dense, for eight GPUs"
+      "the dense peak, 1.5x the B200's 72: K=96's, the shape sm_103a adds" }
   -- `rwsweep.cu` on a Modal B300 at 2032 MHz: with the B200's 781 cycles a streaming warp's read rounds came
   -- 12% short at 2, 4 and 7 warps an SM and the chase's loads 2–9%; at 880, rounds within 4% and the chase
   -- within 9% (at 980, rounds 6–8% long and the chase 11–20%).

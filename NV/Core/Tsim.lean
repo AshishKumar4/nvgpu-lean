@@ -122,7 +122,8 @@ def asyncOp (b : ByteArray) (op : NV.Async.Op) (desc : Option (Array UInt32)) : 
     let words := m.loads.foldl (fun n r => n + r.addrs.size * NV.words r.bytes) 0
     let stores := m.stores (m.result (Array.replicate words 0))
     let b := stores.foldl req (u32 b stores.size)
-    let b := u8 (u32 (u64 b m.macs) m.n) m.inBits
+    -- Bit 7 of the input width: a K of 96 (`fmaPerCycle4K96`).
+    let b := u8 (u32 (u64 b m.macs) m.n) (m.inBits + if m.k96 then 128 else 0)
     let b := match m.accIn with | some (o, n) => u32 (u32 (u8 b 1) o) n | none => u32 (u32 (u8 b 0) 0) 0
     u32 (u32 (u8 (u64 b m.dKey) (if m.paired then 1 else 0)) m.dLoads.1) m.dLoads.2
   | .prefetch _ => u8 b 4
@@ -247,6 +248,7 @@ def params (p : Params) : Json :=
     ("wgmmaIssueSharePermille", n t.wgmmaIssueSharePermille.value), ("wgmmaQueueCycles", n t.wgmmaQueueCycles.value),
     ("fmaPerCycle16", n t.fmaPerCycle16.value), ("fmaPerCycle8", n t.fmaPerCycle8.value),
     ("fmaPerCycleTF32", n t.fmaPerCycleTF32.value), ("fmaPerCycle4", n t.fmaPerCycle4.value),
+    ("fmaPerCycle4K96", n t.fmaPerCycle4K96.value),
     ("wgmmaLatency", Json.arr (t.wgmmaLatency.value.toArray.map fun (x, y) => Json.arr #[n x, n y])),
     ("wgmmaLatencyRS", Json.arr (t.wgmmaLatencyRS.value.toArray.map fun (x, y) => Json.arr #[n x, n y])),
     ("tcgen05Latency", n t.tcgen05Latency.value), ("tcgen05MinCycles", n t.tcgen05MinCycles.value),

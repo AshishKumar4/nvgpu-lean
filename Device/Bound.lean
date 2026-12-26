@@ -111,7 +111,10 @@ def tensorOf (p : NV.Core.Params) (dtype : String) : Except String (String × Fa
   | "bf16" | "f16" => pure ("fmaPerCycle16", p.tensor.fmaPerCycle16)
   | "tf32" | "f32" => pure ("fmaPerCycleTF32", p.tensor.fmaPerCycleTF32)
   | "e4m3" | "e5m2" | "fp8" | "s8" | "u8" => pure ("fmaPerCycle8", p.tensor.fmaPerCycle8)
-  | "e2m1" | "fp4" | "mxfp4" | "nvfp4" => pure ("fmaPerCycle4", p.tensor.fmaPerCycle4)
+  | "e2m1" | "fp4" | "mxfp4" | "nvfp4" =>
+    -- At K of 96 where faster: a bound for either shape.
+    pure (if p.tensor.fmaPerCycle4K96.value > p.tensor.fmaPerCycle4.value then ("fmaPerCycle4K96", p.tensor.fmaPerCycle4K96)
+      else ("fmaPerCycle4", p.tensor.fmaPerCycle4))
   | d => throw s!"no tensor rate fact for {d}"
 
 /-- The bound every program computing an operation must meet (`NV.Bounds.Specs`), the operation as JSON:
