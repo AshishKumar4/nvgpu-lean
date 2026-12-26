@@ -1196,7 +1196,7 @@ static CUresult accelKernel(Op *o) {
       if (resRefused) {
         note("%s: its memory (%.1f GB) has no room on the host's GPU; the simulator runs it", f->name,
              (double)(hi - lo + mhi - mlo) / 1e9);
-        accelLiftFailed = 1;
+        accelLiftFailed = 2;  // its own note, not stream.h's "not lifted"
       }
       goto done;
     }
