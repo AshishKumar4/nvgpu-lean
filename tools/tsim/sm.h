@@ -731,7 +731,11 @@ struct SmMem {
       auto it = mshr.find(g.line);
       if (it != mshr.end())
         for (auto& [tx, _] : it->second)
-          if (!txns[tx].waiters.empty()) { pushTag(t + c.wavefrontCycles, id, g); return; }
+          if (!txns[tx].waiters.empty()) {
+            mshrBlocked[g.line] = id;  // the line held for the write (Sm.lean's tag stage)
+            pushTag(t + c.wavefrontCycles, id, g);
+            return;
+          }
     }
     passed(id);
     switch (req.op) {

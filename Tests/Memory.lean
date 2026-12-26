@@ -159,6 +159,16 @@ def tests : Except String T := do
                           (2002, origin, req .global .ld [some ln])]
   t := t.check "a merged miss waits for its own sector's fill" (ds[2]!.at_ ≥ ds[0]!.at_ && ds[1]!.at_ < ds[0]!.at_)
     s!"{ds[0]!.at_} {ds[1]!.at_} {ds[2]!.at_}"
+  -- A thread's store, then its load of the same word, while earlier loads of the line wait merged into its
+  -- fill: the store waits for those loads, and the load behind it reads what it stored (it merged into the
+  -- fill, it performed first: Rime's diagonal walk's checkpoint on a B300).
+  let ln := g (lineIn true 310)
+  let (_, ds) ← runAll fresh [(2000, origin, req .global .ld [some ln]),
+                              (2001, origin, req .global .ld [some (ln + 4)]),
+                              (2002, origin, req .global .st [some ln] (data := #[7])),
+                              (2003, origin, req .global .ld [some ln])]
+  t := t.check "a load behind its thread's store to a line being filled reads the store" (ds[3]!.resp == #[7])
+    s!"{ds[3]!.resp}"
   -- Local memory: lanes' words interleave, so one lane's 16 bytes span four lines.
   let ml := fresh.addWarp 0 0 0 64
   let (m, ds) ← runAll ml [(0, origin, req .«local» .st [some 16] (bytes := 16) (data := #[1, 2, 3, 4])),

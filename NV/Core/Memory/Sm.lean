@@ -243,7 +243,8 @@ structure SmMem where
   l1 : Tags
   /-- Line ↦ the transactions filling it, each with the sectors it fills. -/
   mshr : Std.HashMap Nat (Array (Nat × Nat)) := {}
-  /-- Lines with a load waiting for an MSHR, and that load. -/
+  /-- Lines with a load waiting for an MSHR, or a write waiting for loads merged into a fill, and that
+  request: every other request to the line waits behind it. -/
   mshrBlocked : Std.HashMap Nat Nat := {}
   /-- Sector ↦ the SM's requests to it sent to the L2 and not answered, and of those the writes. -/
   pending : Std.HashMap Nat Nat := {}
@@ -826,9 +827,13 @@ private def tagStage (m : SmMem) (t id : Nat) (g : LineAccess) (snapshot : Store
     return m.push (t + c.wavefrontCycles) (.tag id g)
   let m := if m.mshrBlocked.get? g.line == some id then { m with mshrBlocked := m.mshrBlocked.erase g.line } else m
   -- A write to a line with loads merged into a fill still in flight waits until they have
-  -- performed: they perform when the fill returns, and must stay ahead of it.
+  -- performed: they perform when the fill returns, and must stay ahead of it. The line is held for it
+  -- (`mshrBlocked`) meanwhile: a later load of it merged into the same fill, or hitting, performed before
+  -- the write, its thread's own store passed (Rime's diagonal walk on a B300: a lane's checkpoint stored
+  -- and read back, the read refused as overtaking the store, `Flat.deliverAt`).
   if req.op.writes && !r.async &&
       ((m.mshr.get? g.line).getD #[]).any (fun (tx, _) => !m.txns[tx]!.waiters.isEmpty) then
+    let m := { m with mshrBlocked := m.mshrBlocked.insert g.line id }
     return m.push (t + c.wavefrontCycles) (.tag id g)
   -- Local memory performs here, in issue order; its lines still cost the caches' time.
   let mut m ← if isLocal then m.performLocal id req g.lanes else pure m
