@@ -115,7 +115,6 @@ structure DramRead where
   deriving Inhabited
 
 instance : Inhabited (Std.Queue Nat) := ⟨Std.Queue.empty⟩
-instance : Inhabited (Std.Queue (Nat × Nat)) := ⟨Std.Queue.empty⟩
 
 structure L2Mem where
   cfg : Config
@@ -162,11 +161,6 @@ structure L2Mem where
   sliceSectors : Array Nat := #[]
   /-- Per GPC, the bytes its link carried back to its SMs (`Counters.gpcLinkMaxBytes`). -/
   gpcBytes : Std.HashMap Nat Nat := {}
-  /-- Per slice, under `Config.dirtyLines`: its dirty lines, each with the number of the write that made it dirty,
-  and those in the order they became dirty (an entry whose number is no longer its line's is stale). -/
-  dirtyAt : Array (Std.HashMap Nat Nat) := #[]
-  dirtyQ : Array (Std.Queue (Nat × Nat)) := #[]
-  dirtySeq : Nat := 0
   deriving Inhabited
 
 namespace L2Mem
@@ -176,29 +170,11 @@ namespace L2Mem
 
 /-- The L2 side over `global`, its tags holding `l2` from an earlier launch on the same machine
 (empty tags if they do not fit this configuration). -/
-def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem := Id.run do
-  let l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Tags.empty c.l2Sets c.l2Ways)
-  let m : L2Mem :=
-    { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {}, rates := L2Res.rates c,
-      l2, l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
-      chanArmed := Array.replicate c.channels false, sliceSectors := Array.replicate c.slices 0 }
-  if c.dirtyLines == 0 then return m
-  -- Under the cap, the lines an earlier launch left dirty, oldest use first.
-  let mut ats : Array (Std.HashMap Nat Nat) := #[]
-  let mut qs : Array (Std.Queue (Nat × Nat)) := #[]
-  let mut seq := 0
-  for tags in l2 do
-    let d := (tags.set.flatMap (·.filter (·.dirty != 0))).map (fun w => (w.used, w.line))
-    let d := d.qsort fun a b => a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)
-    let mut h : Std.HashMap Nat Nat := {}
-    let mut q : Std.Queue (Nat × Nat) := .empty
-    for (_, l) in d do
-      h := h.insert l seq
-      q := q.enqueue (l, seq)
-      seq := seq + 1
-    ats := ats.push h
-    qs := qs.push q
-  return { m with dirtyAt := ats, dirtyQ := qs, dirtySeq := seq }
+def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
+  { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {}, rates := L2Res.rates c,
+    l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Tags.empty c.l2Sets c.l2Ways),
+    l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
+    chanArmed := Array.replicate c.channels false, sliceSectors := Array.replicate c.slices 0 }
 
 /-- The counters, the busiest slice's sectors and the busiest GPC link's bytes among them. -/
 def countersNow (m : L2Mem) : Counters :=
@@ -350,32 +326,11 @@ private def writeBack (m : L2Mem) (t : Nat) (victim : Option (Nat × Nat)) : L2M
 
 /-- Fill sectors of a line in slice `s` (dirty for a write), writing back what it evicts. The slice's
 tags are taken out, so they are filled in place. -/
-private def fillL2 (m : L2Mem) (t s line mask : Nat) (write : Bool) : L2Mem := Id.run do
+private def fillL2 (m : L2Mem) (t s line mask : Nat) (write : Bool) : L2Mem :=
   let (l2, m) := detachTags m
   let (tags, l2) := takeAt l2 s default
-  let cap := m.cfg.dirtyLines
-  let wasDirty := cap != 0 && tags.dirtyOf line != 0
   let (tags, victim) := tags.fill line mask write
-  let mut m := { m with l2 := l2.set! s tags }.writeBack t victim
-  if cap == 0 then return m
-  -- A dirty line evicted went back with its eviction; a line newly dirty joins the slice's order; past the cap, the
-  -- oldest still dirty goes back now and stays, clean.
-  if let some (v, d) := victim then
-    if d != 0 then m := { m with dirtyAt := m.dirtyAt.modify s (·.erase v) }
-  if write && !wasDirty then
-    let q := m.dirtySeq
-    m := { m with dirtySeq := q + 1, dirtyAt := m.dirtyAt.modify s (·.insert line q),
-                  dirtyQ := m.dirtyQ.modify s (·.enqueue (line, q)) }
-  -- Each pass takes one entry off the order; the bound only guards a defect.
-  for _ in [0:1000000000] do
-    if m.dirtyAt[s]!.size ≤ cap then break
-    let some ((l, q), rest) := m.dirtyQ[s]!.dequeue? | break
-    m := { m with dirtyQ := m.dirtyQ.set! s rest }
-    if m.dirtyAt[s]!.get? l != some q then continue
-    let d := m.l2[s]!.dirtyOf l
-    m := { m with l2 := m.l2.modify s (·.clean l), dirtyAt := m.dirtyAt.modify s (·.erase l) }
-    m := m.writeBack t (some (l, d))
-  return m
+  { m with l2 := l2.set! s tags }.writeBack t victim
 
 /-- The cycle a fill still queued for its channel arrives at: none yet. -/
 private def queuedFill : Nat := 1000000000000000
@@ -499,9 +454,6 @@ private def sliceStage (m : L2Mem) (t id : Nat) : Except String L2Mem := do
   -- Writes go into a slice at `sliceWrite` bytes per cycle, against reads' `slice` rate.
   let bytes := n * c.sectorBytes
   let cost := if x.req.op == .ld then bytes else (bytes * c.sliceRead + c.sliceWrite - 1) / max c.sliceWrite 1
-  -- A written sector the slice lacks allocates its line (`Config.writeMissBytes`).
-  let cost := if x.req.op == .st && c.writeMissBytes != 0 then
-    cost + popcount (x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors) * c.writeMissBytes else cost
   -- A read's sectors the slice lacks pass it as DRAM brings them, their channel's pace: they hold
   -- its data port only as an idle one would, so hits behind a burst of misses are not queued
   -- behind DRAM's backlog (a slice serves hits under misses).
