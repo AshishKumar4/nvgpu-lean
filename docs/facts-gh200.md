@@ -319,8 +319,6 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 20 | measured | engine | `meas` gh200/out/dram.ncu.csv | the read's gpu__time_duration |
 | `mem.dramBanks` | 16 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
-| `mem.l2DirtyLines` | 0 | inferred | engine | ``  |  |
-| `mem.l2WriteMissBytes` | 0 | inferred | engine | ``  |  |
 
 ## Tensor cores (per SM per cycle, dense)
 
