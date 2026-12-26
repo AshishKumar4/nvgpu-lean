@@ -7,7 +7,8 @@
 static struct {
   FILE *in, *out;
   pid_t pid;
-} server = {NULL, NULL, -1};
+  char dir[600];  // its build's directory, where its standard error goes (serve.log)
+} server = {NULL, NULL, -1, ""};
 
 // Resident launches are pipelined: a `run` request is sent and the launch returns, its answer read
 // before the harness is next asked anything (`accelDrain`), so the driver exports the next launch
@@ -23,10 +24,28 @@ static struct {
   int pipelined;  // sent without waiting: its directory is taken again by later launches
 } accelPend[ACCEL_PENDING];
 
+// Why the harness went: its exit, and the end of its log, for a note (`accelServerStop` sets it).
+static char serverGone[900];
+
 static void accelServerStop(void) {
   if (server.in) fclose(server.in);
   if (server.out) fclose(server.out);
-  if (server.pid > 0) waitpid(server.pid, NULL, 0);
+  serverGone[0] = 0;
+  int st = 0;
+  if (server.pid > 0 && waitpid(server.pid, &st, 0) == server.pid) {
+    size_t n = 0;
+    char path[700];
+    snprintf(path, sizeof path, "%s/serve.log", server.dir);
+    char *log = slurp(path, &n);
+    size_t from = n > 500 ? n - 500 : 0;
+    if (WIFSIGNALED(st))
+      snprintf(serverGone, sizeof serverGone, "killed by signal %d; %s ends: %.*s", WTERMSIG(st), path,
+               (int)(n - from), log ? log + from : "");
+    else
+      snprintf(serverGone, sizeof serverGone, "exit %d; %s ends: %.*s", WIFEXITED(st) ? WEXITSTATUS(st) : -1, path,
+               (int)(n - from), log ? log + from : "");
+    free(log);
+  }
   server.in = server.out = NULL;
   server.pid = -1;
   // Answers not read are gone with the harness, and with them what those runs wrote.
@@ -91,6 +110,7 @@ static int accelServer(void) {
   accelServerStop();
   char sdir[600], bin[700], cmd[4096];
   if (!accelHarness(sdir, sizeof sdir, bin, sizeof bin)) return 0;
+  snprintf(server.dir, sizeof server.dir, "%s", sdir);
   int toServer[2], fromServer[2];
   if (pipe(toServer) != 0) return 0;
   if (pipe(fromServer) != 0) {
@@ -175,8 +195,8 @@ static int accelAnswer(const char *request, const char *dir) {
   while ((got = fscanf(server.out, " exit %d", &code)) != 1 && ferror(server.out) && errno == EINTR)
     clearerr(server.out);
   if (got != 1) {
-    note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
     accelServerStop();
+    note("the accelerated mode's harness stopped: %s", serverGone);
     return 0;
   }
   snprintf(path, sizeof path, "%s/run.log", dir);
@@ -243,8 +263,8 @@ static int accelServe(const char *request, const char *dir, const char *kernel, 
   // At most ACCEL_PENDING outstanding: the oldest answered first.
   if (accelSent - accelDone >= ACCEL_PENDING && !accelDrain(accelDone + 1)) return 0;
   if (fprintf(server.in, "%s\n", request) < 0 || fflush(server.in) != 0) {
-    note("the accelerated mode's harness stopped (its log: %s/accel/harness-*/serve.log)", cacheDir);
     accelServerStop();
+    note("the accelerated mode's harness stopped: %s", serverGone);
     return 0;
   }
   const unsigned long long i = accelSent % ACCEL_PENDING;
@@ -348,7 +368,13 @@ static int resAsk(const char *fmt, ...) {
   if (!bad && fflush(server.in) == 0)
     while ((got = fscanf(server.out, " %15s", ans)) != 1 && ferror(server.out) && errno == EINTR)
       clearerr(server.out);  // a signal's interruption: nothing of the answer was consumed (`accelAnswer`)
-  if (bad || got != 1 || strcmp(ans, "ok") != 0) {
+  if (got != 1) {
+    // No answer at all: the harness went (out of the host GPU's memory, a fault), and with it what it held.
+    accelServerStop();
+    note("the accelerated mode's harness stopped at a resident-memory request: %s", serverGone);
+    return 0;
+  }
+  if (bad || strcmp(ans, "ok") != 0) {
     note("the accelerated mode's harness refused a resident-memory request (%s)", ans);
     return 0;
   }
