@@ -235,7 +235,7 @@ static int accelJobs(void);
 
 // The address space a first build's ptxas -O0 may take, in KiB (NVGPU_LEAN_ACCEL_FIRST_KB; 0: no limit): by default
 // the memory the process may use (its cgroup's limit, else the machine's) shared by the background builds and one
-// more, at most 8 GiB. Past it ptxas fails and the kernel is built optimized, as past its time: ptxas -O0 on one
+// more. Past it ptxas fails and the kernel is built optimized, as past its time: ptxas -O0 on one
 // lifted kernel of Dew's emulated A100 attention routes held 33 GB at 287 s beside two more at 5 and 2.5 GB, in a
 // task of 36 GiB.
 static unsigned long firstKB(void) {
@@ -254,9 +254,7 @@ static unsigned long firstKB(void) {
     fclose(f);
   }
   const int jobs = accelJobs() > 0 ? accelJobs() : 0;
-  unsigned long long cap = total ? total / 1024 / (unsigned long long)(jobs + 1) : 0;
-  if (!cap || cap > (8ull << 20)) cap = 8ull << 20;
-  return (unsigned long)cap;
+  return (unsigned long)(total / 1024 / (unsigned long long)(jobs + 1));
 }
 
 // The cache's directory for the lifted kernel of a listing whose digest is `kh`, at `threads` a block,
