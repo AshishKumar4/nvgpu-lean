@@ -1159,14 +1159,19 @@ static int accelLeanExport(Op *o, const char *dir, const char *extra, int withKe
 // The launch `o` exported for the harness, the calling thread's device's global and module memory
 // ranges set: resident (`reuse`), into the thread's next run directory, its kept export used where it
 // fits; else into a fresh directory under the cache's accel/. 0 on failure (reported).
+// The device's memory as a launch exports it (the lock held): its allocations' range and its modules' data.
+static void accelExtents(CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo, CUdeviceptr *mhi) {
+  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + windowBytes(gcur), *mhi = G.moduleNext;
+  for (Alloc *a = G.allocs; a; a = a->next)
+    if (a->base + a->size > *hi) *hi = a->base + a->size;
+}
+
 static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
                        CUdeviceptr *mhi, int reuse) {
   // The kernel's identity (`kernelId`), which its module's next load at its home keeps: what it kept
   // serves that load's launches too.
   const int kid = o->f->kid[gcur];
-  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + windowBytes(gcur), *mhi = G.moduleNext;
-  for (Alloc *a = G.allocs; a; a = a->next)
-    if (a->base + a->size > *hi) *hi = a->base + a->size;
+  accelExtents(lo, hi, mlo, mhi);
   char extra[256], path[700];
   snprintf(extra, sizeof extra, "globalBase %llu\nglobalSize %llu\nmoduleBase %llu\nmoduleSize %llu",
            (unsigned long long)*lo, (unsigned long long)(*hi - *lo), (unsigned long long)*mlo,
@@ -1307,6 +1312,14 @@ static CUresult accelKernel(Op *o) {
     goto done;
   }
   const double built = accelNow() - tp[1];
+  // Meanwhile the device's memory may have grown (a module loaded on another thread, an allocation): the
+  // ranges exported before the build are exported again, else the pages past them were neither sent nor
+  // mapped, and the launch read zeros there (a top-k's scatter of module data ~775 MB into its segment, its
+  // module loaded during the build: wrong with NVGPU_LEAN_ACCEL_JOBS=0, right once a checked launch resent
+  // every page).
+  CUdeviceptr nlo, nhi, nmlo, nmhi;
+  accelExtents(&nlo, &nhi, &nmlo, &nmhi);
+  if ((nhi != hi || nmhi != mhi) && !accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, reuse)) goto done;
   tp[1] = accelNow();
   if (spilled && !accelHostAll(0)) goto done;
   if (reuse) {
