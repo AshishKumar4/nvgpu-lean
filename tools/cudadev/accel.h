@@ -367,24 +367,29 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
       if (stat(byPtx, &st) != 0) {
         // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same.
-        const int capped = attempt == 0 && limit > 0;
-        const unsigned long kb = capped ? firstKB() : 0;
-        char cap[96] = "";
-        if (capped && kb) snprintf(cap, sizeof cap, "ulimit -v %lu && timeout -s KILL %d ", kb, limit);
-        else if (capped) snprintf(cap, sizeof cap, "timeout -s KILL %d ", limit);
+        // A first build's two caps, each on its own: its time (NVGPU_LEAN_ACCEL_FIRST_SECONDS) and its memory
+        // (NVGPU_LEAN_ACCEL_FIRST_KB), either 0 for none.
+        const int first = attempt == 0 && !optimized;
+        const int timed = first && limit > 0;
+        const unsigned long kb = first ? firstKB() : 0;
+        const int capped = timed || kb > 0;
+        char cap[96] = "", t[48] = "";
+        if (timed) snprintf(t, sizeof t, "timeout -s KILL %d ", limit);
+        if (kb) snprintf(cap, sizeof cap, "ulimit -v %lu && %s", kb, t);
+        else snprintf(cap, sizeof cap, "%s", t);
         snprintf(cmd, sizeof cmd, "(%s'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx') && mv '%s/ptx.cubin' '%s'",
                  cap, nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
         tAt = seconds();
         int assembled = accelRun(capped || quiet ? NULL : what, cmd, log);
         tPtxas += seconds() - tAt;
-        if (!assembled && capped && seconds() - tAt >= limit) {
+        if (!assembled && timed && seconds() - tAt >= limit) {
           if (!quiet) note("assembling lifted kernel %s at -O0 ran past %d s (NVGPU_LEAN_ACCEL_FIRST_SECONDS); building it optimized", name, limit);
           opt = asmOpt = "";
           continue;
         }
         // Past its memory: ptxas's own report of it in the log, or the allocator's.
-        if (!assembled && capped && kb) {
+        if (!assembled && kb) {
           size_t n = 0;
           char *out = slurp(log, &n);
           const int oom = out && (strstr(out, "emory") || strstr(out, "bad_alloc") || strstr(out, "Killed"));
