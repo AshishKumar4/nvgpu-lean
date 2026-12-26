@@ -203,6 +203,7 @@ constexpr int kSlots = 4;
 struct Deferred {
   int slot = -1;
   FILE* log = nullptr;
+  std::string what;  // its cubin and directory, which a run still going names (`finish`)
   size_t oFault = 0, inBytes = 0;
   double tRead = 0, tMeta = 0, tFiles = 0, tSetup = 0;
   std::chrono::steady_clock::time_point t0;
@@ -216,7 +217,27 @@ static bool slotBusy[kSlots];
 
 // A deferred run's answer: its fault word, its phases in its run log (closed).
 static int finish(Deferred& d) {
-  CK(cudaEventSynchronize(slotDone[d.slot]));
+  // Waited for as cudaEventSynchronize would, polling; a run still going after NVGPU_LEAN_ACCEL_WARN seconds (120
+  // unless set; 0 never) said on the harness's standard error (serve.log, whose tail a harness's death reports),
+  // then every ten minutes. A lifted kernel that never ends (an XLA input-reduce fusion on the B200 and the A100,
+  // to a cell's deadline) otherwise left no word of which one. Past the first second it polls every 10 ms rather
+  // than spinning a core.
+  {
+    static const long warn = getenv("NVGPU_LEAN_ACCEL_WARN") ? atol(getenv("NVGPU_LEAN_ACCEL_WARN")) : 120;
+    const auto t = std::chrono::steady_clock::now();
+    long next = warn;
+    cudaError_t q;
+    while ((q = cudaEventQuery(slotDone[d.slot])) == cudaErrorNotReady) {
+      const double s = msSince(t) / 1000;
+      if (warn > 0 && s >= next) {
+        fprintf(stderr, "lift-run: %s still running after %ld s\n", d.what.c_str(), next);
+        fflush(stderr);
+        next += 600;
+      }
+      if (s > 1) usleep(10000);
+    }
+    CK(q);
+  }
   slotBusy[d.slot] = false;
   uint32_t fault;
   memcpy(&fault, slotHost[d.slot] + d.oFault, 4);
@@ -805,6 +826,7 @@ int main(int argc, char** argv) {
       }
       runLog = stdout;
       if (code == -1) {
+        d.what = cubin + " " + dir;
         pending.push_back(d);  // its run log is closed when it is answered
         continue;
       }
