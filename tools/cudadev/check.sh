@@ -83,7 +83,7 @@ NVGPU_LEAN_GPU=rtxpro6000 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-refused "$dir
 # names the host function running and the wait at the other stream's head.
 stall=$(NVGPU_LEAN_GPU=h200 NVGPU_LEAN_CUDA=$cuda NVGPU_LEAN_STALL_SECONDS=2 "$dir/test" stall 2>&1)
 echo "$stall" | grep -q "no stream operation has finished" &&
-  echo "$stall" | grep -q "runs (.*) host function" && echo "$stall" | grep -q "at its head event wait for recording 1" ||
+  echo "$stall" | grep -q "runs (.*) host function" && echo "$stall" | grep -q "at its head.*event wait for recording 1" ||
   { echo "the stall report: $stall"; exit 1; }
 # What a TMA copy does to 4-byte floats under each float tensor-map type: the emulated H200 and B200 print what an
 # H100 and a B200 printed (measurements/*/out/tmaconv.txt; TF32 maps' loads round to TF32).
