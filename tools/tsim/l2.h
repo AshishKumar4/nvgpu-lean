@@ -62,6 +62,11 @@ struct L2Mem {
   std::unordered_map<u64, std::vector<u64>> codeDram;
   std::vector<u64> sliceSectors;
   std::map<u64, u64> gpcBytes;
+  // Per slice, under Config::dirtyLines: its dirty lines with the number of the write that made each dirty, and those
+  // in the order they became dirty (an entry whose number is no longer its line's is stale).
+  std::vector<std::unordered_map<u64, u64>> dirtyAt;
+  std::vector<std::deque<std::pair<u64, u64>>> dirtyQ;
+  u64 dirtySeq = 0;
 
   u64 atomBase() const { return c.slices; }
   u64 chanBase() const { return 2 * c.slices; }
@@ -85,6 +90,21 @@ struct L2Mem {
     chanTurn.resize(c.channels);
     chanArmed.assign(c.channels, false);
     sliceSectors.assign(c.slices, 0);
+    if (c.dirtyLines == 0) return;
+    // The lines an earlier launch left dirty, oldest use first.
+    dirtyAt.resize(c.slices);
+    dirtyQ.resize(c.slices);
+    for (u64 s = 0; s < c.slices; ++s) {
+      std::vector<std::pair<u64, u64>> d;
+      for (auto& ws : l2[s].set)
+        for (auto& w : ws)
+          if (w.dirty != 0) d.push_back({w.used, w.line});
+      std::sort(d.begin(), d.end());
+      for (auto& [u, l] : d) {
+        dirtyAt[s][l] = dirtySeq;
+        dirtyQ[s].push_back({l, dirtySeq++});
+      }
+    }
   }
 
   MemCounters countersNow() const {
@@ -185,9 +205,28 @@ struct L2Mem {
   }
 
   void fillL2(u64 t, u64 s, u64 line, u64 mask, bool write) {
+    bool wasDirty = c.dirtyLines != 0 && l2[s].dirtyOf(line) != 0;
     u64 vl = 0, vd = 0;
     bool ev = l2[s].fill(line, mask, write, vl, vd);
     writeBack(t, ev, vl, vd);
+    if (c.dirtyLines == 0) return;
+    // A dirty line evicted went back with its eviction; a line newly dirty joins the slice's order; past the cap, the
+    // oldest still dirty goes back now and stays, clean.
+    if (ev && vd != 0) dirtyAt[s].erase(vl);
+    if (write && !wasDirty) {
+      dirtyAt[s][line] = dirtySeq;
+      dirtyQ[s].push_back({line, dirtySeq++});
+    }
+    while (dirtyAt[s].size() > c.dirtyLines && !dirtyQ[s].empty()) {
+      auto [l, q] = dirtyQ[s].front();
+      dirtyQ[s].pop_front();
+      auto it = dirtyAt[s].find(l);
+      if (it == dirtyAt[s].end() || it->second != q) continue;
+      u64 d = l2[s].dirtyOf(l);
+      l2[s].clean(l);
+      dirtyAt[s].erase(it);
+      writeBack(t, true, l, d);
+    }
   }
 
   static constexpr u64 queuedFill = 1000000000000000ull;
@@ -310,6 +349,8 @@ struct L2Mem {
     u64 n = popcount(x.sectors);
     u64 bytes = n * c.sectorBytes;
     u64 cost = x.op == Op::ld ? bytes : (bytes * c.sliceRead + c.sliceWrite - 1) / std::max<u64>(c.sliceWrite, 1);
+    if (x.op == Op::st && c.writeMissBytes != 0)
+      cost += popcount(x.sectors ^ l2[x.slice].present(x.line, x.sectors)) * c.writeMissBytes;
     u64 missing = x.op == Op::ld ? x.sectors ^ l2[x.slice].present(x.line, x.sectors) : 0;
     u64 mb = popcount(missing) * c.sectorBytes;
     u64 sLast = take(x.slice, t, cost > mb ? cost - mb : 0).second;
