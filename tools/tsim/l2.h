@@ -44,6 +44,7 @@ struct L2Mem {
     std::vector<u64> waiting;
   };
   std::unordered_map<u64, CopyFill> copyFill;  // (copy slice, line)
+  std::unordered_map<u64, u64> farWriteOut;     // per line, the latest write's last cycle on the far link
   std::vector<L2Txn> txns;
   std::vector<u64> freeTxns;
   Heap<L2Ev> events;
@@ -161,7 +162,16 @@ struct L2Mem {
     L2Ev e;
     e.kind = L2Ev::slice; e.id = id;
     if (far && x.copy < 0) {
+      // Behind the writes to the line still on the far link (`NV.Core.L2Mem.enterStage`).
+      auto wo = farWriteOut.find(x.line);
+      t = std::max(t, wo != farWriteOut.end() ? wo->second : 0);
       u64 last = take(farBase(), t, x.bytes).second;
+      if (x.op != Op::ld) {
+        if (farWriteOut.size() >= 4096)
+          for (auto it = farWriteOut.begin(); it != farWriteOut.end();)
+            it = it->second > t ? std::next(it) : farWriteOut.erase(it);
+        farWriteOut[x.line] = last;
+      }
       counters.l2FarSectors += popcount(x.sectors);
       push(last + c.out[1], e);
     } else push(t + c.out[0], e);

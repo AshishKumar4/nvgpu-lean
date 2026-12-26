@@ -146,6 +146,8 @@ structure L2Mem where
   dram : Array DramRead := #[]
   freeDram : Array Nat := #[]
   dramOf : Std.HashMap (Nat × Nat) Nat := {}
+  /-- Per line, the last cycle of the latest write's data on the far link (`enterStage`). -/
+  farWriteOut : Std.HashMap Nat Nat := {}
   /-- Per `(channel, SM)`, the SM's queued reads in order; per channel, the SMs with reads queued,
   in turn; whether the channel's next start is scheduled. -/
   chanQ : Std.HashMap (Nat × Nat) (Std.Queue Nat) := {}
@@ -277,7 +279,16 @@ private def enterStage (m : L2Mem) (t sm : Nat) (x : LineReq) : L2Mem :=
   let far := x.slice * c.partitions / c.slices != c.nearPartition[sm]!
   let (m, id) := m.allocTxn { sm, x, far }
   if far && x.copy.isNone then
+    -- A request to a line crosses behind the writes to it still on the link: a read moves no data
+    -- there, so the port alone would let it pass a write and perform at the slice first, ahead of its
+    -- own thread's store (Rime's diagonal walk on a B300: a lane's checkpoint stored and read back
+    -- ~470 requests later, the read refused as overtaking the store, `Flat.deliverAt`; the SM's own
+    -- port keeps the same order, `SmMem.writeOut`).
+    let t := max t (m.farWriteOut.getD x.line 0)
     let (_, last, m) := m.take .farOut t x.bytes
+    let m := if !x.req.op.writes then m else
+      let wo := if m.farWriteOut.size < 4096 then m.farWriteOut else m.farWriteOut.filter fun _ v => v > t
+      { m with farWriteOut := wo.insert x.line last }
     let m := { m with counters := { m.counters with l2FarSectors := m.counters.l2FarSectors + popcount x.sectors } }
     m.push (last + c.out[1]!) (.slice id)
   else m.push (t + c.out[0]!) (.slice id)

@@ -132,6 +132,18 @@ def tests : Except String T := do
     t := t.check "far reads of a line in flight cross once" (m.counters.l2FarSectors - crossed == 1 &&
       ds[1]!.resp == #[5] && ds[1]!.at_ - 7001 > mem.l2NearHitLatency.value)
       s!"{m.counters.l2FarSectors - crossed} sectors crossed; the second answered after {ds[1]!.at_ - 7001}"
+  -- The far link busy with other SMs' stores (of SM 0's partition, to far lines): SM 0's store to a far
+  -- line, then its load of the word behind it, which moves no data over the link; the load still
+  -- crosses behind the store and reads it (Rime's diagonal walk on a B300).
+  let peers := (List.range p.sms.value).filter fun s => s != 0 && cfg.nearPartition[s]! == cfg.nearPartition[0]!
+  let jam := (peers.take 64).flatMap fun s => (List.range 8).map fun i =>
+    (8000, origin s, req .global .st (lanes fun l => g (lineIn false (600 + 64 * (8 * s + i))) + 4 * l.toUInt64)
+      (data := Array.replicate 32 1))
+  let farD := g (lineIn false 500)
+  let (_, ds) ← runAll fresh (jam ++ [(8001, origin, req .global .st [some farD] (data := #[11])),
+                                      (8002, origin, req .global .ld [some farD] (hint := #[".cg"]))])
+  t := t.check "a far load behind its thread's store on a busy link reads the store" (ds.back!.resp == #[11])
+    s!"{ds.back!.resp}"
   -- A slice serves hits under misses: an L2 hit behind 256 line misses to its slice (other SMs')
   -- is answered as on an idle slice, while the misses wait for DRAM.
   let hitLine := lineIn true 900
