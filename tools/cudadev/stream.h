@@ -507,9 +507,13 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
 // Gang launches: a kernel that may wait on another device (`CUfunc_st.sys`: a load or atomic at system scope, a peer's
 // flag polled in its memory) launched on several devices runs as one launch with the others (`nvgpu_launch_gang`), so
 // that each sees the others' stores while it waits: launches run one at a time otherwise (the device lock), and the
-// first would wait forever for a kernel that cannot start. A launch waits, with no limit, for the same kernel and shape
-// on every other device with a live context (a process on one device never waits); the launch that completes the set
-// runs them all, and the others take its result. A peer that never comes is a deadlock, as on the hardware: every
+// first would wait forever for a kernel that cannot start. Its peers are the devices it can reach (`peerMask`): those
+// whose memory a parameter points into, or a word of a small allocation on its own device that a parameter points to
+// (a table of the peers' addresses, as Rime's ragged all-to-all passes them). A launch reaching no other device runs
+// alone. Otherwise it waits, with no limit, for a launch on each device its peers reach in turn (two groups of devices
+// that do not reach each other are two gangs, though they run the same kernel); the launch that completes the set runs
+// them all, and the others take its result. A gang's launches must be one kernel at one shape (the engine runs them
+// with the first's code), or each fails, saying so. A peer that never comes is a deadlock, as on the hardware: every
 // 10 s the wait names the devices it waits for, and with NVGPU_LEAN_GANG_MS=N the launch fails after N milliseconds,
 // naming them. NVGPU_LEAN_GANG=0: no gangs.
 // A launch waiting for its gang, on device `gpu`: the device its stream's worker runs it on (`gcur`), not `Op.gpu`,
@@ -517,6 +521,7 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
 typedef struct GangSlot {
   Op *o;
   int gpu, taken, done;
+  unsigned peers;  // the devices it reaches beside its own (`peerMask`)
   CUresult r;
 } GangSlot;
 static pthread_mutex_t gangLock = PTHREAD_MUTEX_INITIALIZER;
@@ -528,7 +533,39 @@ static int gangOn(void) {
   return !(s && !strcmp(s, "0"));
 }
 
-// The same kernel (by name: each device loads its own module) and shape: one gang, run with the first's code.
+// The largest allocation whose words `peerMask` reads for peers' addresses.
+enum { PEER_TABLE_BYTES = 64 << 10 };
+
+static void reach(unsigned *m, int dev, uint64_t v) {
+  int g = gpuAt((CUdeviceptr)v);
+  if (g >= 0 && g != dev) *m |= 1u << g;
+}
+
+// The devices other than `dev` launch `o` reaches: those whose memory a parameter's word points into, and those a word
+// of a small allocation on `dev` points into, where a parameter points to it.
+static unsigned peerMask(const Op *o, int dev) {
+  unsigned m = 0;
+  for (uint32_t i = 0; i + 8 <= o->paramBytes; i += 8) {
+    uint64_t v;
+    memcpy(&v, o->params + i, 8);
+    if (gpuAt((CUdeviceptr)v) != dev) {
+      reach(&m, dev, v);
+      continue;
+    }
+    pthread_mutex_lock(&lock);
+    Alloc *a = findAlloc((CUdeviceptr)v);
+    size_t n = a && !a->reserved && a->size <= PEER_TABLE_BYTES ? (size_t)(a->base + a->size - v) & ~(size_t)7 : 0;
+    pthread_mutex_unlock(&lock);
+    if (n == 0) continue;
+    uint64_t *w = malloc(n);
+    if (w && devRead(w, (CUdeviceptr)v, n) == CUDA_SUCCESS)
+      for (size_t k = 0; k < n / 8; k++) reach(&m, dev, w[k]);
+    free(w);
+  }
+  return m;
+}
+
+// The same kernel (by name: each device loads its own module) and shape: what one gang must be.
 static int sameLaunch(const Op *a, const Op *b) {
   return !strcmp(a->f->name, b->f->name) && a->smem == b->smem && a->paramBytes == b->paramBytes &&
          a->programmatic == b->programmatic && !memcmp(a->grid, b->grid, sizeof a->grid) &&
@@ -550,7 +587,9 @@ static int passed(const struct timespec *t) {
 
 static CUresult runGang(Op *o) {
   const int dev = gcur;
-  GangSlot me = {o, dev, 0, 0, CUDA_SUCCESS};
+  const unsigned reached = peerMask(o, dev);
+  if (reached == 0) return runKernelWith(o, NULL, NULL, 0);
+  GangSlot me = {o, dev, 0, 0, reached, CUDA_SUCCESS};
   const char *limit = getenv("NVGPU_LEAN_GANG_MS");
   const long ms = limit && *limit ? atol(limit) : 0;
   struct timespec deadline, say;
@@ -567,15 +606,43 @@ static CUresult runGang(Op *o) {
       pthread_mutex_unlock(&gangLock);
       return me.r;
     }
+    // The devices the gang spans: this one, those it reaches, and those their waiting launches reach in turn.
+    unsigned span = (1u << dev) | me.peers;
+    for (unsigned seen = 0; seen != span;) {
+      seen = span;
+      for (int d = 0; d < ngpus; d++)
+        if ((span >> d & 1) && d != dev && gangSlots[d] && !gangSlots[d]->taken) span |= gangSlots[d]->peers;
+    }
     GangSlot *set[MAX_GPUS];
-    int n = 0, want = 1;
+    int n = 0, want = 1, differs = 0;
     char missing[4 * MAX_GPUS] = "";
     set[n++] = &me;
     for (int d = 0; d < ngpus; d++) {
-      if (d == dev || gpus[d].primary.refs <= 0) continue;
+      if (d == dev || !(span >> d & 1)) continue;
       want++;
-      if (gangSlots[d] && !gangSlots[d]->taken && sameLaunch(gangSlots[d]->o, o)) set[n++] = gangSlots[d];
-      else snprintf(missing + strlen(missing), sizeof missing - strlen(missing), " %d", d);
+      if (gangSlots[d] && !gangSlots[d]->taken) {
+        set[n++] = gangSlots[d];
+        differs = differs || !sameLaunch(gangSlots[d]->o, o);
+      } else snprintf(missing + strlen(missing), sizeof missing - strlen(missing), " %d", d);
+    }
+    if (n == want && differs) {
+      // Launches that reach each other but are not one kernel at one shape: the engine cannot run them as one.
+      for (int i = 0; i < n; i++) {
+        set[i]->taken = 1;
+        gangSlots[set[i]->gpu] = NULL;
+      }
+      for (int i = 1; i < n; i++) {
+        set[i]->r = CUDA_ERROR_LAUNCH_FAILED;
+        set[i]->done = 1;
+      }
+      pthread_cond_broadcast(&gangCv);
+      pthread_mutex_unlock(&gangLock);
+      pthread_mutex_lock(&lock);
+      note("%s on device %d: the launches on the devices it reaches are not all of it at its shape, as a gang's must be",
+           o->f->name, dev);
+      if (!getenv("NVGPU_LEAN_VERBOSE")) fprintf(stderr, "nvgpu-lean: %s\n", lastError);
+      pthread_mutex_unlock(&lock);
+      return CUDA_ERROR_LAUNCH_FAILED;
     }
     if (n == want) {
       Op *peers[MAX_GPUS];

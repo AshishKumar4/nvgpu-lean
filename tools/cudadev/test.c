@@ -530,6 +530,105 @@ static void gangChecks(void) {
   }
 }
 
+// Gangs as the devices a launch reaches make them (stream.h's `peerMask`), on four devices with every context live:
+// `toss` stores its turn at system scope to the address word 0 of its table holds (a table on its own device, as
+// Rime's ragged all-to-all passes its peers) and waits for its own word. Two devices meet while the other two sit idle;
+// two pairs meet at once, the same kernel in two gangs; a ring of all four meets; and the pairs again through graphs.
+static void gangGroupChecks(void) {
+  static const char *tossPtx =
+    ".version 8.0\n.target sm_80\n.address_size 64\n"
+    ".visible .entry toss(.param .u64 mine, .param .u64 table, .param .u64 turn) {\n"
+    "  .reg .pred %p;\n  .reg .b64 %mine, %table, %theirs, %turn, %got;\n"
+    "  ld.param.u64 %mine, [mine];\n  cvta.to.global.u64 %mine, %mine;\n"
+    "  ld.param.u64 %table, [table];\n  cvta.to.global.u64 %table, %table;\n"
+    "  ld.global.u64 %theirs, [%table];\n  ld.param.u64 %turn, [turn];\n"
+    "  st.release.sys.global.u64 [%theirs], %turn;\n"
+    "WAIT:\n  ld.acquire.sys.global.u64 %got, [%mine];\n  setp.lt.u64 %p, %got, %turn;\n  @%p bra WAIT;\n"
+    "  st.global.u64 [%mine+8], %got;\n  ret;\n}\n";
+  enum { D = 4 };
+  int n;
+  CK(cuDeviceGetCount(&n));
+  check("a mesh of four devices", n >= D);
+  if (n < D) return;
+  CUcontext ctx[D];
+  CUfunction fn[D];
+  CUmodule mod[D];
+  CUstream stream[D];
+  CUdeviceptr word[D], table[D];
+  for (int d = 0; d < D; d++) {
+    CUdevice dev;
+    CK(cuDeviceGet(&dev, d));
+    CK(cuDevicePrimaryCtxRetain(&ctx[d], dev));
+  }
+  for (int d = 0; d < D; d++) {
+    CK(cuCtxSetCurrent(ctx[d]));
+    for (int e = 0; e < D; e++)
+      if (e != d) CK(cuCtxEnablePeerAccess(ctx[e], 0));
+    CK(cuModuleLoadData(&mod[d], tossPtx));
+    CK(cuModuleGetFunction(&fn[d], mod[d], "toss"));
+    CK(cuStreamCreate(&stream[d], CU_STREAM_NON_BLOCKING));
+    CK(cuMemAlloc(&word[d], 16));
+    CK(cuMemsetD8(word[d], 0, 16));
+    CK(cuMemAlloc(&table[d], 8));
+    CK(cuCtxSynchronize());
+  }
+  // Each device of `devs` tosses `turn` to `next[d]`'s word and waits for its own; whether every one heard it.
+  unsigned long long turn = 0;
+  CUdeviceptr word_[D];
+  memcpy(word_, word, sizeof word_);
+  #define TOSS(name, k, devs, next, graphs) do { \
+    turn++; \
+    for (int i = 0; i < (k); i++) { \
+      int d = (devs)[i]; \
+      CK(cuCtxSetCurrent(ctx[d])); \
+      CK(cuMemcpyHtoD(table[d], &word_[(next)[d]], 8)); \
+    } \
+    CUgraphExec ex[D]; \
+    for (int i = 0; i < (k); i++) { \
+      int d = (devs)[i]; \
+      CUdeviceptr mine = word[d], tab = table[d]; \
+      void *args[] = {&mine, &tab, &turn}; \
+      CK(cuCtxSetCurrent(ctx[d])); \
+      if (graphs) { \
+        CUgraph g; \
+        CK(cuStreamBeginCapture(stream[d], CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)); \
+        CK(cuLaunchKernel(fn[d], 1, 1, 1, 1, 1, 1, 0, stream[d], args, NULL)); \
+        CK(cuStreamEndCapture(stream[d], &g)); \
+        CK(cuGraphInstantiateWithFlags(&ex[d], g, 0)); \
+        CK(cuGraphDestroy(g)); \
+      } else CK(cuLaunchKernel(fn[d], 1, 1, 1, 1, 1, 1, 0, stream[d], args, NULL)); \
+    } \
+    if (graphs) \
+      for (int i = 0; i < (k); i++) { CK(cuCtxSetCurrent(ctx[(devs)[i]])); CK(cuGraphLaunch(ex[(devs)[i]], stream[(devs)[i]])); } \
+    int ok_ = 1; \
+    for (int i = 0; i < (k); i++) { \
+      int d = (devs)[i]; \
+      unsigned long long heard[2]; \
+      CK(cuCtxSetCurrent(ctx[d])); \
+      CK(cuStreamSynchronize(stream[d])); \
+      CK(cuMemcpyDtoH(heard, word[d], sizeof heard)); \
+      ok_ = ok_ && heard[0] == turn && heard[1] == turn; \
+      if (graphs) CK(cuGraphExecDestroy(ex[d])); \
+    } \
+    check(name, ok_); \
+  } while (0)
+  const int pair01[] = {0, 1}, all[] = {0, 1, 2, 3};
+  const int swap[] = {1, 0, 3, 2}, ring[] = {1, 2, 3, 0};
+  TOSS("two of four devices meet, the other two idle", 2, pair01, swap, 0);
+  TOSS("two pairs of devices meet at once, the same kernel in two gangs", 4, all, swap, 0);
+  TOSS("a ring of four devices meets", 4, all, ring, 0);
+  TOSS("two pairs of devices meet through graphs", 4, all, swap, 1);
+  TOSS("two of four devices meet through graphs, the other two idle", 2, pair01, swap, 1);
+  #undef TOSS
+  for (int d = 0; d < D; d++) {
+    CK(cuCtxSetCurrent(ctx[d]));
+    CK(cuMemFree(word[d]));
+    CK(cuMemFree(table[d]));
+    CK(cuStreamDestroy(stream[d]));
+    CK(cuModuleUnload(mod[d]));
+  }
+}
+
 // A CUDA array read through a texture object and written through a surface object: an 8 × 4
 // array of floats (row y, column x holds 10y + x) copied in with cuMemcpy2D; each thread (x, y)
 // fetches texel (x − 1, y), clamped at the left edge, and writes x + 100y to a second array through
@@ -1848,6 +1947,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "legacy")) legacySubmissionChecks();
     else if (!strcmp(argv[1], "peer")) peerChecks();
     else if (!strcmp(argv[1], "gang")) gangChecks();
+    else if (!strcmp(argv[1], "gangs")) gangGroupChecks();
     else if (!strcmp(argv[1], "managed")) {
       CUcontext c0;
       CUdevice d0;

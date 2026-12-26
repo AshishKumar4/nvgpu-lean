@@ -320,7 +320,7 @@ def kernelAttr (d : Device) (k what : UInt32) : UInt64 :=
     | 3 => cz.toUInt64
     | 4 => kn.sm.toUInt64
     -- Whether it may wait on another device: a load or atomic at system scope (`.SYS`), as a flag a peer stores
-    -- to its memory is polled (`tools/cudadev` gathers its launches on several devices into a gang).
+    -- to its memory is polled (`tools/cudadev` gathers its launches on the devices they reach into a gang).
     | 5 => if kn.code.any (fun i => i.mods.contains "SYS" && (i.opcode.startsWith "LD" || i.opcode.startsWith "ATOM"))
            then 1 else 0
     | _ => 0
