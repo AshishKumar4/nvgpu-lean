@@ -1,0 +1,23 @@
+{
+  "name": "2cta_256x256x768",
+  "symbol": "rime_gemm_s4_e2m1_f32_plain_nvfp4_persist_sm_103a",
+  "target_sm": "sm_103a",
+  "m": 256,
+  "n": 256,
+  "k": 768,
+  "k_bytes": 384,
+  "k_blocks": 48,
+  "tile": [256, 256, 256],
+  "stages": 5,
+  "grid": [148, 1, 1],
+  "block": [256, 1, 1],
+  "cluster": [2, 1, 1],
+  "smem_bytes": 199680,
+  "tmem_columns": 512,
+  "tma_a": {"rank": 2, "global_dim": [384, 256], "box_dim": [128, 128], "elem_bytes": 1, "swizzle": "B128"},
+  "tma_b": {"rank": 2, "global_dim": [384, 256], "box_dim": [128, 128], "elem_bytes": 1, "swizzle": "B128"},
+  "params_order": ["tmap_a", "tmap_b", "p_sfa", "p_sfb", "p_out", "p_m", "p_n", "p_k"],
+  "scales_layout": "untiled row-major [M, K/16] and [N, K/16] UE4M3FN bytes",
+  "out_dtype": "f32",
+  "out_bytes": 262144
+}

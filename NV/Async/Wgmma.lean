@@ -60,6 +60,8 @@ structure Desc where
   baseOffset : Nat
   /-- `none`, `b128`, `b64` or `b32`; tcgen05's also `b128Atom32` (`Tcgen05.sdesc`). -/
   swizzle : Swizzle
+  /-- tcgen05's leading dimension an absolute address (`lbo`), not an offset (`Tcgen05.sdesc`, bit 52). -/
+  absLbo : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 def field (d : UInt64) (lo width : Nat) : Nat := (d >>> lo.toUInt64).toNat % 2 ^ width

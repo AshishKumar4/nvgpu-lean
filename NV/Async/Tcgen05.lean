@@ -100,6 +100,9 @@ structure IDesc where
   m : Nat
   /-- `.ws`'s maximum shift (bits 30–31). -/
   maxShift : Nat
+  /-- A packed FP4 kind's K of 96 (bit 31 set, bit 3 clear; `sm_103a`), not 64 (§9.7.18.4.2, Table 53; Target ISA
+  Note of §9.7.18.2.1). -/
+  k96 : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 def IDesc.decode (d : Nat) : IDesc :=
@@ -163,24 +166,33 @@ structure ScaleForm where
   deriving Inhabited
 
 /-- The instruction descriptor of a block-scaled kind (Tables 52–53) with `vec` scale factors a
-row: `IDesc`, D in F32, and the scaling. Not modelled, and a fault: A's scale factors in 128
-lanes (sm_107f), K other than the dense 32 (`mxf8f6f4`) or 64, UE5M3 scale factors. -/
+row at K of 64 (32 under `mxf8f6f4`): `IDesc`, D in F32, and the scaling. A packed FP4 kind's K of 96
+(`sm_103a`: the descriptor's K code 1, bit 31) has half as many again, six a row under `.block16` and three
+under `.block32` (§9.7.18.10.7.2.4–5), from `SFA_ID`/`SFB_ID` on through two words of tensor memory
+(`sfaByte2`). Not modelled, and a fault: A's scale factors in 128 lanes (sm_107f), K other than these,
+UE5M3 scale factors. -/
 def IDesc.decodeScaled (k : Kind) (vec d : Nat) : Except String (IDesc × ScaleForm) := do
   let f (lo w : Nat) : Nat := (d >>> lo) % 2 ^ w
   if f 26 1 == 1 then throw "tcgen05.mma: A's scale factors in 128 lanes (sm_107f) are not modelled"
-  if f 31 1 == 1 || (k != .mxf8f6f4 && f 3 1 == 1) then throw "tcgen05.mma: this K is not modelled"
+  let k96 := k.packed && f 31 1 == 1 && f 3 1 == 0
+  if (f 31 1 == 1 && !k96) || (k != .mxf8f6f4 && f 3 1 == 1) then throw "tcgen05.mma: this K is not modelled"
+  let vec := if k96 then vec * 3 / 2 else vec
   let format ← match k, (if k == .mxf8f6f4 then f 23 1 else f 23 2) with
     | .mxf4nvf4, 0 => pure Format.ue4m3
     | _, 1 => pure Format.ue8m0
     | _, c => throw s!"tcgen05.mma: scale-factor type {c} under .kind::{repr k}"
   let (idA, idB) := (f 29 2, f 4 2)
-  unless (idA + vec ≤ 4 && idB + vec ≤ 4 && idA % vec == 0 && idB % vec == 0) do
+  -- At K of 96, six factors from byte 0 or 2 of a word on (the "4-byte aligned sub-column"'s two IDs,
+  -- Figures 251–252 and 270–271), three from byte 0 or 1 (inferred).
+  let idOk (id : Nat) : Bool :=
+    if k96 then (if vec == 6 then id % 2 == 0 else id ≤ 1) else id + vec ≤ 4 && id % vec == 0
+  unless idOk idA && idOk idB do
     throw s!"tcgen05.mma: scale-factor IDs {idA} and {idB} with {vec} factors a row"
   let idesc : IDesc :=
     { sparse := f 2 1 == 1, saturate := false, dtype := 1, atype := f 7 3,
       btype := if k == .mxf8f6f4 then f 10 3 else f 10 2,
       negA := f 13 1 == 1, negB := f 14 1 == 1, transA := f 15 1 == 1, transB := f 16 1 == 1,
-      n := f 17 6 <<< 3, m := f 27 2 <<< 7, maxShift := 0 }
+      n := f 17 6 <<< 3, m := f 27 2 <<< 7, maxShift := 0, k96 }
   return (idesc, { format, vec, idA, idB })
 
 /-- A shared-memory matrix descriptor (Table 49). -/
@@ -188,7 +200,13 @@ def sdesc (d : UInt64) : Except String Desc := do
   -- Bits 46–48 are "fixed constant 0b001" (PTX ISA 9.5 §9.7.18.4.1); the hardware takes 0 as 1
   -- (inferred).
   if field d 46 3 > 1 then throw s!"tcgen05: descriptor version {field d 46 3}, not 0b001"
-  if field d 52 1 != 0 then throw "tcgen05: absolute leading-dimension addresses (sm_103a) are not modelled"
+  -- Bit 52: the leading dimension an absolute address (§9.7.18.3.1.2, `sm_103a`), where a K of 48 bytes
+  -- (96 packed FP4 elements) from a row's start would cross its 128 bytes: the rest of the row's K from that
+  -- address on (`Tcgen05.Inst.op`). Only 128-byte swizzling, K-major, base offset 0 (§9.7.18.3.1.2.1).
+  if field d 52 1 != 0 then
+    if field d 61 3 != 2 || field d 49 3 != 0 then
+      throw "tcgen05: an absolute leading-dimension address with other than 128-byte swizzling or a base offset"
+    return { Desc.decode d with absLbo := true }
   -- Bits 61–63 the swizzling mode: 0 none, 1 128-byte with 32-byte atomicity, 2 128-byte, 4 64-byte,
   -- 6 32-byte (`Desc.decode` reads the last three from bits 62–63); 3, 5 and 7 are invalid.
   match field d 61 3 with
@@ -304,6 +322,13 @@ each quarter reads its own copy: so on the B200. -/
 def sfaByte (a r : Nat) : Nat := byteAt (laneOf a + r) (colOf a + r / 32)
 def sfbByte (b r n : Nat) : Nat := byteAt (laneOf b + 32 * (r / 32) + n % 32) (colOf b + n / 32)
 
+/-- At K of 96 a row's or column's six factors run past its word into the next quartet of columns: A's
+four columns on, B's as many as its factors take (four a 128 columns of N), the same lane (GemmNeon's
+`sm_103a` emitter, `machine/numbers.rs:scale_of`; Figures 251–252, 270–275). -/
+def sfaByte2 (a r : Nat) : Nat := byteAt (laneOf a + r) (colOf a + 4 + r / 32)
+def sfbByte2 (b r n N : Nat) : Nat :=
+  byteAt (laneOf b + 32 * (r / 32) + n % 32) (colOf b + 4 * ((N + 127) / 128) + n / 32)
+
 /-- The SASS front end's `.sharedCluster` address of offset `a` of the CTA of cluster rank `rank`:
 the rank in bits 24 and up (`NV.SASS.sharedAt`). -/
 def rankAddr (rank a : Nat) : UInt64 := (rank * 2 ^ 24 + a % 2 ^ 24).toUInt64
@@ -360,7 +385,8 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
     else (N % 8 == 0 && 8 ≤ N && N ≤ 32) || N % 16 == 0
   unless nOk && N ≤ 256 do throw s!"tcgen05.mma: N = {N} for M = {M}"
   -- K: A's elements a row; B's rows, twice as many when A is sparse.
-  let K := if x.kind.packed then 64 else ta.k
+  let K := if x.kind.packed then (if idc.k96 then 96 else 64) else ta.k
+  if idc.k96 && (idc.transA || idc.transB) then throw "tcgen05.mma: a K of 96 is K-major only"
   let KB := if idc.sparse then 2 * K else K
   let sub (t : InType) : Bool := t.width < 8
   if (sub ta && idc.transA) || (sub tb && idc.transB) then throw "tcgen05.mma: MN-major FP6 and FP4 operands are not modelled"
@@ -390,8 +416,15 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
   let half (n i : Nat) : Nat × Nat :=
     if x.pair.isSome && i ≥ n / 2 then (peerShared, i - n / 2) else (0, i)
   -- The shared address of element `k` of row `mn`: an FP6 or FP4 element's chunk.
+  -- With an absolute leading-dimension address (`sdesc`), the bytes of a row's K past its 128 come from that
+  -- address on.
   let at_ (d : Desc) (t : InType) (kMajor : Bool) (mn k : Nat) : Nat :=
-    if sub t then d.addrOf .u8 true mn (16 * (k / perChunk)) else d.addrOf t kMajor mn k
+    if sub t then
+      let b := 16 * (k / perChunk)
+      let x := d.start % 128
+      if d.absLbo && x + b ≥ 128 then { d with start := d.lbo, absLbo := false }.addrOf .u8 true mn (x + b - 128)
+      else d.addrOf .u8 true mn b
+    else d.addrOf t kMajor mn k
   let aAddrs := match x.a with
     | .smem d => (Array.range M).flatMap fun r => (Array.range K).map fun k =>
         let (o, r) := half M r; o + at_ d ta (!idc.transA) r k
@@ -449,9 +482,13 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
     | some (_, peer) => if r ≥ 128 then peerByte peer b else b
     | none => b
   let quarters := (Array.range (M / 32)).map (32 * ·)
+  -- At K of 96, the second words too (`sfaByte2`).
+  let twoWords := x.scales.any fun sc => sc.form.idA + sc.form.vec > 4 || sc.form.idB + sc.form.vec > 4
   let sT : Array Nat := match x.scales with
     | some sc => chunks ((Array.range M).map (fun r => ctaByte r (sfaByte sc.a (r % 128))) ++
-        quarters.flatMap fun r => (Array.range N).map fun n => ctaByte r (sfbByte sc.b (r % 128) n))
+        quarters.flatMap (fun r => (Array.range N).map fun n => ctaByte r (sfbByte sc.b (r % 128) n)) ++
+        (if twoWords then (Array.range M).map (fun r => ctaByte r (sfaByte2 sc.a (r % 128))) ++
+          quarters.flatMap fun r => (Array.range N).map fun n => ctaByte r (sfbByte2 sc.b (r % 128) n N) else #[]))
     | none => #[]
   -- A pair's shared loads name a CTA through the front end's cluster window (`cluster`).
   let sLoads := match x.pair with
@@ -502,10 +539,14 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
         let byte (b j : Nat) : Nat := ((simg.getD (b / 16 * 16) #[0, 0, 0, 0])[(b % 16) / 4]!.toNat >>> (8 * j)) % 256
         let sF := sc.form.format
         -- Row `r`'s factors, and column `n`'s as the rows of `r`'s lane quarter see them.
+        -- Byte `i` of a row's factors: of its word, or past it (`i ≥ 4`, K of 96) of the next quartet's.
         let fa (r : Nat) : Array Nat := (Array.range sc.form.vec).map fun j =>
-          byte (ctaByte r (sfaByte sc.a (r % 128))) (sc.form.idA + j)
+          let i := sc.form.idA + j
+          if i < 4 then byte (ctaByte r (sfaByte sc.a (r % 128))) i else byte (ctaByte r (sfaByte2 sc.a (r % 128))) (i - 4)
         let fb (r n : Nat) : Array Nat := (Array.range sc.form.vec).map fun j =>
-          byte (ctaByte r (sfbByte sc.b (r % 128) n)) (sc.form.idB + j)
+          let i := sc.form.idB + j
+          if i < 4 then byte (ctaByte r (sfbByte sc.b (r % 128) n)) i
+          else byte (ctaByte r (sfbByte2 sc.b (r % 128) n N)) (i - 4)
         let blk := K / sc.form.vec
         if x.kind.packed then
           let kd : Scaled.Kind := { scaleBlock := blk, nvfp4 := sF == Format.ue4m3 }
