@@ -4,6 +4,7 @@
 // (one warp each) and four warps on one sub-partition (warps 0, 4, 8 and 12 of 16), where the warps' accesses meet
 // in the sub-partition's path and its rate shows. Each line: the kind (LDS.32, LDS.64, LDS.128, STS.32, STS.64),
 // the case, N, and the median over warps and 9 launches of the cycles from the first clock read to the second.
+// ldsm4: ldmatrix .x4 (LDSM.16.M88.4), four 8x8 b16 matrices a warp, each lane naming one 16-byte row.
 #include "common.cuh"
 
 template <int N, int K>
@@ -13,7 +14,7 @@ __global__ void mioq(u64* r, int active) {
   for (int i = tid; i < 4096; i += blockDim.x) table[i] = i;
   __syncthreads();
   if (!((active >> warp) & 1)) return;
-  constexpr int bytes = K == 1 || K == 4 ? 8 : K == 2 ? 16 : 4;
+  constexpr int bytes = K == 1 || K == 4 ? 8 : K == 2 || K == 5 ? 16 : 4;
   // Each access a contiguous span of the warp's lanes, at its own place (N * 32 * bytes fits the table for N <= 32
   // at 16 bytes).
   const unsigned base = smem_addr(table) + lane * bytes;
@@ -36,6 +37,12 @@ __global__ void mioq(u64* r, int active) {
     }
     if constexpr (K == 3) { asm volatile("st.shared.u32 [%0], %1;" :: "r"(a), "r"(a) : "memory"); v[i] = 0; }
     if constexpr (K == 4) { asm volatile("st.shared.v2.u32 [%0], {%1, %2};" :: "r"(a), "r"(a), "r"(lane) : "memory"); v[i] = 0; }
+    if constexpr (K == 5) {
+      unsigned x, y, z, w;
+      asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0, %1, %2, %3}, [%4];"
+                   : "=r"(x), "=r"(y), "=r"(z), "=r"(w) : "r"(a) : "memory");
+      v[i] = x ^ y ^ z ^ w;
+    }
   }
   asm volatile("mov.u64 %0, %%clock64;" : "=l"(t1) :: "memory");
   unsigned s = 0;
@@ -77,5 +84,6 @@ int main() {
   u64* d;
   CK(cudaMalloc(&d, 64 * sizeof(u64)));
   sweep<0>("lds32", d); sweep<1>("lds64", d); sweep<2>("lds128", d); sweep<3>("sts32", d); sweep<4>("sts64", d);
+  sweep<5>("ldsm4", d);
   return 0;
 }
