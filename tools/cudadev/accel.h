@@ -76,6 +76,42 @@ static int accelRun(const char *what, const char *cmd, const char *log) {  // `w
   return 0;
 }
 
+// `argv` run with its output to `log`, stopped (SIGKILL) once it has run `limitS` seconds (0: no limit) or its resident memory
+// passes `kb` KiB (0: no limit), as this process watches it: 1 if it exited 0; `*why` 1 where stopped for its time, 2
+// for its memory, else 0. What stopped it is this process's own reading, not the program's words for it.
+static int runCapped(char *const argv[], const char *log, int limitS, unsigned long kb, int *why) {
+  *why = 0;
+  const pid_t pid = fork();
+  if (pid < 0) return 0;
+  if (pid == 0) {
+    const int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) dup2(fd, 1), dup2(fd, 2), close(fd);
+    execvp(argv[0], argv);
+    _exit(127);
+  }
+  const double t0 = seconds();
+  char status[64];
+  snprintf(status, sizeof status, "/proc/%d/status", (int)pid);
+  for (;;) {
+    int st = 0;
+    const pid_t r = waitpid(pid, &st, WNOHANG);
+    if (r == pid) return *why == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    if (r < 0) return 0;
+    if (!*why && limitS > 0 && seconds() - t0 >= limitS) *why = 1;
+    if (!*why && kb) {
+      FILE *f = fopen(status, "r");
+      char line[128];
+      unsigned long rss = 0;
+      while (f && fgets(line, sizeof line, f))
+        if (sscanf(line, "VmRSS: %lu kB", &rss) == 1) break;
+      if (f) fclose(f);
+      if (rss > kb) *why = 2;
+    }
+    if (*why) kill(pid, SIGKILL);
+    usleep(50000);
+  }
+}
+
 // The device's bytes [addr, addr + n) as a Lean byte array (the lock held).
 static lean_object *accelRead(CUdeviceptr addr, size_t n) {
   if (n == 0) return lean_alloc_sarray(1, 0, 0);
@@ -380,8 +416,12 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     char kept[700];
     struct stat st;
     snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
-    // A first build's ptxas stopped at its limit: the kernel built optimized, kept under the first build's key
-    // (a later first build of it takes the optimized cubin at once).
+    // A first build's ptxas stopped at a cap: the kernel built optimized, that compile kept under its own key
+    // (`kept` again from the optimizers' flags), and the launch's key marked as holding it (`lifted.cubin.optimized`,
+    // so its optimized build is not queued again). NVGPU_LEAN_ACCEL_OPTIMIZE=0 (never) refuses the kernel instead.
+    const char *never = getenv("NVGPU_LEAN_ACCEL_OPTIMIZE");
+    const int neverOptimize = never && !strcmp(never, "0");
+    int fellBack = 0;
     for (int attempt = 0; stat(kept, &st) != 0; attempt++) {
       // The kernel's PTX first (NVVM, seconds), the assembly (ptxas, up to an hour for a large lifted
       // kernel) kept by the PTX's digest too: a runtime change the kernel does not reach (rt.cuh's
@@ -406,36 +446,54 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
         // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same.
         // A first build's two caps, each on its own: its time (NVGPU_LEAN_ACCEL_FIRST_SECONDS) and its memory
         // (NVGPU_LEAN_ACCEL_FIRST_KB), either 0 for none.
-        const int first = attempt == 0 && !optimized;
+        // The caps watch ptxas itself (`runCapped`: run directly, as nvcc runs it for -cubin, its resident memory
+        // read here), so what stopped it is known, not read from its words; NVGPU_LEAN_ACCEL_NVCC_FLAGS, which are
+        // nvcc's, keep the uncapped nvcc assembly.
+        const int first = attempt == 0 && !optimized && !flags[0];
         const int timed = first && limit > 0;
         const unsigned long kb = first ? firstKB() : 0;
         const int capped = timed || kb > 0;
-        char cap[96] = "", t[48] = "";
-        if (timed) snprintf(t, sizeof t, "timeout -s KILL %d ", limit);
-        if (kb) snprintf(cap, sizeof cap, "ulimit -v %lu && %s", kb, t);
-        else snprintf(cap, sizeof cap, "%s", t);
-        snprintf(cmd, sizeof cmd, "(%s'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx') && mv '%s/ptx.cubin' '%s'",
-                 cap, nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
+        int assembled, why = 0;
         tAt = seconds();
-        int assembled = accelRun(capped || quiet ? NULL : what, cmd, log);
-        tPtxas += seconds() - tAt;
-        if (!assembled && timed && seconds() - tAt >= limit) {
-          if (!quiet) note("assembling lifted kernel %s at -O0 ran past %d s (NVGPU_LEAN_ACCEL_FIRST_SECONDS); building it optimized", name, limit);
-          opt = asmOpt = "";
-          continue;
+        if (capped) {
+          char ptxas[700], arch[64], out[760], in[760];
+          const char *slash = strrchr(nvcc, '/');
+          if (slash) snprintf(ptxas, sizeof ptxas, "%.*s/ptxas", (int)(slash - nvcc), nvcc);
+          else snprintf(ptxas, sizeof ptxas, "ptxas");
+          snprintf(arch, sizeof arch, "-arch=%s", accelArch());
+          snprintf(out, sizeof out, "%s/ptx.cubin", work);
+          snprintf(in, sizeof in, "%s/lifted.ptx", work);
+          char *argv[] = {ptxas, arch, (char *)"-m64", (char *)"-O0", (char *)"--fmad=false", (char *)"-o", out, in, NULL};
+          assembled = runCapped(argv, log, timed ? limit : 0, kb, &why) && rename(out, byPtx) == 0;
+        } else {
+          snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
+                   nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
+          assembled = accelRun(quiet ? NULL : what, cmd, log);
         }
-        // Past its memory: ptxas's own report of it in the log, or the allocator's.
-        if (!assembled && kb) {
-          size_t n = 0;
-          char *out = slurp(log, &n);
-          const int oom = out && (strstr(out, "emory") || strstr(out, "bad_alloc") || strstr(out, "Killed"));
-          free(out);
-          if (oom) {
-            if (!quiet) note("assembling lifted kernel %s at -O0 ran past %lu KiB (NVGPU_LEAN_ACCEL_FIRST_KB); building it optimized", name, kb);
-            opt = asmOpt = "";
-            continue;
+        tPtxas += seconds() - tAt;
+        if (!assembled && why) {
+          char past[96];
+          if (why == 1) snprintf(past, sizeof past, "%d s (NVGPU_LEAN_ACCEL_FIRST_SECONDS)", limit);
+          else snprintf(past, sizeof past, "%lu KiB (NVGPU_LEAN_ACCEL_FIRST_KB)", kb);
+          if (neverOptimize) {
+            if (!quiet) note("assembling lifted kernel %s at -O0 ran past %s; NVGPU_LEAN_ACCEL_OPTIMIZE=0 builds it no other way", name, past);
+            goto done;
           }
+          if (!quiet) note("assembling lifted kernel %s at -O0 ran past %s; building it optimized", name, past);
+          opt = asmOpt = "";
+          fellBack = 1;
+          // The optimized compile's own key, as an optimized build of the same source computes it.
+          uint64_t c2 = fnv(accelArch(), strlen(accelArch()), accelNvccId());
+          c2 = fnv(asmOpt, strlen(asmOpt), fnv(opt, strlen(opt), fnv(flags, strlen(flags), c2)));
+          snprintf(path, sizeof path, "%s/lifted.cu", work);
+          c2 = fnvFile(path, c2);
+          snprintf(path, sizeof path, "%s/mufu_tables.cuh", work);
+          c2 = fnvFile(path, c2);
+          snprintf(path, sizeof path, "%s/rt.cuh", lift);
+          c2 = fnvFile(path, c2);
+          snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c2);
+          continue;
         }
         if (!assembled) {
           if (capped && !quiet) {  // noted here, as accelRun would have: the log's end
@@ -451,9 +509,15 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       snprintf(cmd, sizeof cmd, "cp '%s' '%s/kept.cubin' && mv '%s/kept.cubin' '%s'", byPtx, work, work, kept);
       if (system(cmd) != 0) goto done;
     }
-    // The launch's key names the kept compile (a copy: the cache's directories are removed whole).
+    // The launch's key names the kept compile (a copy: the cache's directories are removed whole), marked where it is
+    // the optimized one.
     snprintf(cmd, sizeof cmd, "cp '%s' '%s/lifted.cubin' && mv '%s/lifted.cubin' '%s'", kept, work, work, cubin);
     ok = system(cmd) == 0;
+    if (ok && fellBack) {
+      snprintf(path, sizeof path, "%s.optimized", cubin);
+      FILE *mark = fopen(path, "w");
+      if (mark) fclose(mark);
+    }
   }
 done:
   if (getenv("NVGPU_LEAN_VERBOSE"))
@@ -722,6 +786,10 @@ static int accelCubin(const char *name, const char *dir, int kid, unsigned threa
     profBuilt += nvgpuProfNow() - t0;
   }
   if (!ok) return 0;
+  // A first build its cap sent to the optimizers (`accelBuild`) holds the optimized cubin: no optimized build queued.
+  char mark[760];
+  snprintf(mark, sizeof mark, "%s.optimized", cubin);
+  if (stat(mark, &st) == 0) optimized = 1;
   pthread_mutex_lock(&buildLock);
   KernelCubin **at = kernelCubinAt(gcur, kid, threads);
   if (!*at && (*at = calloc(1, sizeof **at))) {

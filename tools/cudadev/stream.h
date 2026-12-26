@@ -1044,7 +1044,11 @@ static void *stallWatch(void *arg) {
     int waiting = 0;
     for (struct CUstream_st *s = streams; s && !waiting; s = s->nextStream) waiting = s->head != NULL;
     for (int i = 0; i < RUNNING_MAX && !waiting; i++) waiting = running[i].o != NULL;
+    // Idle time is no stall: the clock starts again from the first work after it.
+    if (!waiting) since = now, told = 0;
+    int report = 0;
     if (waiting && !told && now - since >= limit) {
+      report = 1;
       told = 1;
       fprintf(stderr, "nvgpu-lean: no stream operation has finished in %.0f s; what is waiting:\n", now - since);
       for (int i = 0; i < RUNNING_MAX; i++)
@@ -1068,11 +1072,24 @@ static void *stallWatch(void *arg) {
         fprintf(stderr, "\n");
       }
       fprintf(stderr, "  the device lock held by thread %d\n", lock.__data.__owner);
-      for (int d = 0; d < ngpus; d++)
-        if (gangSlots[d]) fprintf(stderr, "  device %d: a gang launch of %s waits for its peers\n", d, gangSlots[d]->o->f->name);
-      fflush(stderr);
     }
     pthread_mutex_unlock(&workLock);
+    if (report) {
+      // The gang launches waiting, copied under the gang lock (a slot lives on its launch's stack, published and
+      // retired under that lock), printed after it.
+      char names[MAX_GPUS][160];
+      int any[MAX_GPUS] = {0};
+      pthread_mutex_lock(&gangLock);
+      for (int d = 0; d < ngpus && d < MAX_GPUS; d++)
+        if (gangSlots[d] && !gangSlots[d]->taken) {
+          snprintf(names[d], sizeof names[d], "%s", gangSlots[d]->o->f->name);
+          any[d] = 1;
+        }
+      pthread_mutex_unlock(&gangLock);
+      for (int d = 0; d < ngpus && d < MAX_GPUS; d++)
+        if (any[d]) fprintf(stderr, "  device %d: a gang launch of %s waits for its peers\n", d, names[d]);
+      fflush(stderr);
+    }
   }
   return NULL;
 }

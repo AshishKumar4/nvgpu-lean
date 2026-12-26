@@ -898,10 +898,15 @@ static CUresult runGraph(CUgraph g) {
     }
     Op *op = n->op;
     if (!op) continue;
+    // Set and cleared under workLock, which the stall report reads it under: the graph is freed after it is cleared.
     const Op *outer = graphNode;
+    pthread_mutex_lock(&workLock);
     graphNode = op, graphNodeSince = wallNow();
+    pthread_mutex_unlock(&workLock);
     r = runOp(op);
+    pthread_mutex_lock(&workLock);
     graphNode = outer;
+    pthread_mutex_unlock(&workLock);
     if (op->kind == OP_RECORD) finished(CUDA_SUCCESS);
   }
   free(o);
