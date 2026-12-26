@@ -246,6 +246,10 @@ structure SmMem where
   /-- Lines with a load waiting for an MSHR, or a write waiting for loads merged into a fill, and that
   request: every other request to the line waits behind it. -/
   mshrBlocked : Std.HashMap Nat Nat := {}
+  /-- Each line's requests not past the tag stage yet, in the order the SM routed them to it (`route`): a later
+  one never passes an earlier one there, so the SM's accesses to a line keep their order whatever the tag
+  port's reservations or a wait sent back did to their times (`tagStage`). -/
+  lineWait : Std.HashMap Nat (Array Nat) := {}
   /-- Sector ↦ the SM's requests to it sent to the L2 and not answered, and of those the writes. -/
   pending : Std.HashMap Nat Nat := {}
   pendingWrites : Std.HashMap Nat Nat := {}
@@ -636,6 +640,11 @@ def clusterParts (dir : Directory) (sm cta : Nat) (req : Req) (space := Space.sh
     return (psm, pcta, lanes, { req with space, addrs })
 
 /-- Send request `id`, past the LSU at `t`, to the stage its space starts at. -/
+/-- Request `id` queued at `line`'s tag stage behind the SM's earlier requests to it (`lineWait`). -/
+def lineQueue (m : SmMem) (line id : Nat) : SmMem :=
+  let w := m.lineWait.getD line #[]
+  if w.contains id then m else { m with lineWait := m.lineWait.insert line (w.push id) }
+
 private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmMem := do
   let c := m.cfg
   let r := m.reqs[id]!
@@ -656,7 +665,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
         let i := SmRes.tag.index c
         let (tt, p) := m.ports[i]!.reserve t (tagCycles c g)
         m := { m with ports := m.ports.set! i p }.push tt (.tag id g)
-  | .«local» =>
+        m := m.lineQueue g.line id
     -- Local memory lives in device memory, interleaved so that consecutive 32-bit words belong to
     -- consecutive lanes (CUDA Programming Guide, "Local Memory"): the lines it occupies there. An
     -- 8- or 16-byte access touches that many interleaved words; a line performs the lanes whose
@@ -677,6 +686,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
       let i := SmRes.tag.index c
       let (tt, p) := m.ports[i]!.reserve t (tagCycles c g)
       m := { m with ports := m.ports.set! i p }.push tt (.tag id g)
+      m := m.lineQueue g.line id
   | .shared =>
     if active then m := m.record t (.issue key (m.agent r) (m.sm, r.origin.cta) req)
     m := m.modReq id ({ · with parts := 1, toOrder := 1 })
@@ -816,15 +826,23 @@ private def tagStage (m : SmMem) (t id : Nat) (g : LineAccess) (snapshot : Store
   let req := r.req
   let n := popcount g.sectors
   let isLocal := req.space == .«local»
+  -- Sent back to try again, behind every earlier request of the SM to the line not past here (`lineWait`).
+  -- A later load once passed its own thread's store at the tag stage: a store's line reserved its tag
+  -- slot after the load's (the port's first free slot for each), or the store waited for the loads merged
+  -- into a fill and the load tried again first (Rime's diagonal walk on a B300: a lane's checkpoint read
+  -- back before its store performed).
+  let back (m : SmMem) : SmMem := (m.lineQueue g.line id).push (t + c.wavefrontCycles) (.tag id g)
+  if let some w := m.lineWait.get? g.line then
+    if w.size > 0 && w[0]! != id then return back m
   -- A load that would miss on a new line while every MSHR is taken waits at the tag stage and
   -- tries again (`l1Mshrs`); while it waits, later accesses to that line wait behind it, so the
   -- SM's accesses to a line keep their order.
   if m.mshrBlocked.contains g.line && m.mshrBlocked.get? g.line != some id then
-    return m.push (t + c.wavefrontCycles) (.tag id g)
+    return back m
   if req.op == .ld && !(bypassL1 req || r.async) && !m.mshr.contains g.line &&
       m.l1.present g.line g.sectors != g.sectors && m.mshr.size ≥ c.l1Mshrs then
     let m := { m with mshrBlocked := m.mshrBlocked.insert g.line id }
-    return m.push (t + c.wavefrontCycles) (.tag id g)
+    return back m
   let m := if m.mshrBlocked.get? g.line == some id then { m with mshrBlocked := m.mshrBlocked.erase g.line } else m
   -- A write to a line with loads merged into a fill still in flight waits until they have
   -- performed: they perform when the fill returns, and must stay ahead of it. The line is held for it
@@ -834,7 +852,12 @@ private def tagStage (m : SmMem) (t id : Nat) (g : LineAccess) (snapshot : Store
   if req.op.writes && !r.async &&
       ((m.mshr.get? g.line).getD #[]).any (fun (tx, _) => !m.txns[tx]!.waiters.isEmpty) then
     let m := { m with mshrBlocked := m.mshrBlocked.insert g.line id }
-    return m.push (t + c.wavefrontCycles) (.tag id g)
+    return back m
+  -- Past every wait: out of the line's (`lineWait`), its head.
+  let m := match m.lineWait.get? g.line with
+    | some w => let w := w.erase id
+      if w.isEmpty then { m with lineWait := m.lineWait.erase g.line } else { m with lineWait := m.lineWait.insert g.line w }
+    | none => m
   -- Local memory performs here, in issue order; its lines still cost the caches' time.
   let mut m ← if isLocal then m.performLocal id req g.lanes else pure m
   m := m.passed id
