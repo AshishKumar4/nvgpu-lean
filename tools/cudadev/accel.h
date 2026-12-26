@@ -212,11 +212,18 @@ static uint64_t accelNvccId(void) {
   return nvccId;
 }
 
+// NVVM's flag for a build: none for an optimized one; for a first one -O0 (fast to compile, for launches that run
+// briefly), or none with NVGPU_LEAN_ACCEL_NVVM_O0=0, its smaller PTX often quicker for ptxas -O0 to assemble.
+static const char *nvvmOpt(int optimized) {
+  const char *v = getenv("NVGPU_LEAN_ACCEL_NVVM_O0");
+  return optimized || (v && !strcmp(v, "0")) ? "" : "-Xcicc -O0";
+}
+
 // The cache's directory for the lifted kernel of a listing whose digest is `kh`, at `threads` a block,
 // and its cubin there; the key they are named by returned.
 static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift, int optimized, char *kdir,
                                 size_t kdirSize, char *cubin, size_t cubinSize) {
-  const char *opt = optimized ? "" : "-Xcicc -O0";
+  const char *opt = optimized ? "" : nvvmOpt(0)[0] ? "-Xcicc -O0" : "first, NVVM optimized";
   // The compiler too: a cache shared by machines on CUDA 12 and 13 drivers (`accel.sh`) keeps each's cubins.
   uint64_t h = fnv(accelArch(), strlen(accelArch()), accelNvccId());
   h = fnv(&threads, sizeof threads, h);
@@ -238,7 +245,8 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
-  const char *opt = optimized ? "" : "-Xcicc -O0";
+  const char *opt = nvvmOpt(optimized);
+  const char *asmOpt = optimized ? "" : "-Xptxas -O0";
   char cmd[4096], log[760], path[760], what[400], work[700];
   // Built in a directory of its own (`uniq`), published by rename: a cache shared by processes and
   // machines (a fleet's filesystem) never shows another builder's half-written source, PTX or cubin.
@@ -286,7 +294,7 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     // the flags and the compiler) under accel/cubins: a lifter change that leaves a kernel's CUDA as it
     // was recompiles nothing, where a key of the lifter's sources recompiled every kernel.
     uint64_t c = fnv(accelArch(), strlen(accelArch()), accelNvccId());
-    c = fnv(opt, strlen(opt), fnv(flags, strlen(flags), c));
+    c = fnv(asmOpt, strlen(asmOpt), fnv(opt, strlen(opt), fnv(flags, strlen(flags), c)));
     snprintf(path, sizeof path, "%s/lifted.cu", work);
     c = fnvFile(path, c);
     snprintf(path, sizeof path, "%s/mufu_tables.cuh", work);
@@ -319,7 +327,7 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       if (stat(byPtx, &st) != 0) {
         // NVVM at -O0 leaves other PTX than at its default, so the PTX's key tells the two apart.
         snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
-                 nvcc, accelArch(), optimized ? "" : "-Xptxas -O0", flags, work, work, work, byPtx);
+                 nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
         tAt = seconds();
         int assembled = accelRun(quiet ? NULL : what, cmd, log);
