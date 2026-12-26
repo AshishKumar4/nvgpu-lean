@@ -391,6 +391,21 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
     // reference kernels, receipt nvgpu-a10-dewb200-attention-r10); NVGPU_LEAN_ACCEL_STRICT=1 fails it.
     const char *strict = getenv("NVGPU_LEAN_ACCEL_STRICT");
     if (r != CUDA_SUCCESS && accelLiftFailed && !(strict && strcmp(strict, "0") != 0)) {
+      // Once a kernel, whatever the verbosity: a launch the simulator runs can take a host CPU minutes where
+      // the host's GPU took milliseconds, and a deadline's log otherwise names nothing (an fp64 reference
+      // of Dew's attention routes on the emulated A100, 1644 s to its deadline). Why, where it was noted.
+      static uint64_t told[1024];
+      static unsigned ntold;
+      const uint64_t key = fnv(o->f->name, strlen(o->f->name), 1469598103934665603ull);
+      int seen = 0;
+      for (unsigned i = 0; i < ntold && !seen; i++) seen = told[i] == key;
+      if (!seen) {
+        if (ntold < 1024) told[ntold++] = key;
+        fprintf(stderr, "nvgpu-lean: %s, grid %u %u %u, block %u %u %u: the simulator runs it (%s)\n", o->f->name,
+                o->grid[0], o->grid[1], o->grid[2], o->block[0], o->block[1], o->block[2],
+                accelLiftFailed == 2 ? "NVGPU_LEAN_ACCEL_SIMULATE, or no room on the host's GPU"
+                : lastError[0] ? lastError : "not lifted");
+      }
       if (accelLiftFailed == 1) note("%s: not lifted; the simulator runs it", o->f->name);
       r = CUDA_SUCCESS;
       simulated = 1;
