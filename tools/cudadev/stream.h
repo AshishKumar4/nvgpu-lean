@@ -862,8 +862,45 @@ static CUresult runMemOp(const CUstreamBatchMemOpParams *p) {
 static CUresult runOpKind(Op *o);
 static void profCopy(const Op *o, uint32_t corr, uint64_t began);
 
+// NVGPU_LEAN_OPS=1: each operation as its stream's worker starts it, in the order the workers do: its kind, stream
+// and device, a kernel's name and its parameter block's first words, a copy's or set's addresses and bytes, an
+// event's recording number. Which work ran before which across streams, for an order a program's events should
+// have kept (a result one stream's work overwrote).
+static void opLog(const Op *o) {
+  static int on = -1;
+  if (on < 0) on = getenv("NVGPU_LEAN_OPS") && strcmp(getenv("NVGPU_LEAN_OPS"), "0") != 0;
+  if (!on) return;
+  char what[400] = "";
+  switch (o->kind) {
+    case OP_KERNEL: {
+      int at = snprintf(what, sizeof what, "kernel %s grid %u params", o->f->name, o->grid[0] * o->grid[1] * o->grid[2]);
+      for (uint32_t i = 0; i + 8 <= o->paramBytes && i < 48 && at > 0 && at < (int)sizeof what; i += 8) {
+        uint64_t w;
+        memcpy(&w, o->params + i, 8);
+        at += snprintf(what + at, sizeof what - at, " %#llx", (unsigned long long)w);
+      }
+      break;
+    }
+    case OP_COPY:
+      snprintf(what, sizeof what, "copy %#llx <- %#llx, %zu bytes", (unsigned long long)o->dst, (unsigned long long)o->src,
+               o->width * o->height * o->depth);
+      break;
+    case OP_SET:
+      snprintf(what, sizeof what, "set %#llx, %zu bytes of %#x", (unsigned long long)o->dst, o->width * o->height * o->elem,
+               o->value);
+      break;
+    case OP_RECORD: snprintf(what, sizeof what, "record %p #%llu", (void *)o->ev, (unsigned long long)o->seq); break;
+    case OP_WAIT: snprintf(what, sizeof what, "wait %p #%llu", (void *)o->ev, (unsigned long long)o->seq); break;
+    case OP_GRAPH: snprintf(what, sizeof what, "graph launch"); break;
+    case OP_FREE: snprintf(what, sizeof what, "free %#llx", (unsigned long long)o->dst); break;
+    default: snprintf(what, sizeof what, "kind %d", (int)o->kind); break;
+  }
+  fprintf(stderr, "nvgpu-lean: op stream %llu d%d: %s\n", o->stream ? o->stream->id : 0ull, gcur, what);
+}
+
 // An operation run; a traced copy or set reported (profiler.h) once it has.
 static CUresult runOp(Op *o) {
+  opLog(o);
   const uint32_t corr = o->kind == OP_COPY || o->kind == OP_SET ? (o->corr ? o->corr : profExecCorr) : 0;
   const uint64_t began = corr ? nvgpuProfNow() : 0;
   const CUresult r = runOpKind(o);
