@@ -894,6 +894,80 @@ static int accelHostAll(int after) {
   return ok;
 }
 
+// Every device's page table, held across a launch the simulator runs (`accelSimHold`, after the host GPU's
+// pages are pulled): held, the launch's writes copy the pages they touch (Lean's update in place needs the only
+// reference), so the pages it wrote are the ones that are other objects after it, and only those are sent to the
+// host's GPU before the next accelerated launch (`accelSimWrote`). Every page of every device was, the whole
+// memory after each simulated launch: a 256 MB segment for a 1 MB buffer (0.87 s), GBs in Dew's cells.
+_Static_assert(RES_PAGE == 65536, "the resident pages are the Lean store's (NV.pageSize)");
+static lean_object *simHeld[MAX_GPUS];
+
+static void accelSimHold(void) {
+  for (int d = 0; d < ngpus; d++) {
+    int was = gpuEnter(d);
+    if (simHeld[d]) lean_dec(simHeld[d]);
+    simHeld[d] = G.lean ? nvgpu_global_chunks(lend()) : NULL;
+    gpuLeave(was);
+  }
+}
+
+static void accelSimDrop(void) {
+  for (int d = 0; d < ngpus; d++)
+    if (simHeld[d]) lean_dec(simHeld[d]), simHeld[d] = NULL;
+}
+
+// Page `i` of a page table (`Store.chunks`: chunks of 1024 `Option ByteArray`s): the page's object, or NULL
+// unwritten.
+static lean_object *simPage(lean_object *chunks, size_t i) {
+  if (i >> 10 >= lean_array_size(chunks)) return NULL;
+  lean_object *ch = lean_array_get_core(chunks, i >> 10);
+  if ((i & 1023) >= lean_array_size(ch)) return NULL;
+  lean_object *o = lean_array_get_core(ch, i & 1023);
+  return lean_is_scalar(o) ? NULL : lean_ctor_get(o, 0);
+}
+
+// After the launch: the pages that are other objects than before it marked this side's (to be sent), in runs
+// split where the window ends and the module segment begins; a device held nothing for marked whole.
+static int accelSimWrote(void) {
+  int ok = 1;
+  for (int d = 0; d < ngpus && ok; d++) {
+    int was = gpuEnter(d);
+    lean_object *before = simHeld[d];
+    simHeld[d] = NULL;
+    CUdeviceptr base = gpuBase(d), lo = base, hi = lo, mlo = lo + windowBytes(d), mhi = G.moduleNext;
+    for (Alloc *a = G.allocs; a; a = a->next)
+      if (a->base + a->size > hi) hi = a->base + a->size;
+    if (!before || !G.lean) {
+      ok = resWrote(lo, hi - lo, 0) && resWrote(mlo, mhi - mlo, 0);
+    } else {
+      lean_object *now = nvgpu_global_chunks(lend());
+      const size_t ranges[2][2] = {{0, (hi - base + RES_PAGE - 1) / RES_PAGE},
+                                   {(mlo - base) / RES_PAGE, (mhi - base + RES_PAGE - 1) / RES_PAGE}};
+      for (int r = 0; r < 2 && ok; r++)
+        for (size_t p = ranges[r][0]; p < ranges[r][1] && ok;) {
+          // A chunk the launch never wrote is the same object: its pages skipped at once.
+          if ((p & 1023) == 0 && p >> 10 < lean_array_size(before) && p >> 10 < lean_array_size(now) &&
+              lean_array_get_core(before, p >> 10) == lean_array_get_core(now, p >> 10)) {
+            p += 1024;
+            continue;
+          }
+          if (simPage(before, p) == simPage(now, p)) {
+            p++;
+            continue;
+          }
+          size_t e = p + 1;
+          while (e < ranges[r][1] && simPage(before, e) != simPage(now, e)) e++;
+          ok = resWrote(base + p * RES_PAGE, (e - p) * RES_PAGE, 0);
+          p = e;
+        }
+      lean_dec(now);
+    }
+    if (before) lean_dec(before);
+    gpuLeave(was);
+  }
+  return ok;
+}
+
 static double accelNow(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);

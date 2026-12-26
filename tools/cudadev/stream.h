@@ -145,6 +145,9 @@ static int accelFlushed(void);               // accel.h: the pipelined launches 
 static int accelTimeOf(const Op *o, uint64_t *cycles);    // accel.h
 static void accelTimeKeep(const Op *o, uint64_t cycles);  // accel.h
 static int accelHostAll(int after);                       // accel.h
+static void accelSimHold(void);                           // accel.h
+static int accelSimWrote(void);                           // accel.h
+static void accelSimDrop(void);                           // accel.h
 static double accelNow(void);                             // accel.h
 static int accelPreparing(void);                          // accel.h
 static int accelPrepareKernel(Op *o);                     // accel.h
@@ -398,6 +401,7 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
   if (r == CUDA_SUCCESS && simulated && accelArch() && !preparing) {
     double pull0 = accelNow();
     if (!accelHostAll(0)) r = CUDA_ERROR_LAUNCH_FAILED;
+    else accelSimHold();
     if (getenv("NVGPU_LEAN_VERBOSE"))
       fprintf(stderr, "nvgpu-lean: %s: pulled the host GPU's pages in %.3f s\n", o->f->name, accelNow() - pull0);
   }
@@ -457,8 +461,9 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
     // (`accelCubin`) and left out of the cache, and the program goes on as the simulator ran it
     // (its own checks hold or fail on the simulator's results); its accelerated run fails that launch.
     if (preparing) accelPrepareKernel(o);
-    else if (!accelHostAll(1)) r = CUDA_ERROR_LAUNCH_FAILED;
+    else if (!accelSimWrote()) r = CUDA_ERROR_LAUNCH_FAILED;
   }
+  if (accelArch()) accelSimDrop();  // a launch that failed: what was held let go
   if (r == CUDA_SUCCESS && managedList) {
     int gm2 = gcur;
     if (!managedPull()) r = CUDA_ERROR_LAUNCH_FAILED;

@@ -51,6 +51,7 @@ extern lean_object *nvgpu_device_create(lean_obj_arg name, uint64_t base, uint64
                                         lean_object *w);
 extern lean_object *nvgpu_write(lean_obj_arg d, uint64_t addr, lean_obj_arg data);
 extern lean_object *nvgpu_read(lean_obj_arg d, uint64_t addr, uint64_t n, lean_object *w);
+extern lean_object *nvgpu_global_chunks(lean_obj_arg d);
 extern lean_object *nvgpu_memset(lean_obj_arg d, uint64_t addr, uint8_t v, uint64_t n);
 extern lean_object *nvgpu_copy(lean_obj_arg d, uint64_t dst, uint64_t src, uint64_t n);
 extern lean_object *nvgpu_release(lean_obj_arg d, uint64_t addr, uint64_t n);

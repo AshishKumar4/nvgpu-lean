@@ -114,6 +114,13 @@ def read (d : Device) (addr : UInt64) (n : UInt64) : IO ByteArray := do
   if let some e := outside? d "read" addr n.toNat then throw (IO.userError e)
   return d.global.readBytes (addr - d.global.base).toNat n.toNat
 
+/-- The global store's page table as it is now (`Store.chunks`), for the driver to hold across a launch the
+simulator runs: held, the launch's writes copy each page they touch rather than write it in place, so the pages
+the launch wrote are those that are other objects after it (`cudadev`'s `accelSimWrote`). Only those are then
+sent to the accelerated mode's host GPU, where every page of the device's memory was. -/
+@[export nvgpu_global_chunks]
+def globalChunks (d : Device) : Array (Array (Option ByteArray)) := d.global.chunks
+
 @[export nvgpu_memset]
 def memset (d : Device) (addr : UInt64) (v : UInt8) (n : UInt64) : Device × String :=
   if let some e := outside? d "memset" addr n.toNat then (d, e) else
