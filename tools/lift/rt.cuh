@@ -1505,6 +1505,47 @@ __device__ __forceinline__ uint32_t f32ToE2m1(uint32_t bits, bool relu) {
   return ((bits >> 31) << 3) | c;
 }
 
+// Binary32 to an FP8 format, as NV.Num.cvt with `.satfinite` (Sem's F2FP): E4M3 (3 fraction bits, bias 7, no
+// infinity, largest 448) or E5M2 (2, bias 15, largest 57344); rounded to nearest even, beyond the largest finite value
+// (infinity included) to it with its sign, a zero keeping its sign; NaN the canonical 0x7f; with `relu` a negative
+// result +0. For a host GPU without the conversion (before sm_89).
+__device__ inline uint32_t f32ToF8(uint32_t bits, bool e4m3, bool relu) {
+  const float f = __uint_as_float(bits);
+  if (f != f) return 0x7fu;
+  const uint32_t neg = bits >> 31;
+  if (relu && neg) return 0u;
+  const int man = e4m3 ? 3 : 2, bias = e4m3 ? 7 : 15, emin = 1 - bias;
+  const uint32_t top = e4m3 ? 0x7eu : 0x7bu;
+  const double a = fabs((double)f);
+  uint32_t c = top;
+  if (!isinf(a)) {
+    int e = emin;
+    if (a >= ldexp(1.0, emin)) { frexp(a, &e); e -= 1; }
+    // In units of the binade's spacing; a carry into the next binade lands on its first code, and a subnormal's
+    // count is its code (2^man of them being the least normal).
+    const uint64_t q = (uint64_t)rint(ldexp(a, man - e));
+    const uint64_t code = a < ldexp(1.0, emin) ? q : ((uint64_t)(e + bias) << man) + (q - (1ull << man));
+    c = code > top ? top : (uint32_t)code;
+  }
+  return (neg << 7) | c;
+}
+
+// An FP8 value (E4M3 or E5M2, the byte's low 8 bits) as binary16, as NV.Num.cvt: exact; NaN the canonical 0x7fff.
+__device__ inline uint32_t f8ToF16(uint32_t byte, bool e4m3) {
+  const uint32_t neg = (byte >> 7) & 1u, mag = byte & 0x7fu;
+  float v;
+  if (e4m3) {
+    if (mag == 0x7fu) return 0x7fffu;
+    const uint32_t e = mag >> 3, m = mag & 7u;
+    v = e ? ldexpf((float)(8u + m), (int)e - 10) : ldexpf((float)m, -9);
+  } else {
+    const uint32_t e = mag >> 2, m = mag & 3u;
+    if (e == 31u) return m ? 0x7fffu : (neg ? 0xfc00u : 0x7c00u);
+    v = e ? ldexpf((float)(4u + m), (int)e - 17) : ldexpf((float)m, -16);
+  }
+  return __half_as_ushort(__float2half_rn(neg ? -v : v));
+}
+
 // Element `s` of a row of `esz`-byte elements packed into words.
 __device__ __forceinline__ uint32_t packedAt(const uint32_t* w, uint32_t s, uint32_t esz) {
   const uint32_t bit = 8 * esz * s;

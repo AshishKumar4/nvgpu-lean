@@ -1014,20 +1014,23 @@ def f_f2fp(i):
     if f8 and mods[:3] == ["F16", f8, "UNPACK_B"] and len(mods) == 3:
         # `F2FP.F16.{E4M3|E5M2}.UNPACK_B Rd, Ra[.H1]` (Sem's F2FP; PTX `cvt.rn.f16x2.{e4m3x2|e5m2x2}`): the two
         # 8-bit values of Ra's selected half widened to a binary16 pair, high byte the high half; the host
-        # GPU's own conversion (sm_89 on), the launch faulting on an older one.
+        # GPU's own conversion (sm_89 on), in software (`f8ToF16`) on an older one.
         return (f"{{ uint32_t _d = 0; unsigned short _h = (unsigned short){low(o[1], 16)};\n"
                 f"#if __CUDA_ARCH__ >= 890\n asm(\"cvt.rn.f16x2.{f8.lower()}x2 %0, %1;\" : \"=r\"(_d) : \"h\"(_h));\n"
-                f"#else\n atomicOr(&FAULT, 128u);\n#endif\n " + wr(o[0], "_d") + " }")
+                f"#else\n _d = (f8ToF16(_h >> 8, {'true' if f8 == 'E4M3' else 'false'}) << 16) | "
+                f"f8ToF16(_h & 0xffu, {'true' if f8 == 'E4M3' else 'false'});\n#endif\n " + wr(o[0], "_d") + " }")
     if f8 and "SATFINITE" in mods and set(mods) <= {"SATFINITE", "RELU", f8, "F32", "PACK_AB", "PACK_AB_MERGE_C"} and \
             ("PACK_AB" in mods) != ("PACK_AB_MERGE_C" in mods):
         # `F2FP.SATFINITE[.RELU].{E4M3|E5M2}.F32.PACK_AB[_MERGE_C] Rd, Ra, Rb[, Rc]` (PTX
         # `cvt.rn.satfinite{.relu}.{e4m3x2|e5m2x2}.f32`): Ra to the upper byte, Rb to the lower; `_MERGE_C`
-        # Rc's low half above them; the host GPU's conversion (sm_89 on).
+        # Rc's low half above them; the host GPU's conversion (sm_89 on), in software (`f32ToF8`) on an older one.
         relu = ".relu" if "RELU" in mods else ""
         above = f"({val(o[3])} << 16)" if "PACK_AB_MERGE_C" in mods else "0u"
         return (f"{{ unsigned short _p = 0; float _a = __uint_as_float({fsrc(o[1])}), _b = __uint_as_float({fsrc(o[2])});\n"
                 f"#if __CUDA_ARCH__ >= 890\n asm(\"cvt.rn.satfinite{relu}.{f8.lower()}x2.f32 %0, %1, %2;\" : \"=h\"(_p) : \"f\"(_a), \"f\"(_b));\n"
-                f"#else\n atomicOr(&FAULT, 128u);\n#endif\n " + wr(o[0], f"({above} | (uint32_t)_p)") + " }")
+                f"#else\n _p = (unsigned short)((f32ToF8(__float_as_uint(_a), {'true' if f8 == 'E4M3' else 'false'}, "
+                f"{'true' if relu else 'false'}) << 8) | f32ToF8(__float_as_uint(_b), {'true' if f8 == 'E4M3' else 'false'}, "
+                f"{'true' if relu else 'false'}));\n#endif\n " + wr(o[0], f"({above} | (uint32_t)_p)") + " }")
     if "E2M1" in mods and "SATFINITE" in mods and \
             set(mods) <= {"SATFINITE", "RELU", "E2M1", "F32", "PACK_AB", "PACK_AB_MERGE_C"} and \
             ("PACK_AB" in mods) != ("PACK_AB_MERGE_C" in mods):
