@@ -57,6 +57,13 @@ def boxMap (rank : Nat) (at_ : UInt64) (rows rowBytes swizzle : Nat) : Async.Ten
 
 def le8 (v : UInt64) : List UInt8 := (List.range 8).map fun j => (v >>> (8 * j).toUInt64).toUInt8
 
+/-- A buffer's known words, made on demand: `count` of them, word `i` the low 32 bits of `get i`, each `stride`
+bytes apart (4 or 8: an 8-byte word's high half zero). -/
+structure Words where
+  count : Nat
+  stride : Nat := 4
+  get : Nat → UInt32
+
 /-- Global memory as laid out so far: where it ends, the buffers' addresses, the tensor-data ranges, and the known
 contents. -/
 structure Placed where
@@ -64,13 +71,6 @@ structure Placed where
   addrs : Array UInt64 := #[]
   tensor : Array (UInt64 × UInt64) := #[]
   contents : Array (UInt64 × Words) := #[]
-
-/-- A buffer's known words, made on demand: `count` of them, word `i` the low 32 bits of `get i`, each `stride`
-bytes apart (4 or 8: an 8-byte word's high half zero). -/
-structure Words where
-  count : Nat
-  stride : Nat := 4
-  get : Nat → UInt32
 
 /-- The most bytes of known words an audit lays out: its memory holds them, page by page. -/
 def wordsBytesMax : Nat := 1 <<< 32
