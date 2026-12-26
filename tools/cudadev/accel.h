@@ -238,16 +238,53 @@ static int accelJobs(void);
 // more. Past it ptxas fails and the kernel is built optimized, as past its time: ptxas -O0 on one
 // lifted kernel of Dew's emulated A100 attention routes held 33 GB at 287 s beside two more at 5 and 2.5 GB, in a
 // task of 36 GiB.
+// A cgroup file's number, 0 where it holds none ("max", absent).
+static unsigned long long cgroupNumber(const char *path) {
+  FILE *f = fopen(path, "r");
+  if (!f) return 0;
+  char b[64] = "";
+  unsigned long long v = fgets(b, sizeof b, f) && b[0] >= '0' && b[0] <= '9' ? strtoull(b, NULL, 10) : 0;
+  fclose(f);
+  return v;
+}
+
+// The memory the process's cgroup allows it (the least limit on its path, cgroup v2's memory.max from its own group
+// up; else v1's memory.limit_in_bytes), 0 where none is set. The root's memory.max does not exist: a task's limit is
+// its own group's (a node's 36 GiB task, whose first build's ptxas reached 24 GB under a cap read from the machine's
+// memory).
+static unsigned long long cgroupMemory(void) {
+  unsigned long long least = 0;
+  FILE *f = fopen("/proc/self/cgroup", "r");
+  char line[1024];
+  while (f && fgets(line, sizeof line, f)) {
+    if (strncmp(line, "0::", 3) != 0) continue;
+    char path[1100];
+    line[strcspn(line, "\n")] = 0;
+    snprintf(path, sizeof path, "/sys/fs/cgroup%s", line + 3);
+    for (;;) {
+      char file[1200];
+      snprintf(file, sizeof file, "%s/memory.max", path);
+      const unsigned long long v = cgroupNumber(file);
+      if (v && (!least || v < least)) least = v;
+      const size_t root = strlen("/sys/fs/cgroup");
+      char *slash = strrchr(path, '/');
+      if (strlen(path) <= root || !slash || slash < path + root) break;
+      *slash = 0;
+    }
+  }
+  if (f) fclose(f);
+  if (!least) {
+    const unsigned long long v = cgroupNumber("/sys/fs/cgroup/memory/memory.limit_in_bytes");
+    if (v && v < (1ull << 60)) least = v;
+  }
+  return least;
+}
+
 static unsigned long firstKB(void) {
   const char *v = getenv("NVGPU_LEAN_ACCEL_FIRST_KB");
   if (v) return strtoul(v, NULL, 10);
-  unsigned long long total = 0;
-  FILE *f = fopen("/sys/fs/cgroup/memory.max", "r");
-  if (f) {
-    char b[64] = "";
-    if (fgets(b, sizeof b, f) && b[0] >= '0' && b[0] <= '9') total = strtoull(b, NULL, 10);
-    fclose(f);
-  }
+  unsigned long long total = cgroupMemory();
+  FILE *f;
   if (!total && (f = fopen("/proc/meminfo", "r"))) {
     unsigned long long kb = 0;
     if (fscanf(f, "MemTotal: %llu kB", &kb) == 1) total = kb * 1024;
