@@ -137,10 +137,12 @@ static int ngpus;
 static __thread int gcur;
 #define G (gpus[gcur])  // the calling thread's device
 static CUdeviceptr gpuBase(int g) { return DEVICE_BASE + (CUdeviceptr)g * deviceStride; }
-// Device g's addresses for allocations: twice its memory. An address range is not memory: a reservation
-// (cuMemAddressReserve) as large as the memory, as a program that maps memory into one range as it needs it
-// makes, fits beside the allocations in use. The memory in use is counted apart (`inUse`), against the part's.
-static uint64_t windowBytes(int g) { return 2 * gpus[g].part->memBytes; }
+// Device g's addresses for allocations: four times its memory. An address range is not memory: reservations
+// (cuMemAddressReserve) as large as the memory, as a program that maps memory into one range as it needs it makes,
+// fit beside the allocations in use, two at once (one program's workspace still held as the next makes its own:
+// Rime's tests in one process). The memory in use is counted apart (`inUse`), against the part's. (The window is
+// the device store's range, whose page table, a word per 64 KiB, grows with it: 48 MB for a B200's.)
+static uint64_t windowBytes(int g) { return 4 * gpus[g].part->memBytes; }
 // The device whose window holds `x`, or -1.
 static int gpuAt(CUdeviceptr x) {
   if (x < DEVICE_BASE || deviceStride == 0) return -1;

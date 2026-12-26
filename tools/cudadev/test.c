@@ -2064,6 +2064,16 @@ int main(int argc, char **argv) {
       CK(cuMemGetInfo(&free1, &total));
       check("memory given back", free1 == free0);
     }
+    // Two whole-memory reservations held at once (one program's workspace left as the next one makes its own), and
+    // an allocation beside them: addresses are not memory.
+    CUdeviceptr va1, va2, beside;
+    CUresult r1 = cuMemAddressReserve(&va1, whole, 0, 0, 0), r2 = cuMemAddressReserve(&va2, whole, 0, 0, 0);
+    CUresult r3 = cuMemAlloc(&beside, 1 << 20);
+    check("two whole-memory reservations and an allocation beside them", r1 == CUDA_SUCCESS && r2 == CUDA_SUCCESS &&
+                                                                          r3 == CUDA_SUCCESS);
+    if (r3 == CUDA_SUCCESS) CK(cuMemFree(beside));
+    if (r2 == CUDA_SUCCESS) CK(cuMemAddressFree(va2, whole));
+    if (r1 == CUDA_SUCCESS) CK(cuMemAddressFree(va1, whole));
   }
 
   CK(cuMemsetD32(counter, 0, 1));
