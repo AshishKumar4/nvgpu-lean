@@ -877,6 +877,18 @@ static void accelTimeKeep(const Op *o, uint64_t cycles) {
   close(fd);
 }
 
+// The device's memory as a launch exports it (the lock held): its allocations' range and its modules' data. A
+// reserved address range counts only as far as memory is mapped into it: a framework's virtual-memory pool
+// reserves the device's whole size up front, and counted whole it took more room on the host's GPU than the
+// memory a program had.
+static void accelExtents(CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo, CUdeviceptr *mhi) {
+  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + windowBytes(gcur), *mhi = G.moduleNext;
+  for (Alloc *a = G.allocs; a; a = a->next)
+    if (!a->reserved && a->base + a->size > *hi) *hi = a->base + a->size;
+  for (size_t i = 0; i < G.nmaps; i++)
+    if (G.maps[i].base + G.maps[i].size > *hi) *hi = G.maps[i].base + G.maps[i].size;
+}
+
 // Before a launch the simulator runs while the accelerated mode keeps memory on the host's GPU
 // (`after` 0): every device's pages held only there brought here. After it (`after` 1): every
 // page of every device sent before the next accelerated launch (the lock held).
@@ -884,9 +896,8 @@ static int accelHostAll(int after) {
   int ok = 1;
   for (int d = 0; d < ngpus && ok; d++) {
     int was = gpuEnter(d);
-    CUdeviceptr lo = gpuBase(d), hi = lo, mlo = lo + windowBytes(d), mhi = G.moduleNext;
-    for (Alloc *a = G.allocs; a; a = a->next)
-      if (a->base + a->size > hi) hi = a->base + a->size;
+    CUdeviceptr lo, hi, mlo, mhi;
+    accelExtents(&lo, &hi, &mlo, &mhi);
     ok = after ? resWrote(lo, hi - lo, 0) && resWrote(mlo, mhi - mlo, 0)
                : resPull(lo, hi - lo) && resPull(mlo, mhi - mlo);
     gpuLeave(was);
@@ -934,9 +945,8 @@ static int accelSimWrote(void) {
     int was = gpuEnter(d);
     lean_object *before = simHeld[d];
     simHeld[d] = NULL;
-    CUdeviceptr base = gpuBase(d), lo = base, hi = lo, mlo = lo + windowBytes(d), mhi = G.moduleNext;
-    for (Alloc *a = G.allocs; a; a = a->next)
-      if (a->base + a->size > hi) hi = a->base + a->size;
+    CUdeviceptr base = gpuBase(d), lo, hi, mlo, mhi;
+    accelExtents(&lo, &hi, &mlo, &mhi);
     if (!before || !G.lean) {
       ok = resWrote(lo, hi - lo, 0) && resWrote(mlo, mhi - mlo, 0);
     } else {
@@ -1159,12 +1169,6 @@ static int accelLeanExport(Op *o, const char *dir, const char *extra, int withKe
 // The launch `o` exported for the harness, the calling thread's device's global and module memory
 // ranges set: resident (`reuse`), into the thread's next run directory, its kept export used where it
 // fits; else into a fresh directory under the cache's accel/. 0 on failure (reported).
-// The device's memory as a launch exports it (the lock held): its allocations' range and its modules' data.
-static void accelExtents(CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo, CUdeviceptr *mhi) {
-  *lo = gpuBase(gcur), *hi = *lo, *mlo = *lo + windowBytes(gcur), *mhi = G.moduleNext;
-  for (Alloc *a = G.allocs; a; a = a->next)
-    if (a->base + a->size > *hi) *hi = a->base + a->size;
-}
 
 static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
                        CUdeviceptr *mhi, int reuse) {
@@ -1432,9 +1436,9 @@ static CUresult accelChecked(Op *o) {
   }
   // Beside resident memory, that memory brought here first (`accelKernel` spills a checked kernel).
   if (resOn() && !accelHostAll(0)) return CUDA_ERROR_LAUNCH_FAILED;
-  CUdeviceptr lo = gpuBase(gcur), hi = lo;
-  for (Alloc *a = G.allocs; a; a = a->next)
-    if (a->base + a->size > hi) hi = a->base + a->size;
+  CUdeviceptr lo, hi, mlo, mhi;
+  accelExtents(&lo, &hi, &mlo, &mhi);
+  (void)mlo, (void)mhi;
   lean_object *before = accelRead(lo, hi - lo);
   if (!before) return CUDA_ERROR_LAUNCH_FAILED;
   CUresult r = accelKernel(o);

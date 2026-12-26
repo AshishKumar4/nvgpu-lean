@@ -130,6 +130,9 @@ typedef struct {
   Alloc *allocs;
   size_t inUse;
   CUdeviceptr moduleNext;  // the module region's next free byte (past the part's memory)
+  // The ranges of reserved address space with physical memory mapped (cuMemMap), what of a reservation is memory.
+  struct { CUdeviceptr base; size_t size; } *maps;
+  size_t nmaps, capMaps;
   uint32_t modulesOpened;  // the Lean side's module count
   struct CUctx_st primary;
 } Gpu;
@@ -1210,12 +1213,26 @@ CUresult CUDAAPI cuMemMap(CUdeviceptr p, size_t size, size_t offset, CUmemGeneri
   pthread_mutex_lock(&lock);
   Alloc *a = isDevice(p) ? findAlloc(p) : NULL;
   int ok = ph && size > 0 && offset + size <= ph->size && a && a->reserved && p + size <= a->base + a->size;
+  if (ok) {
+    Gpu *g = &gpus[gpuAt(p)];
+    if (g->nmaps == g->capMaps) {
+      g->capMaps = g->capMaps ? 2 * g->capMaps : 16;
+      g->maps = realloc(g->maps, g->capMaps * sizeof *g->maps);
+    }
+    g->maps[g->nmaps].base = p, g->maps[g->nmaps].size = size, g->nmaps++;
+  }
   pthread_mutex_unlock(&lock);
   // Physical memory mapped is new memory: filled (`fillByte`) as an allocation is.
   return ok ? filled(CUDA_SUCCESS, p, size) : CUDA_ERROR_INVALID_VALUE;
 }
 CUresult CUDAAPI cuMemUnmap(CUdeviceptr p, size_t size) {
   pthread_mutex_lock(&lock);
+  if (gpuAt(p) >= 0) {
+    Gpu *g = &gpus[gpuAt(p)];
+    for (size_t i = 0; i < g->nmaps;)
+      if (g->maps[i].base >= p && g->maps[i].base + g->maps[i].size <= p + size) g->maps[i] = g->maps[--g->nmaps];
+      else i++;
+  }
   int was = gpuEnter(gpuAt(p));
   enterLean();
   resWrote(p, size, 1);
