@@ -307,6 +307,9 @@ private structure Slot where
   cta : Nat
   smsp : Nat
   age : Nat
+  /-- Since the warp last issued converged: each uniform-datapath operation's instruction index and the lanes of the
+  divergent groups that issued it (`uniformIssues`). -/
+  uniformIssued : Array (Nat × UInt32) := #[]
   /-- The cycle the warp last issued (`IssuePolicy.leastRecent`). -/
   issuedAt : Nat := 0
   readyAt : Nat := 0
@@ -1431,6 +1434,21 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       s := s0
       let on := guarded ins w m
       let ex := (ops[pc]!).run env w m
+      -- A uniform-datapath operation (`UTMALDG`, `UBLKCP`, `UTCMMA`, …) issues once for the lanes at it. Two divergent
+      -- groups of one warp reaching it before the warp converges again each issue it: ptxas makes that shape by
+      -- turning a one-thread guard into a warp-uniform predicate where the warp is diverged, and the copy then goes
+      -- out twice (a hang on an H100: the duplicate's bytes complete on a barrier no one expects them on). Refused.
+      if w.conv.isSome then
+        if !s.uniformIssued.isEmpty then s := { s with uniformIssued := #[] }
+      else if (match ex with | .async .. => ins.opcode.startsWith "U" | _ => false) then
+        match s.uniformIssued.findIdx? (·.1 == pc) with
+        | some j =>
+          let seen := s.uniformIssued[j]!.2
+          if seen &&& m == 0 then
+            return .error s!"{ins.opcode}{ins.mods.toList} at pc {ins.pc}: issued by two divergent groups of warp \
+              {s.env.ctx.warp} (lanes {seen} and {m}) before it converged, so twice; issue it from a converged warp"
+          s := { s with uniformIssued := s.uniformIssued.set! j (pc, seen ||| m) }
+        | none => s := { s with uniformIssued := s.uniformIssued.push (pc, m) }
       -- `tools/tsim`'s record of the issue (`NV.Core.Tsim`): what the effect asks, from the warp as it is now.
       let asked : Option Tsim.Asked := if !l.tsim then none else some <| match ex with
         | .next _ => .next | .reg .. => .reg | .mem req w' _ => .mem (req w') | .sync op _ => .sync op

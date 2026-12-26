@@ -25,22 +25,24 @@
     fence.proxy.async.shared::cta;
     bar.sync 0;
     ld.param.u32 %r2, [col];
+    mov.u64 %rd0, tmap;
+    cvta.param.u64 %rd0, %rd0;
     @%p0 mbarrier.arrive.expect_tx.shared::cta.b64 _, [%r1], 16384;
     add.u32 %r3, %r1, 1024;
     mul.lo.u32 %r4, %r2, 3;
-    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r3], [tmap, {%r4, 0}], [%r1];
+    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r3], [%rd0, {%r4, 0}], [%r1];
     add.u32 %r5, %r1, 5120;
     add.u32 %r6, %r4, 32;
     and.b32 %r6, %r6, 63;
-    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r5], [tmap, {%r6, 0}], [%r1];
+    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r5], [%rd0, {%r6, 0}], [%r1];
     add.u32 %r7, %r1, 9216;
     xor.b32 %r8, %r4, %r2;
     and.b32 %r8, %r8, 32;
-    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r7], [tmap, {%r8, 32}], [%r1];
+    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r7], [%rd0, {%r8, 32}], [%r1];
     add.u32 %r9, %r1, 13312;
     shl.b32 %r10, %r2, 5;
     and.b32 %r10, %r10, 32;
-    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r9], [tmap, {%r10, 32}], [%r1];
+    @%p0 cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%r9], [%rd0, {%r10, 32}], [%r1];
 WAIT:
     mbarrier.try_wait.parity.shared::cta.b64 %p1, [%r1], 0;
     @!%p1 bra WAIT;
