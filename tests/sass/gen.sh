@@ -6,14 +6,20 @@
 #
 # For the other targets (`sm_80/`, `sm_120a/`, `sm_100a/`, `sm_103a/`), the `cuobjdump -sass` and `-elf` listings of every
 # kernel source the tests use (here, ../sem, ../diff, and ../large: larger kernels that set a fact), with each PTX file's `.target` set to that
-# target; SKIPPED lists the sources that target cannot compile (instructions it lacks).
+# target. A target's SKIPPED declares the sources it cannot assemble (instructions it lacks): any other source failing
+# there, or a declared one assembling, fails the script, with nothing written.
+#
+# Every listing is made afresh in a directory of its own; then, by the argument:
+#   (none)      the fixtures here are replaced by them (listings no source makes any more are removed);
+#   --check     they are compared with the fixtures here, a differing, missing or extra listing failing;
+#   --out DIR   they are copied to DIR, the fixtures here untouched.
 set -eu
 cd "$(dirname "$0")"
-out=.
+mode=${1:-write}
 srcs="*.ptx *.cu ../sem/*.ptx ../diff/*.ptx ../large/*.ptx"
-if [ "${1:-}" = "--check" ]; then out=$(mktemp -d); fi
+out=$(mktemp -d)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp" "$out"' EXIT
 for arch in sm_80 sm_120a sm_100a sm_103a; do
   mkdir -p "$out/$arch"
   : > "$out/$arch/SKIPPED"
@@ -52,13 +58,33 @@ for src in *.ptx *.cu; do
   nvdisasm -hex -c "$tmp/$name.cubin" > "$out/$name.nvdisasm"
   cuobjdump -elf "$tmp/$name.cubin" > "$out/$name.elf"
 done
-if [ "$out" != . ]; then
-  status=0
-  for f in "$out"/* "$out"/sm_*/*; do
-    [ -f "$f" ] || continue
-    rel=${f#"$out"/}
-    cmp -s "$f" "$rel" || { echo "fixture differs: $rel" >&2; status=1; }
-  done
-  rm -rf "$out"
-  exit $status
-fi
+# Declared support: a target fails only the sources its SKIPPED names.
+status=0
+for arch in sm_80 sm_120a sm_100a sm_103a; do
+  while read -r name; do
+    grep -qx "$name" "$arch/SKIPPED" || { echo "$arch: $name does not assemble, and $arch/SKIPPED does not declare it" >&2; status=1; }
+  done < "$out/$arch/SKIPPED"
+  while read -r name; do
+    grep -qx "$name" "$out/$arch/SKIPPED" || { echo "$arch: $name assembles, but $arch/SKIPPED declares it" >&2; status=1; }
+  done < "$arch/SKIPPED"
+done
+[ $status = 0 ] || exit 1
+# The listings here: the main target's beside its sources, every other target's in its directory.
+here() { ls *.sass *.nvdisasm *.elf sm_*/*.sass sm_*/*.elf sm_*/SKIPPED 2>/dev/null || true; }
+case "$mode" in
+  write)
+    here | while read -r f; do rm -f "$f"; done
+    (cd "$out" && find . -type f) | while read -r f; do mkdir -p "$(dirname "$f")"; cp "$out/$f" "$f"; done ;;
+  --check)
+    for f in $(cd "$out" && find . -type f | sed 's|^\./||'); do
+      cmp -s "$out/$f" "$f" || { echo "fixture differs: $f" >&2; status=1; }
+    done
+    for f in $(here); do
+      [ -f "$out/$f" ] || { echo "fixture no source makes: $f" >&2; status=1; }
+    done
+    exit $status ;;
+  --out)
+    mkdir -p "$2"
+    cp -R "$out"/. "$2"/ ;;
+  *) echo "usage: gen.sh [--check | --out DIR]" >&2; exit 2 ;;
+esac

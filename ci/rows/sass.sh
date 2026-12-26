@@ -3,6 +3,14 @@
 # every test kernel instruction stays within its footprint, device printf records render as the
 # host prints them, and the device runtime's cudaGraphSetConditional stores the condition.
 sh tests/sass/gen.sh --check
+# A target failing to assemble a source its SKIPPED does not declare fails gen.sh, which writes nothing (tmared3d's
+# TMA reduction, which sm_80 lacks, copied in undeclared).
+t=$(mktemp -d)
+cp -R tests/sass tests/sem tests/diff tests/large "$t/"
+cp tests/diff/tmared3d.ptx "$t/diff/undeclared.ptx"
+if sh "$t/sass/gen.sh" --out "$t/made" > "$t/log" 2>&1; then echo "gen.sh accepted an undeclared failure"; exit 1; fi
+grep -q "sm_80: diff-undeclared does not assemble, and sm_80/SKIPPED does not declare it" "$t/log"
+test ! -e "$t/made"
 lake build sass-tests sass-sem sass-diff sass-footprint sass-printf sass-conditional sass-ctrl
 lake exe sass-tests
 lake exe sass-sem
