@@ -212,14 +212,23 @@ static uint64_t accelNvccId(void) {
   return nvccId;
 }
 
-// NVVM's flag for a build: none, NVVM optimizing every build, a first one's too (ptxas at -O0 then). NVVM -O0's
-// PTX cost ptxas -O0 more than NVVM saved: a cold Dew cell's 100 first builds spent 238 s in NVVM and 477 s in
-// ptxas (30 s for a Rime persistent GEMM) where the optimized rebuilds' ptxas took 1 s each, and two of an A100
-// attention cell's lifted kernels held ptxas -O0 for 26 minutes at 37 GB each (2026-12-26).
-// NVGPU_LEAN_ACCEL_NVVM_O0=1: a first build's NVVM at -O0, as before.
+// NVVM's flag for a build: none for an optimized one; -O0 for a first one (fast to compile, for launches that
+// run briefly), or none with NVGPU_LEAN_ACCEL_NVVM_O0=0. Optimized PTX is no help to a first build's ptxas -O0:
+// a cold Dew cell's 100 first builds took 2620 s with it against 606 s without (a Rime persistent GEMM's ptxas
+// 171-191 s against 18-26 s; 2026-12-26). A first build ptxas cannot finish is built optimized instead
+// (`FIRST_SECONDS`).
 static const char *nvvmOpt(int optimized) {
   const char *v = getenv("NVGPU_LEAN_ACCEL_NVVM_O0");
-  return !optimized && v && !strcmp(v, "1") ? "-Xcicc -O0" : "";
+  return optimized || (v && !strcmp(v, "0")) ? "" : "-Xcicc -O0";
+}
+
+// How long a first build's ptxas -O0 may run (NVGPU_LEAN_ACCEL_FIRST_SECONDS, 300 by default; 0: no limit)
+// before it is stopped and the kernel built optimized: ptxas -O0 on two of an A100 attention cell's lifted
+// kernels held 37 GB each for 26 minutes, to the test's deadline (2026-12-26), where a first build's ptxas
+// otherwise took at most 134 s (a recurrence backward kernel) and a Rime GEMM's 18-26 s.
+static int firstSeconds(void) {
+  const char *v = getenv("NVGPU_LEAN_ACCEL_FIRST_SECONDS");
+  return v ? atoi(v) : 300;
 }
 
 // The cache's directory for the lifted kernel of a listing whose digest is `kh`, at `threads` a block,
@@ -250,6 +259,7 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
   const char *opt = nvvmOpt(optimized);
   const char *asmOpt = optimized ? "" : "-Xptxas -O0";
+  const int limit = optimized ? 0 : firstSeconds();
   char cmd[4096], log[760], path[760], what[400], work[700];
   // Built in a directory of its own (`uniq`), published by rename: a cache shared by processes and
   // machines (a fleet's filesystem) never shows another builder's half-written source, PTX or cubin.
@@ -307,7 +317,9 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     char kept[700];
     struct stat st;
     snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
-    if (stat(kept, &st) != 0) {
+    // A first build's ptxas stopped at its limit: the kernel built optimized, kept under the first build's key
+    // (a later first build of it takes the optimized cubin at once).
+    for (int attempt = 0; stat(kept, &st) != 0; attempt++) {
       // The kernel's PTX first (NVVM, seconds), the assembly (ptxas, up to an hour for a large lifted
       // kernel) kept by the PTX's digest too: a runtime change the kernel does not reach (rt.cuh's
       // functions it never calls emit nothing) assembles nothing again, where the source's key alone
@@ -319,7 +331,7 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       snprintf(what, sizeof what, "compiling lifted kernel %s", name);
       tAt = seconds();
       int compiled = accelRun(quiet ? NULL : what, cmd, log);
-      tNvvm = seconds() - tAt;
+      tNvvm += seconds() - tAt;
       if (!compiled) goto done;
       uint64_t p = fnv(accelArch(), strlen(accelArch()), accelNvccId());
       p = fnv(asmOpt, strlen(asmOpt), fnv(flags, strlen(flags), p));
@@ -329,13 +341,30 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
       if (stat(byPtx, &st) != 0) {
         // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same.
-        snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
-                 nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
+        const int capped = attempt == 0 && limit > 0;
+        char cap[64] = "";
+        if (capped) snprintf(cap, sizeof cap, "timeout -s KILL %d ", limit);
+        snprintf(cmd, sizeof cmd, "%s'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
+                 cap, nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
         tAt = seconds();
-        int assembled = accelRun(quiet ? NULL : what, cmd, log);
-        tPtxas = seconds() - tAt;
-        if (!assembled) goto done;
+        int assembled = accelRun(capped || quiet ? NULL : what, cmd, log);
+        tPtxas += seconds() - tAt;
+        if (!assembled && capped && seconds() - tAt >= limit) {
+          if (!quiet) note("assembling lifted kernel %s at -O0 ran past %d s (NVGPU_LEAN_ACCEL_FIRST_SECONDS); building it optimized", name, limit);
+          opt = asmOpt = "";
+          continue;
+        }
+        if (!assembled) {
+          if (capped && !quiet) {  // noted here, as accelRun would have: the log's end
+            size_t n = 0;
+            char *out = slurp(log, &n);
+            const size_t from = n > 600 ? n - 600 : 0;
+            note("%s failed: %.*s", what, (int)(n - from), out ? out + from : "");
+            free(out);
+          }
+          goto done;
+        }
       }
       snprintf(cmd, sizeof cmd, "cp '%s' '%s/kept.cubin' && mv '%s/kept.cubin' '%s'", byPtx, work, work, kept);
       if (system(cmd) != 0) goto done;
