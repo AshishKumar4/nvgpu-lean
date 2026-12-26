@@ -696,13 +696,18 @@ class Engine {
     std::deque<Event> out;
     u64 pc = tw.pc + 1;
     for (int step = 0; step < 64; ++step) {
+      // The recording's next instance of this instruction: past recorded register work the made path already
+      // issued (a spin taken out of line after `LDCU`/`UIADD3`s that ran before its branch), never past a recorded
+      // memory, sync or async event.
       if (ans)
-        for (size_t j = s.rejoinFrom; j < std::min(evs.size(), s.rejoinFrom + 8); ++j)
+        for (size_t j = s.rejoinFrom; j < std::min(evs.size(), s.rejoinFrom + 64); ++j) {
           if (evs[j].pc == pc) {
             s.cur = j;
             s.synth = std::move(out);
             return;
           }
+          if (evs[j].kind != Kind::next && evs[j].kind != Kind::reg) break;
+        }
       if (pc >= code.size()) break;
       const Static& in = ins(pc);
       Event ev;
