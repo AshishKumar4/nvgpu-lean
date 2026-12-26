@@ -992,8 +992,96 @@ static void waitBefore(Op *o) {
   for (size_t i = 0; i < o->nbefore; i++)
     while (!o->before[i]->done && !sticky) pthread_cond_wait(&workCv, &workLock);
 }
+// The operations running now, on a stream's worker or inline on the legacy stream's caller (workLock held): what a
+// stall report names (`stallWatch`).
+enum { RUNNING_MAX = 256 };
+static struct { const Op *o; long tid; double since; } running[RUNNING_MAX];
+
+static const char *opKindName(OpKind k) {
+  static const char *n[] = {"kernel", "copy", "set", "host function", "callback", "event record", "event wait", "free",
+                            "graph", "memory operations", "nop"};
+  return (unsigned)k < sizeof n / sizeof *n ? n[k] : "?";
+}
+
+static double wallNow(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+// One operation as a stall report shows it (workLock held): its kind, its kernel, what it waits on.
+static void stallOp(const Op *o) {
+  fprintf(stderr, "%s", opKindName(o->kind));
+  if ((o->kind == OP_KERNEL) && o->f) fprintf(stderr, " %s", o->f->name);
+  if (o->kind == OP_WAIT && o->ev)
+    fprintf(stderr, " for recording %llu of event %p (recorded %llu, done to %llu)", (unsigned long long)o->seq,
+            (void *)o->ev, (unsigned long long)o->ev->recorded, (unsigned long long)o->ev->done);
+  size_t open = 0;
+  for (size_t i = 0; i < o->nbefore; i++) open += !o->before[i]->done;
+  if (open) fprintf(stderr, ", %zu of the %zu operations before it not done", open, o->nbefore);
+}
+
+// NVGPU_LEAN_STALL_SECONDS (300 unless set; 0 never): no stream work completed for that long while work waits, said
+// once a stall on standard error: each operation running and on which thread, each stream's head and queue, the
+// device lock's holder, the gang launches waiting. A program whose threads all sat in futex waits, its harness idle,
+// to a cell's deadline (Dew's h100x2, b200x2 and a100-80x2 cells) otherwise left no word of what waited on what.
+static void *stallWatch(void *arg) {
+  (void)arg;
+  const char *v = getenv("NVGPU_LEAN_STALL_SECONDS");
+  const double limit = v ? atof(v) : 300;
+  if (limit <= 0) return NULL;
+  uint64_t seen = ~0ull;
+  double since = wallNow();
+  int told = 0;
+  for (;;) {
+    sleep(limit < 60 ? 1 : 15);
+    pthread_mutex_lock(&workLock);
+    const double now = wallNow();
+    if (epoch != seen) seen = epoch, since = now, told = 0;
+    int waiting = 0;
+    for (struct CUstream_st *s = streams; s && !waiting; s = s->nextStream) waiting = s->head != NULL;
+    for (int i = 0; i < RUNNING_MAX && !waiting; i++) waiting = running[i].o != NULL;
+    if (waiting && !told && now - since >= limit) {
+      told = 1;
+      fprintf(stderr, "nvgpu-lean: no stream operation has finished in %.0f s; what is waiting:\n", now - since);
+      for (int i = 0; i < RUNNING_MAX; i++)
+        if (running[i].o) {
+          fprintf(stderr, "  thread %ld runs (%.0f s) ", running[i].tid, now - running[i].since);
+          stallOp(running[i].o);
+          fprintf(stderr, "\n");
+        }
+      for (struct CUstream_st *s = streams; s; s = s->nextStream) {
+        if (!s->head) continue;
+        size_t n = 0;
+        for (Op *o = s->head; o; o = o->next) n++;
+        fprintf(stderr, "  stream %llu (device %d): %zu queued, at its head%s ", s->id, s->gpu, n,
+                s->running ? " (running)" : "");
+        stallOp(s->head);
+        fprintf(stderr, "\n");
+      }
+      fprintf(stderr, "  the device lock held by thread %d\n", lock.__data.__owner);
+      for (int d = 0; d < ngpus; d++)
+        if (gangSlots[d]) fprintf(stderr, "  device %d: a gang launch of %s waits for its peers\n", d, gangSlots[d]->o->f->name);
+      fflush(stderr);
+    }
+    pthread_mutex_unlock(&workLock);
+  }
+  return NULL;
+}
+
+static void stallWatchStart(void) {
+  pthread_t t;
+  if (pthread_create(&t, NULL, stallWatch, NULL) == 0) pthread_detach(t);
+}
+
 static CUresult runSubmitted(Op *o) {
+  static pthread_once_t watch = PTHREAD_ONCE_INIT;
+  pthread_once(&watch, stallWatchStart);
   pthread_mutex_lock(&workLock);
+  int slot = -1;
+  for (int i = 0; i < RUNNING_MAX && slot < 0; i++)
+    if (!running[i].o) slot = i;
+  if (slot >= 0) running[slot].o = o, running[slot].tid = (long)syscall(SYS_gettid), running[slot].since = wallNow();
   waitBefore(o);
   CUresult r = sticky;
   pthread_mutex_unlock(&workLock);
@@ -1004,6 +1092,7 @@ static CUresult runSubmitted(Op *o) {
   if (o->graph) { graphFree(o->graph); o->graph = NULL; }
   if (o->exec) { execRelease(o->exec); o->exec = NULL; }
   pthread_mutex_lock(&workLock);
+  if (slot >= 0) running[slot].o = NULL;
   if (r && !sticky) sticky = r;
   o->completion->done = 1;
   if (o->profCounted) profPending--;
