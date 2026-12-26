@@ -79,6 +79,13 @@ done
   -o "$dir/family.fatbin" "$root/tools/cudadev/vectoradd.cu"
 NVGPU_LEAN_GPU=b200 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-ok "$dir/family.fatbin"
 NVGPU_LEAN_GPU=rtxpro6000 NVGPU_LEAN_CUDA=$cuda "$dir/test" family-refused "$dir/family.fatbin"
+# sm_103a's K=96 NVFP4 MMA with absolute leading-dimension descriptors (Rime's emitter, GemmNeon's fixtures):
+# each fixture's output against its references (measurements/b300/k96/k96check.c).
+cc -O2 -o "$dir/k96check" "$root/measurements/b300/k96/k96check.c" -I"$cuda/include" -L"$dir" -lcuda -lm -Wl,-rpath,"$dir"
+k96="$root/measurements/b300/k96"
+NVGPU_LEAN_GPU=b300 NVGPU_LEAN_CUDA=$cuda "$dir/k96check" "$k96/1cta_128x128x768" 128 128 768 148 1 226304 128 128
+NVGPU_LEAN_GPU=b300 NVGPU_LEAN_CUDA=$cuda "$dir/k96check" "$k96/1cta_128x128x1024_tail64" 128 128 1024 148 1 226304 128 128
+NVGPU_LEAN_GPU=b300 NVGPU_LEAN_CUDA=$cuda "$dir/k96check" "$k96/2cta_256x256x768" 256 256 768 148 2 199680 256 256
 # A program built for another architecture than the part's has no kernel for it: refused as the
 # driver refuses it.
 if NVGPU_LEAN_GPU=a100-80 NVGPU_LEAN_CUDA=$cuda "$dir/vectoradd-sm_90a" 2>/dev/null; then
