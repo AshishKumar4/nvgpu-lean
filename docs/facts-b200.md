@@ -373,6 +373,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `tensor.pairRoundTrip` | 38 | measured | engine | `meas` measurements/b200/out/tcgen05_pair.txt:1 |  |
 | `tensor.tcgen05CopyCycles` | 48 | measured (B300) | engine | `meas` measurements/b300/out/tcmx.txt:18 |  |
 | `tensor.fmaPerCycle4` | 16384 | inferred | engine | `hgx-b200` HGX B200: FP4 tensor 144 PFLOPS sparse, 72 dense, for eight GPUs | twice the FP8 rate, as the dense FP4 rate is twice FP8's 36 PFLOPS |
+| `tensor.fmaPerCycle4K96` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18.4.2: K = 96 needs sm_103a |  |
 
 ## Synchronization (cycles unless the name says otherwise)
 

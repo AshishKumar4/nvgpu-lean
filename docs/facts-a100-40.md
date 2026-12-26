@@ -318,6 +318,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `tensor.pairRoundTrip` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
 | `tensor.tcgen05CopyCycles` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18: tcgen05 needs sm_100a |  |
 | `tensor.fmaPerCycle4` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18.10: .kind::mxf4 needs sm_100a |  |
+| `tensor.fmaPerCycle4K96` | 0 | documented | engine | `ptx-isa-9.5` §9.7.18.4.2: K = 96 needs sm_103a |  |
 
 ## Synchronization (cycles unless the name says otherwise)
 
