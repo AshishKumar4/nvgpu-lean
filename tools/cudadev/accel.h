@@ -250,6 +250,8 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
   }
   snprintf(log, sizeof log, "%s/build.log", work);
   int ok = 0;
+  // NVGPU_LEAN_VERBOSE: where the build's time went, the lift (lift.py), NVVM (the PTX) and ptxas (the cubin).
+  double t0 = seconds(), tLift = 0, tNvvm = 0, tPtxas = 0, tAt;
   // The lift: the kernel as CUDA (lifted.cu). A refusal (its `lift:` line) is kept: a kernel this key
   // failed to lift fails again at once (`accelCubin`), its build.log saying why.
   if (dir)
@@ -263,7 +265,10 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
              "cp '%s' '%s/lifted.cu'",
              lift, work, lift, work, lifted, work);
   snprintf(what, sizeof what, "lifting kernel %s", name);
-  if (!accelRun(quiet ? NULL : what, cmd, log)) {
+  tAt = seconds();
+  int lifted_ = accelRun(quiet ? NULL : what, cmd, log);
+  tLift = seconds() - tAt;
+  if (!lifted_) {
     FILE *lg = fopen(log, "r");
     int refused = 0;
     char line[512];
@@ -301,7 +306,10 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
                "'%s' -std=c++17 -arch=%s -ftz=false -fmad=false %s %s -ptx -I'%s' -I'%s' -o '%s/lifted.ptx' '%s/lifted.cu'",
                cacheDir, nvcc, accelArch(), opt, flags, work, lift, work, work);
       snprintf(what, sizeof what, "compiling lifted kernel %s", name);
-      if (!accelRun(quiet ? NULL : what, cmd, log)) goto done;
+      tAt = seconds();
+      int compiled = accelRun(quiet ? NULL : what, cmd, log);
+      tNvvm = seconds() - tAt;
+      if (!compiled) goto done;
       uint64_t p = fnv(accelArch(), strlen(accelArch()), accelNvccId());
       p = fnv(flags, strlen(flags), p);
       snprintf(path, sizeof path, "%s/lifted.ptx", work);
@@ -313,7 +321,10 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
         snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
                  nvcc, accelArch(), optimized ? "" : "-Xptxas -O0", flags, work, work, work, byPtx);
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
-        if (!accelRun(quiet ? NULL : what, cmd, log)) goto done;
+        tAt = seconds();
+        int assembled = accelRun(quiet ? NULL : what, cmd, log);
+        tPtxas = seconds() - tAt;
+        if (!assembled) goto done;
       }
       snprintf(cmd, sizeof cmd, "cp '%s' '%s/kept.cubin' && mv '%s/kept.cubin' '%s'", byPtx, work, work, kept);
       if (system(cmd) != 0) goto done;
@@ -323,6 +334,9 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     ok = system(cmd) == 0;
   }
 done:
+  if (getenv("NVGPU_LEAN_VERBOSE"))
+    fprintf(stderr, "nvgpu-lean: build of %s%s: lift %.3f s, nvvm %.3f s, ptxas %.3f s, %.3f s in all\n", name,
+            optimized ? " (optimized)" : "", tLift, tNvvm, tPtxas, seconds() - t0);
   // The source and the log, kept beside the cubin for a reader (each a rename), the rest removed.
   snprintf(cmd, sizeof cmd, "cd '%s' && { [ ! -f lifted.cu ] || mv lifted.cu ../lifted.cu; } && mv build.log ../build.log; cd / && rm -rf '%s'",
            work, work);
