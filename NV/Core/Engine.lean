@@ -310,6 +310,14 @@ private structure Slot where
   /-- Since the warp last issued converged: each uniform-datapath operation's instruction index and the lanes of the
   divergent groups that issued it (`uniformIssues`). -/
   uniformIssued : Array (Nat × UInt32) := #[]
+  /-- At its last issue: whether the warp was diverged, its live lanes, and whether the instruction was a convergence
+  barrier (`BSYNC`, `WARPSYNC`). -/
+  lastDiverged : Bool := false
+  lastLive : UInt32 := 0
+  lastSync : Bool := false
+  /-- Since then the warp's lanes met again only by the order the simulator ran its groups in, at no convergence
+  barrier: the hardware may still run each group on its own (`merged`). -/
+  merged : Bool := false
   /-- The cycle the warp last issued (`IssuePolicy.leastRecent`). -/
   issuedAt : Nat := 0
   readyAt : Nat := 0
@@ -1438,9 +1446,21 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       -- groups of one warp reaching it before the warp converges again each issue it: ptxas makes that shape by
       -- turning a one-thread guard into a warp-uniform predicate where the warp is diverged, and the copy then goes
       -- out twice (a hang on an H100: the duplicate's bytes complete on a barrier no one expects them on). Refused.
+      let uniformAsync := match ex with | .async .. => ins.opcode.startsWith "U" | _ => false
+      -- Lanes that met again where no convergence barrier made them (the simulator ran one group up to where the
+      -- other waited) are converged here alone: on the hardware the group that went ahead may run on, and each
+      -- group then issues a uniform operation it reaches. Lanes exiting meanwhile are no meeting.
+      if w.conv.isSome && s.lastDiverged && !s.lastSync && w.live == s.lastLive then s := { s with merged := true }
+      if ins.opcode == "BSYNC" || ins.opcode == "WARPSYNC" then s := { s with merged := false }
+      if s.merged && uniformAsync then
+        return .error s!"{ins.opcode}{ins.mods.toList} at pc {ins.pc}: reached by warp {s.env.ctx.warp}'s lanes after they \
+          met again at no convergence barrier: on the hardware each group may issue it, so twice; issue it from a \
+          warp a convergence barrier (BSYNC, WARPSYNC) or a warp-uniform branch keeps together"
+      s := { s with lastDiverged := w.conv.isNone, lastLive := w.live,
+                    lastSync := ins.opcode == "BSYNC" || ins.opcode == "WARPSYNC" }
       if w.conv.isSome then
         if !s.uniformIssued.isEmpty then s := { s with uniformIssued := #[] }
-      else if (match ex with | .async .. => ins.opcode.startsWith "U" | _ => false) then
+      else if uniformAsync then
         match s.uniformIssued.findIdx? (·.1 == pc) with
         | some j =>
           let seen := s.uniformIssued[j]!.2
