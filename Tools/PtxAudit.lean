@@ -82,7 +82,7 @@ def main (args : List String) : IO UInt32 := do
     let j ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile launch))
     let (prog, inp) ← IO.ofExcept (NV.Device.Audit.input ptx (entryOf ptx) j)
     let t0 ← IO.monoNanosNow
-    let r := NV.PTX.interp prog inp.launch
+    let r := NV.PTX.interp prog { inp.launch with global := inp.lazy.layAll inp.launch.global }
     let t1 ← IO.monoNanosNow
     IO.println s!"plain: {match r with | .ok _ => "ok" | .error e => e} {(t1 - t0) / 1000000} ms"
     let t2 ← IO.monoNanosNow

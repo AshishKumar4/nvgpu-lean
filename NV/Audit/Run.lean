@@ -1,5 +1,6 @@
 import NV.Audit.Shadow
 import NV.Async.MBarrierWord
+import NV.PTX.LazyGlobal
 
 /-!
 # Auditing a launch
@@ -35,6 +36,8 @@ structure Barrier where
 structure Input where
   launch : NV.PTX.Launch
   tensor : Array (UInt64 × UInt64)
+  /-- Global memory known by pattern, laid out as the run touches it. -/
+  lazy : NV.PTX.LazyGlobal := {}
   fuel : Nat := 100_000_000
 
 structure Verdict where
@@ -222,6 +225,7 @@ def run (prog : Prog) (inp : Input) : Verdict := Id.run do
   let mut s : St := { m := m₀, taint := Taint.init m₀.threads.size inp.tensor,
                       view := Array.replicate warps (View.zero warps), now := Array.replicate warps 1 }
   let mut cur := 0
+  let mut lz := inp.lazy
   for _ in [0:inp.fuel] do
     let before := s.m
     match s.m.release with
@@ -250,9 +254,10 @@ def run (prog : Prog) (inp : Input) : Verdict := Id.run do
           if pi.i.op == .bra && s.taint.regUnknown j r then
             return { ok := false, steps := s.m.steps, why := s!"line {pi.line}: tensor data decides a branch" }
         let srcUnknown := on && pi.srcs.any (s.taint.regUnknown j ·)
-        match s.m.stepThread j msk with
+        match lz.stepThread s.m j msk with
         | .error e => return { ok := false, why := e, steps := s.m.steps }
-        | .ok (m', _) =>
+        | .ok (m', _, lz') =>
+          lz := lz'
           let log := m'.log
           let st' := { s with m := { m' with log := #[] } }
           match (if on then observe st' j pi srcUnknown log else .ok st') with

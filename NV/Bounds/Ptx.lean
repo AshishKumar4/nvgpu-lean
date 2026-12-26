@@ -1,6 +1,7 @@
 import NV.Bounds.Bound
 import NV.Bounds.Machine
 import NV.PTX.Interp
+import NV.PTX.LazyGlobal
 
 /-!
 # A PTX launch's capacity bound
@@ -96,9 +97,11 @@ def guardHolds (t : Thread) (pi : PInstr) : Bool :=
   | some (neg, r) => (t.slot r.slot &&& 1 == 1) != neg
 
 /-- Run a launch, counting its work, and its global memory after it; an error if the run fails. -/
-def launchCount (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : Except String (Count × Store) := do
+def launchCount (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) (lz : NV.PTX.LazyGlobal := {}) :
+    Except String (Count × Store × NV.PTX.LazyGlobal) := do
   let m ← Machine.init prog l
   let mut m := { m with logging := true }
+  let mut lz := lz
   let mut c : Count := {}
   let mut cur := 0
   for _ in [0:fuel] do
@@ -108,7 +111,7 @@ def launchCount (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : 
     | none =>
       if (List.range m.threads.size).all (m.waits[·]! matches .exited) then
         let all := c.mmaSync.fold (fun acc bits n => acc.insert bits (acc.getD bits 0 + n / 32)) m.macs
-        return ({ c with work := { c.work with macs := all.toList } }, m.global)
+        return ({ c with work := { c.work with macs := all.toList } }, m.global, lz)
       throw s!"deadlock: {String.intercalate "; " (m.stuck.take 4)}"
     | some k =>
       let g := m.together k
@@ -120,15 +123,17 @@ def launchCount (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : 
             if let some (a, b, k') := pi.i.shape? then
               if let some bits := pi.i.types[1]?.bind tyBits then
                 c := { c with mmaSync := c.mmaSync.insert bits (c.mmaSync.getD bits 0 + a * b * k') }
-        let (m', _) ← m.stepThread j msk
+        let (m', _, lz') ← lz.stepThread m j msk
+        lz := lz'
         c := m'.log.foldl Count.add c
         m := { m' with log := #[] }
       cur := (g.foldl max k) + 1
   throw s!"no completion within {fuel} steps"
 
 /-- A launch's work. -/
-def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) : Except String Work :=
-  (launchCount prog l fuel).map (·.1.work)
+def launchWork (prog : Prog) (l : NV.PTX.Launch) (fuel : Nat := 100_000_000) (lz : NV.PTX.LazyGlobal := {}) :
+    Except String Work :=
+  (launchCount prog l fuel lz).map (·.1.work)
 
 /-- The tensor rate fact for inputs of `bits` bits, if the part has one. -/
 def tensorFact (p : Params) (bits : Nat) : Option (String × String × Fact Nat) :=

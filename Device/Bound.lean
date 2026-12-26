@@ -61,7 +61,7 @@ def ptxBound (ptx entry launch part : String) : String :=
   let out : Except String Json := do
     let some (_, p) := NV.Arch.parts.find? (·.1 == part) | throw s!"no part {part}"
     let (prog, inp) ← Json.parse launch >>= NV.Device.Audit.input ptx entry
-    let w ← launchWork prog inp.launch
+    let w ← launchWork prog inp.launch (lz := inp.lazy)
     let (gx, gy, gz) := inp.launch.grid
     return boundJson (launchBound p entry w (gx * gy * gz)) w
   (match out with | .ok j => j | .error e => Json.mkObj [("error", e)]).compress
@@ -86,13 +86,15 @@ def planBound (plan part : String) : String :=
       ls := ls.push (entry, prog, l)
     -- One after another over one global memory: what a launch writes, the next reads.
     let mut global := pl.global
+    let mut lz := pl.lazy
     let mut written : Std.HashSet UInt64 := {}
     let mut dram : Std.HashSet UInt64 := {}
     let mut bounds : Array NV.Bounds.Bound := #[]
     let mut out : Array Json := #[]
     for (entry, prog, l) in ls do
-      let (c, g) ← launchCount prog { l with global }
+      let (c, g, lz') ← launchCount prog { l with global } (lz := lz)
       global := g
+      lz := lz'
       dram := c.cand.fold (fun d b => if written.contains b then d else d.insert b) dram
       written := c.written.fold (fun w b => w.insert b) written
       let (gx, gy, gz) := l.grid

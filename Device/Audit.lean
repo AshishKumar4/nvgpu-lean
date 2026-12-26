@@ -57,29 +57,19 @@ def boxMap (rank : Nat) (at_ : UInt64) (rows rowBytes swizzle : Nat) : Async.Ten
 
 def le8 (v : UInt64) : List UInt8 := (List.range 8).map fun j => (v >>> (8 * j).toUInt64).toUInt8
 
-/-- A buffer's known words, made on demand: `count` of them, word `i` the low 32 bits of `get i`, each `stride`
-bytes apart (4 or 8: an 8-byte word's high half zero). -/
-structure Words where
-  count : Nat
-  stride : Nat := 4
-  get : Nat → UInt32
-
 /-- Global memory as laid out so far: where it ends, the buffers' addresses, the tensor-data ranges, and the known
 contents. -/
 structure Placed where
   at_ : UInt64 := base
   addrs : Array UInt64 := #[]
   tensor : Array (UInt64 × UInt64) := #[]
-  contents : Array (UInt64 × Words) := #[]
-
-/-- The most bytes of known words an audit lays out: its memory holds them, page by page. -/
-def wordsBytesMax : Nat := 1 <<< 32
+  contents : Array (UInt64 × NV.PTX.Words) := #[]
 
 /-- A buffer's known words from its record: `words` an array of them, or `{count, pattern, ...}` making word
 `i < count`: `split`, `⌊i · end / max 1 (count - 1)⌋`; `constant`, `value`; `index`, `i`; `reversed`,
 `count - 1 - i`; `alternating`, `i % 2`; `word_bytes` (4 by default) their stride. `none`: tensor data (`null`).
 Nothing is generated here: the pattern is a function of the index. -/
-def wordsOf (b : Json) : Except String (Option Words) := do
+def wordsOf (b : Json) : Except String (Option NV.PTX.Words) := do
   let stride := ((b.getObjValAs? Nat "word_bytes").toOption).getD 4
   unless stride == 4 || stride == 8 do throw s!"words: word_bytes {stride}, neither 4 nor 8"
   match (b.getObjVal? "words").toOption.getD .null with
@@ -99,8 +89,6 @@ def wordsOf (b : Json) : Except String (Option Words) := do
     return some { count := n, stride, get := fun i => (f i).toUInt32 }
   | _ => throw "words: neither an array, a pattern nor null"
 
-/-- The first `k` words, for checking a record's reading. -/
-def Words.take (w : Words) (k : Nat) : Array UInt32 := (Array.range (min k w.count)).map w.get
 
 private def pat (fs : List (String × Json)) : Json := Json.mkObj [("words", Json.mkObj fs)]
 #guard ((wordsOf (pat [("count", Json.num 8), ("pattern", Json.str "split"), ("end", Json.num 100)])).toOption.join.map
@@ -129,25 +117,16 @@ def place (bufs : Array Json) : Except String Placed := do
     let a := pl.at_ + (rec_ % 4096).toUInt64
     pl := { pl with addrs := pl.addrs.push a }
     match ← wordsOf b with
-    | some ws =>
-      -- Laid out in the audit's memory, so at most `wordsBytesMax` bytes of them.
-      unless ws.count * ws.stride ≤ wordsBytesMax do
-        throw s!"words: {ws.count} words of {ws.stride} bytes, past the {wordsBytesMax} bytes an audit lays out"
-      pl := { pl with contents := pl.contents.push (a, ws) }
+    | some ws => pl := { pl with contents := pl.contents.push (a, ws) }
     | none => pl := { pl with tensor := pl.tensor.push (a, a + bytes.toUInt64) }
     pl := { pl with at_ := (a + bytes.toUInt64 + 4095) / 4096 * 4096 }
   return pl
 
-/-- Global memory holding what `pl` placed. -/
-def Placed.global (pl : Placed) : Store := Id.run do
-  let mut g := Store.empty base ((pl.at_ - base).toNat + 4096)
-  for (a, ws) in pl.contents do
-    let off := (a - base).toNat
-    for i in [0:ws.count] do
-      let v := ws.get i
-      -- A zero word is the store's own.
-      if v != 0 then g := g.writeWord (off + ws.stride * i) v
-  return g
+/-- Global memory over what `pl` placed, its known words laid out as a run touches them (`lazy`). -/
+def Placed.global (pl : Placed) : Store := Store.empty base ((pl.at_ - base).toNat + 4096)
+
+/-- The known words, laid out as a run touches them (`NV.PTX.LazyGlobal`). -/
+def Placed.lazy (pl : Placed) : NV.PTX.LazyGlobal := { regions := pl.contents }
 
 /-- A launch of `entry` over the buffers `pl` placed (its global memory left empty), and `pl` with its tensor maps'
 tensors placed after. -/
@@ -188,7 +167,7 @@ def launchOf (ptx entry : String) (j : Json) (pl : Placed) : Except String (NV.P
 def input (ptx entry : String) (j : Json) : Except String (NV.PTX.Sem.Prog × NV.Audit.Input) := do
   let pl ← place (← (← j.getObjVal? "buffers").getArr?)
   let (prog, l, pl) ← launchOf ptx entry j pl
-  return (prog, { launch := { l with global := pl.global }, tensor := pl.tensor })
+  return (prog, { launch := { l with global := pl.global }, tensor := pl.tensor, lazy := pl.lazy })
 
 /-- Audit one launch; the verdict as JSON. -/
 @[export nvgpu_ptx_audit]

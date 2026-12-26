@@ -1,0 +1,25 @@
+// Reads words of two pattern buffers past 4 GiB in (ci/rows/audit.sh): the last of 2^30 + 1 indices, the second,
+// and the second of 2^29 + 1 reversed 8-byte words; traps unless each holds its pattern's value.
+.version 8.0
+.target sm_80
+.address_size 64
+.visible .entry lazy(.param .u64 idx, .param .u64 idx64) {
+  .reg .pred %p<4>;
+  .reg .b64 %a, %b, %c, %x;
+  .reg .b32 %v, %w;
+  ld.param.u64 %a, [idx];
+  cvta.to.global.u64 %a, %a;
+  add.s64 %b, %a, 4294967296;
+  ld.global.u32 %v, [%b];
+  setp.ne.u32 %p1, %v, 1073741824;
+  ld.global.u32 %w, [%a+4];
+  setp.ne.u32 %p2, %w, 1;
+  ld.param.u64 %c, [idx64];
+  cvta.to.global.u64 %c, %c;
+  ld.global.u64 %x, [%c+8];
+  setp.ne.u64 %p3, %x, 536870911;
+  or.pred %p1, %p1, %p2;
+  or.pred %p1, %p1, %p3;
+  @%p1 trap;
+  ret;
+}
