@@ -246,7 +246,7 @@ def params (p : Params) : Json :=
     ("constSharedLinesPerKCycle", n f.constSharedLinesPerKCycle.value), ("rotateCtaWarps", toJson f.rotateCtaWarps.value),
     ("wgmmaIssueSharePermille", n t.wgmmaIssueSharePermille.value), ("wgmmaQueueCycles", n t.wgmmaQueueCycles.value),
     ("fmaPerCycle16", n t.fmaPerCycle16.value), ("fmaPerCycle8", n t.fmaPerCycle8.value),
-    ("fmaPerCycleTF32", n t.fmaPerCycleTF32.value),
+    ("fmaPerCycleTF32", n t.fmaPerCycleTF32.value), ("fmaPerCycle4", n t.fmaPerCycle4.value),
     ("wgmmaLatency", Json.arr (t.wgmmaLatency.value.toArray.map fun (x, y) => Json.arr #[n x, n y])),
     ("wgmmaLatencyRS", Json.arr (t.wgmmaLatencyRS.value.toArray.map fun (x, y) => Json.arr #[n x, n y])),
     ("tcgen05Latency", n t.tcgen05Latency.value), ("tcgen05MinCycles", n t.tcgen05MinCycles.value),

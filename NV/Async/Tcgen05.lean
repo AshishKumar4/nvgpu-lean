@@ -552,7 +552,8 @@ def Inst.op (x : Inst) (addr : Nat → UInt64) (cluster : Nat → Nat → UInt64
           (if d < 0 then d + 2 ^ 32 else d).toNat
     dm.map fun v => (if acc == .f16 then v % 2 ^ 16 else v).toUInt32
   return { loads, result, stores := fun d => tmemReqs .st dChunks d, macs := M * N * K, n := N,
-           inBits := ta.width, dKey := x.d, paired := x.pair.isSome, dLoads
+           -- Packed FP4 (`mxf4`, `mxf4nvf4`) at its own rate; FP6 and FP4 one to a byte at FP8's (`perSM`).
+           inBits := if x.kind.packed then 4 else max ta.width 8, dKey := x.d, paired := x.pair.isSome, dLoads
            accIn := if x.accumulate then some (4 * cs.size + 4 * aT.size, 4 * cT.size) else none }
 
 /-! ## Copies into tensor memory and row shifts (§9.7.18.9)

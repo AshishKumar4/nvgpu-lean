@@ -207,6 +207,8 @@ def b200 : Params := {
     fmaPerCycle16 := inferred 4096 "hgx-b200" "HGX B200: FP16/BF16 tensor 36 PFLOPS sparse for eight GPUs"
       ""
     fmaPerCycle8 := inferred 8192 "hgx-b200" "HGX B200: FP8/FP6 tensor 72 PFLOPS sparse" ""
+    fmaPerCycle4 := inferred 16384 "hgx-b200" "HGX B200: FP4 tensor 144 PFLOPS sparse, 72 dense, for eight GPUs"
+      "twice the FP8 rate, as the dense FP4 rate is twice FP8's 36 PFLOPS"
     fmaPerCycleTF32 := inferred 2048 "hgx-b200" "HGX B200: TF32 tensor 18 PFLOPS sparse" ""
     fmaPerCycleF64 := inferred 64 "hgx-b200" "HGX B200: FP64/FP64 tensor 296 TFLOPS for eight GPUs"
       ""
@@ -370,7 +372,9 @@ def b300 : Params := { b200 with
     flagHopPs := measOn 471000 "measurements/b300/out/sync.txt:26" }
   tensor := { b200.tensor with
     fmaPerCycleF64 := inferred 2 "hgx-b200" "HGX B300: FP64/FP64 Tensor Core 10 TFLOPS for eight GPUs"
-      "" }
+      ""
+    fmaPerCycle4 := inferred 24576 "hgx-b200" "HGX B300: FP4 tensor 144 PFLOPS sparse, 108 dense, for eight GPUs"
+      "three times the FP8 rate, as the dense FP4 rate is three times FP8's 36 PFLOPS (Blackwell Ultra's NVFP4 dense 15 PFLOPS to FP8's 5, nvidia-blackwell-ultra Table 2)" }
   -- `rwsweep.cu` on a Modal B300 at 2032 MHz: with the B200's 781 cycles a streaming warp's read rounds came
   -- 12% short at 2, 4 and 7 warps an SM and the chase's loads 2–9%; at 880, rounds within 4% and the chase
   -- within 9% (at 980, rounds 6–8% long and the chase 11–20%).

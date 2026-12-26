@@ -212,6 +212,7 @@ def specReport (p : Params) (spec : System.FilePath) : IO Bool := do
       let width (bits : Nat) : String × Fact Nat := match bits with
         | 16 => ("16-bit inputs", p.tensor.fmaPerCycle16)
         | 32 => ("TF32 inputs", p.tensor.fmaPerCycleTF32)
+        | 4 => ("FP4 inputs two to a byte", if p.tensor.fmaPerCycle4.value > 0 then p.tensor.fmaPerCycle4 else p.tensor.fmaPerCycle8)
         | b => (s!"{b}-bit inputs", p.tensor.fmaPerCycle8)
       let macTerms := c.tensorMacs.map fun (bits, n) =>
         let (name, rate) := width bits

@@ -291,13 +291,19 @@ def Body.kind : Body → String
 
 def owns (st : State) (id : Nat) : Bool := st.reqs.contains id
 
+/-- The tensor core's multiply-adds per cycle per SM for an MMA of `bits`-bit inputs (`Mma.inBits`: 4 for packed
+FP4, 8 for every narrower kind one to a byte). -/
+def tensorPerSM (p : Params) (bits : Nat) : Nat :=
+  match bits with
+  | 16 => p.tensor.fmaPerCycle16.value
+  | 32 => p.tensor.fmaPerCycleTF32.value
+  | 4 => if p.tensor.fmaPerCycle4.value > 0 then p.tensor.fmaPerCycle4.value else p.tensor.fmaPerCycle8.value
+  | _ => p.tensor.fmaPerCycle8.value
+
 /-- Cycles the GMMA port is busy for an MMA: its multiply-adds at the sub-partition's share of
 the SM's peak for its input width. -/
 def mmaInterval (p : Params) (m : Mma) : Nat :=
-  let perSM := match m.inBits with
-    | 16 => p.tensor.fmaPerCycle16.value
-    | 32 => p.tensor.fmaPerCycleTF32.value
-    | _ => p.tensor.fmaPerCycle8.value
+  let perSM := tensorPerSM p m.inBits
   let perSmsp := max (perSM / max p.smsps.value 1) 1
   (m.macs + perSmsp - 1) / perSmsp
 
@@ -655,10 +661,7 @@ def startOne (p : Params) (st : State) (mem : MemSys) (t a : Nat) :
     -- The SM's tensor core (sub-partition 0's port): its multiply-adds at the SM's peak for its
     -- input width, its result `tcgen05Latency` after it starts.
     let q := o.sm * p.smsps.value
-    let perSM := match m.inBits with
-      | 16 => p.tensor.fmaPerCycle16.value
-      | 32 => p.tensor.fmaPerCycleTF32.value
-      | _ => p.tensor.fmaPerCycle8.value
+    let perSM := tensorPerSM p m.inBits
     -- At least `tcgen05MinCycles` an MMA, whatever its shape. A paired MMA's halves run on the two
     -- CTAs' tensor cores at once: the issuer's core is busy for its half (inferred; the pair's own
     -- rate, M-HS-1's `pair_rate_N`, is unmeasured).

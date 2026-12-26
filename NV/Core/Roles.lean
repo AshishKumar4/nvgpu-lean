@@ -62,7 +62,7 @@ def roles : List (String × Role) := [
   ("mem.l2ClockRefMHz", .engine), ("mem.l2LatencyFixedPermille", .engine), ("mem.l2LatencyRefMHz", .engine),
   ("mem.dramTurnaroundPs", .engine), ("mem.dramRefreshPermille", .engine), ("mem.dramBanks", .engine), ("mem.dramBankPs", .engine), ("mem.l2AtomicCycles", .engine),
   ("tma.storeCreditBytes", .engine),
-  ("tensor.fmaPerCycle16", .engine), ("tensor.fmaPerCycle8", .engine),
+  ("tensor.fmaPerCycle16", .engine), ("tensor.fmaPerCycle8", .engine), ("tensor.fmaPerCycle4", .engine),
   ("tensor.fmaPerCycleTF32", .engine), ("tensor.wgmmaLatency", .engine),
   ("tensor.wgmmaLatencyRS", .engine), ("tensor.fmaPerCycleF64", .derivation),
   ("tensor.mmaSyncLatency", .observed),

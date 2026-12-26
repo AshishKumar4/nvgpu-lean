@@ -15,17 +15,21 @@ namespace tsim {
 
 // The numbers the async units time by (`NV.Core.Tsim.params`).
 struct AsyncParams {
-  u64 smsps = 4, clockMHz = 1000, fma16 = 1, fma8 = 1, fmaTF32 = 1, tcgen05Latency = 0, tcgen05MinCycles = 0,
+  u64 smsps = 4, clockMHz = 1000, fma16 = 1, fma8 = 1, fmaTF32 = 1, fma4 = 0, tcgen05Latency = 0, tcgen05MinCycles = 0,
       tcgen05CopyCycles = 0, tmaIssueBytesPerSec = 0, tmaStoreCreditBytes = 0;
   std::vector<std::pair<u64, u64>> wgmmaLatency, wgmmaLatencyRS;
   explicit AsyncParams(const Json& j) {
     smsps = j["smsps"].num(); clockMHz = j["clockMHz"].num();
-    fma16 = j["fmaPerCycle16"].num(); fma8 = j["fmaPerCycle8"].num(); fmaTF32 = j["fmaPerCycleTF32"].num();
+    fma16 = j["fmaPerCycle16"].num(); fma8 = j["fmaPerCycle8"].num(); fmaTF32 = j["fmaPerCycleTF32"].num(); fma4 = j["fmaPerCycle4"].num();
     tcgen05Latency = j["tcgen05Latency"].num(); tcgen05MinCycles = j["tcgen05MinCycles"].num();
     tcgen05CopyCycles = j["tcgen05CopyCycles"].num();
     tmaIssueBytesPerSec = j["tmaIssueBytesPerSec"].num(); tmaStoreCreditBytes = j["tmaStoreCreditBytes"].num();
     for (auto& x : j["wgmmaLatency"].a) wgmmaLatency.push_back({x[0].num(), x[1].num()});
     for (auto& x : j["wgmmaLatencyRS"].a) wgmmaLatencyRS.push_back({x[0].num(), x[1].num()});
+  }
+  // The tensor core's multiply-adds per cycle per SM for an MMA of `bits`-bit inputs (`NV.Core.AsyncUnit.tensorPerSM`).
+  u64 perSM(u64 bits) const {
+    return bits == 16 ? fma16 : bits == 32 ? fmaTF32 : bits == 4 && fma4 > 0 ? fma4 : fma8;
   }
 };
 
@@ -137,7 +141,7 @@ struct State {
   bool owns(u64 id) const { return reqs.count(id) > 0; }
 
   u64 mmaInterval(const AsyncRec& m) const {
-    u64 perSM = m.inBits == 16 ? p.fma16 : m.inBits == 32 ? p.fmaTF32 : p.fma8;
+    u64 perSM = p.perSM(m.inBits);
     u64 perSmsp = std::max<u64>(perSM / std::max<u64>(p.smsps, 1), 1);
     return (m.macs + perSmsp - 1) / perSmsp;
   }
@@ -434,7 +438,7 @@ struct State {
       case AsyncRec::mmaT: {
         const AsyncRec& m = *g.rec;
         u64 q = o.sm * p.smsps;
-        u64 perSM = m.inBits == 16 ? p.fma16 : m.inBits == 32 ? p.fmaTF32 : p.fma8;
+        u64 perSM = p.perSM(m.inBits);
         u64 half = m.paired ? (m.macs + 1) / 2 : m.macs;
         u64 s = t, latency = p.tcgen05Latency;
         if (m.macs == 0 && p.tcgen05CopyCycles > 0) {

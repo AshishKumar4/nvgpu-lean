@@ -338,6 +338,11 @@ structure TensorParams where
   (`tcgen05MinCycles`, `tcgen05Latency`, on the tensor core). -/
   tcgen05CopyCycles : Fact Nat :=
     { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18: tcgen05 needs sm_100a" } }
+  /-- FP4 inputs two to a byte (`tcgen05.mma` `.kind::mxf4`, `::mxf4nvf4`), multiply-adds per cycle per SM; 0 on
+  a part without them, where none is issued. FP4 and FP6 one to a byte (`.kind::f8f6f4`) run at the FP8 rate
+  (`fmaPerCycle8`). -/
+  fmaPerCycle4 : Fact Nat :=
+    { value := 0, kind := .documented, source := { ref := "ptx-isa-9.5", loc := "§9.7.18.10: .kind::mxf4 needs sm_100a" } }
   deriving Repr, Inhabited
 
 /-- Synchronization costs on an idle machine, in cycles unless the name says otherwise. -/
