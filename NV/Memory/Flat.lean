@@ -256,9 +256,13 @@ def deliverAt (m : Flat) (slot i : Nat) (q : InFlight) (lane : Nat) :
   if !q.lanes.contains lane then .error s!"lane {lane} of request {q.id} is not in flight" else
   match (qs.take i).findSome? (blocker · q lane) with
   | some why =>
+    -- Each with the lane's address and bytes and its hints (a cache operator, `.CONSTANT`), and the issuer: which
+    -- instructions they were, to find in an issue trace (`NVGPU_LEAN_ISSUE_TRACE_SM`).
+    let at_ (r : Req) : String :=
+      s!"{((r.addrs[lane]?).join.map fun a => s!"{a}").getD "-"}+{r.bytes}{if r.hint.ops.isEmpty then "" else s!" {r.hint.ops}"}"
     let earlier := (qs.take i).filter (·.lanes.contains lane) |>.map fun p =>
-      s!"{p.id} {repr p.req.op} {repr p.req.space} {repr p.req.sem}"
-    .error s!"request {q.id} ({repr q.req.op} {repr q.req.space} {repr q.req.sem}) lane {lane}: {why}; in flight before it: {earlier}"
+      s!"{p.id} {repr p.req.op} {repr p.req.space} {repr p.req.sem} at {at_ p.req}"
+    .error s!"request {q.id} ({repr q.req.op} {repr q.req.space} {repr q.req.sem} at {at_ q.req}) lane {lane} of issuer slot {q.who.slot} (thread {q.who.tid}, CTA {q.cta}): {why}; in flight before it: {earlier}"
   | none =>
     match loc q.cta q.req lane with
     | none => .error s!"lane {lane} of request {q.id} is inactive"
