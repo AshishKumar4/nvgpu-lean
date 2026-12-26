@@ -661,7 +661,26 @@ static int accelCubinMake(const char *name, const char *dir, unsigned threads, u
   // its build.log says why. Each launch of an unliftable kernel retried the whole build.
   char failed[700];
   snprintf(failed, sizeof failed, "%s/failed", kdir);
-  if (stat(failed, &st) == 0) return 0;
+  if (stat(failed, &st) == 0) {
+    // Why, once a kernel in this process: a background build's refusal was quiet, and the launches the
+    // simulator then ran said only "not lifted" (a Rime GEMM's eight, 807 s of the gemm matrix's run).
+    static uint64_t told[256];
+    static unsigned ntold;
+    int seen = 0;
+    pthread_mutex_lock(&buildLock);
+    for (unsigned i = 0; i < ntold && !seen; i++) seen = told[i] == h;
+    if (!seen && ntold < 256) told[ntold++] = h;
+    pthread_mutex_unlock(&buildLock);
+    if (!seen) {
+      char path[760];
+      size_t n = 0;
+      snprintf(path, sizeof path, "%s/build.log", kdir);
+      char *log = slurp(path, &n), *why = log ? strstr(log, "lift: ") : NULL;
+      note("%s: the lifter refused it (%.*s)", name, why ? (int)strcspn(why, "\n") : 0, why ? why : "");
+      free(log);
+    }
+    return 0;
+  }
   // Being built (in the background, or by another launch: the device lock is let go meanwhile, and two
   // devices' first launches of one kernel each built it, side by side): waited for. Queued, or not
   // built at all: built here, marked as building so the others wait.
