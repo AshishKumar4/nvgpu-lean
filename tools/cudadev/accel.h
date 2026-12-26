@@ -212,11 +212,14 @@ static uint64_t accelNvccId(void) {
   return nvccId;
 }
 
-// NVVM's flag for a build: none for an optimized one; for a first one -O0 (fast to compile, for launches that run
-// briefly), or none with NVGPU_LEAN_ACCEL_NVVM_O0=0, its smaller PTX often quicker for ptxas -O0 to assemble.
+// NVVM's flag for a build: none, NVVM optimizing every build, a first one's too (ptxas at -O0 then). NVVM -O0's
+// PTX cost ptxas -O0 more than NVVM saved: a cold Dew cell's 100 first builds spent 238 s in NVVM and 477 s in
+// ptxas (30 s for a Rime persistent GEMM) where the optimized rebuilds' ptxas took 1 s each, and two of an A100
+// attention cell's lifted kernels held ptxas -O0 for 26 minutes at 37 GB each (2026-12-26).
+// NVGPU_LEAN_ACCEL_NVVM_O0=1: a first build's NVVM at -O0, as before.
 static const char *nvvmOpt(int optimized) {
   const char *v = getenv("NVGPU_LEAN_ACCEL_NVVM_O0");
-  return optimized || (v && !strcmp(v, "0")) ? "" : "-Xcicc -O0";
+  return !optimized && v && !strcmp(v, "1") ? "-Xcicc -O0" : "";
 }
 
 // The cache's directory for the lifted kernel of a listing whose digest is `kh`, at `threads` a block,
@@ -319,13 +322,13 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       tNvvm = seconds() - tAt;
       if (!compiled) goto done;
       uint64_t p = fnv(accelArch(), strlen(accelArch()), accelNvccId());
-      p = fnv(flags, strlen(flags), p);
+      p = fnv(asmOpt, strlen(asmOpt), fnv(flags, strlen(flags), p));
       snprintf(path, sizeof path, "%s/lifted.ptx", work);
       p = fnvFile(path, p);
       char byPtx[700];
       snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
       if (stat(byPtx, &st) != 0) {
-        // NVVM at -O0 leaves other PTX than at its default, so the PTX's key tells the two apart.
+        // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same.
         snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
                  nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
