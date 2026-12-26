@@ -995,7 +995,10 @@ static void waitBefore(Op *o) {
 // The operations running now, on a stream's worker or inline on the legacy stream's caller (workLock held): what a
 // stall report names (`stallWatch`).
 enum { RUNNING_MAX = 256 };
-static struct { const Op *o; long tid; double since; } running[RUNNING_MAX];
+// A graph's node this thread runs now (graph.h's `runGraph`), and when it started: what a graph's report names.
+static __thread const Op *graphNode;
+static __thread double graphNodeSince;
+static struct { const Op *o; long tid; double since; const Op *const *node; const double *nodeSince; } running[RUNNING_MAX];
 
 static const char *opKindName(OpKind k) {
   static const char *n[] = {"kernel", "copy", "set", "host function", "callback", "event record", "event wait", "free",
@@ -1048,6 +1051,11 @@ static void *stallWatch(void *arg) {
         if (running[i].o) {
           fprintf(stderr, "  thread %ld runs (%.0f s) ", running[i].tid, now - running[i].since);
           stallOp(running[i].o);
+          const Op *node = running[i].node ? *running[i].node : NULL;
+          if (node) {
+            fprintf(stderr, ", at its node (%.0f s) ", now - *running[i].nodeSince);
+            stallOp(node);
+          }
           fprintf(stderr, "\n");
         }
       for (struct CUstream_st *s = streams; s; s = s->nextStream) {
@@ -1081,7 +1089,9 @@ static CUresult runSubmitted(Op *o) {
   int slot = -1;
   for (int i = 0; i < RUNNING_MAX && slot < 0; i++)
     if (!running[i].o) slot = i;
-  if (slot >= 0) running[slot].o = o, running[slot].tid = (long)syscall(SYS_gettid), running[slot].since = wallNow();
+  if (slot >= 0)
+    running[slot].o = o, running[slot].tid = (long)syscall(SYS_gettid), running[slot].since = wallNow(),
+    running[slot].node = &graphNode, running[slot].nodeSince = &graphNodeSince;
   waitBefore(o);
   CUresult r = sticky;
   pthread_mutex_unlock(&workLock);

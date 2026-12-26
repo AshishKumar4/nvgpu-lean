@@ -898,7 +898,10 @@ static CUresult runGraph(CUgraph g) {
     }
     Op *op = n->op;
     if (!op) continue;
+    const Op *outer = graphNode;
+    graphNode = op, graphNodeSince = wallNow();
     r = runOp(op);
+    graphNode = outer;
     if (op->kind == OP_RECORD) finished(CUDA_SUCCESS);
   }
   free(o);
