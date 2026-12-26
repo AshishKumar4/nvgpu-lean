@@ -895,7 +895,8 @@ static void opLog(const Op *o) {
     case OP_FREE: snprintf(what, sizeof what, "free %#llx", (unsigned long long)o->dst); break;
     default: snprintf(what, sizeof what, "kind %d", (int)o->kind); break;
   }
-  fprintf(stderr, "nvgpu-lean: op stream %llu d%d: %s\n", o->stream ? o->stream->id : 0ull, gcur, what);
+  fprintf(stderr, "nvgpu-lean: op stream %p t%lx d%d: %s\n", (void *)o->stream, (unsigned long)pthread_self() & 0xffffff, gcur,
+          what);
 }
 
 // An operation run; a traced copy or set reported (profiler.h) once it has.
