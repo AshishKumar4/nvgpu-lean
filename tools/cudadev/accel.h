@@ -1287,7 +1287,8 @@ static CUresult accelKernel(Op *o) {
   lean_object *g = NULL, *m = NULL;
   char path[700], bin[700];
   // A kernel NVGPU_LEAN_ACCEL_SPILL names, beside resident memory: that memory brought here first, the
-  // launch run from files, and every page sent again before the next resident launch.
+  // launch run from files, and the pages it changed taken back where they are kept (`accelTakeBack`'s
+  // writes: a page the host's GPU holds is written there, `resPoke`).
   const int spilled = resOn() && (accelListed("NVGPU_LEAN_ACCEL_SPILL", f->name) || accelCheckOf(f->name));
   // A resident launch's directory is its thread's for the device, kept between launches (`runDirs`).
   const int reuse = resOn() && !spilled;
@@ -1373,7 +1374,10 @@ static CUresult accelKernel(Op *o) {
   }
   ok = accelTakeBack(mlo, lean_sarray_cptr(m), after, n);
   free(after);
-  if (ok && (!spilled || accelHostAll(1))) r = CUDA_SUCCESS;
+  // Not every page marked this side's after it: a page the take-back wrote to the host's GPU alone
+  // (`resPoke`) would be sent over from here as it was before the launch, its output lost (Dew's top-k
+  // reference selection, its scatter spilled: every index lost, 466 of 3360 mask bits wrong, 2 of 2 runs).
+  if (ok) r = CUDA_SUCCESS;
   tp[5] = accelNow();
   if (getenv("NVGPU_LEAN_VERBOSE"))
     fprintf(stderr, "nvgpu-lean: accel %s: export %.3f s, memory out %.3f s (%.1f MB), build %.3f s, run %.3f s, "

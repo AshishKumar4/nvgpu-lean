@@ -669,6 +669,18 @@ static int resWrote(CUdeviceptr a, size_t n, int before) {
     for (uint64_t p = p0; p < p1; p++) q->known[p] = q->runs;
     return 1;
   }
-  resMarkHost(q, p0, p1);
+  // A page only the host's GPU holds as it is now (`gpu`: a take-back's write, `resPoke`) is never this side's
+  // by a mark over a range: what this side has of it is older, and sent it would undo the GPU's. A write here
+  // to such a page brings it here first (`before`), so for a write's own range none is left.
+  for (uint64_t p = p0; p < p1;) {
+    if (q->gpu[p]) {
+      p++;
+      continue;
+    }
+    uint64_t e = p + 1;
+    while (e < p1 && !q->gpu[e]) e++;
+    resMarkHost(q, p, e);
+    p = e;
+  }
   return 1;
 }
