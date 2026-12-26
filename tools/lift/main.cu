@@ -192,6 +192,45 @@ __global__ void pageDiff(const uint8_t* a, const uint8_t* b, uint64_t size, uint
   if (threadIdx.x == 0) flags[blockIdx.x] = (uint8_t)differ;
 }
 static std::map<unsigned, Segment> segs;
+
+// Device memory that grows in place: addresses reserved once (1 TiB), physical memory mapped into them as the
+// segment grows (CUDA's virtual memory management). A segment's growth needs only the new bytes, twice (`d` and
+// `seen`): reallocated and copied, its old and new copies together took four times its size, and a resident
+// device's 5.4 GB span was refused on an A10 the harness held 16 GB of (Dew's emulated A100 attention routes,
+// every kernel after that in the simulator).
+struct GrowBuf { CUdeviceptr va = 0; size_t mapped = 0; std::vector<std::pair<CUmemGenericAllocationHandle, size_t>> chunks; };
+static std::map<unsigned, GrowBuf> growD, growSeen;
+constexpr size_t kReserve = 1ull << 40;
+
+static bool growTo(GrowBuf& b, size_t want) {
+  if (want <= b.mapped) return true;
+  int dev = 0;
+  if (cudaGetDevice(&dev) != cudaSuccess) return false;
+  CUmemAllocationProp prop = {};
+  prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+  prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+  prop.location.id = dev;
+  size_t g = 0;
+  if (cuMemGetAllocationGranularity(&g, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS || g == 0) return false;
+  want = (want + g - 1) / g * g;
+  if (!b.va && cuMemAddressReserve(&b.va, kReserve, g, 0, 0) != CUDA_SUCCESS) { b.va = 0; return false; }
+  if (want > kReserve) return false;
+  const size_t n = want - b.mapped;
+  CUmemGenericAllocationHandle h;
+  if (cuMemCreate(&h, n, &prop, 0) != CUDA_SUCCESS) return false;
+  if (cuMemMap(b.va + b.mapped, n, 0, h, 0) != CUDA_SUCCESS) { cuMemRelease(h); return false; }
+  CUmemAccessDesc access = {};
+  access.location = prop.location;
+  access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+  if (cuMemSetAccess(b.va + b.mapped, n, &access, 1) != CUDA_SUCCESS) {
+    cuMemUnmap(b.va + b.mapped, n);
+    cuMemRelease(h);
+    return false;
+  }
+  b.chunks.push_back({h, n});
+  b.mapped += n;
+  return true;
+}
 static double msSince(std::chrono::steady_clock::time_point t) {
   return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
@@ -722,23 +761,16 @@ int main(int argc, char** argv) {
         unsigned i; uint64_t base, size; in >> i >> base >> size;
         bool ok = true;
         if (segs[i].base != base || segs[i].size != size) {
-          // A new range: the bytes where the old and the new overlap kept, the rest zero (the
-          // segment's and what the backend knew of it alike).
-          uint8_t *d = nullptr, *seen = nullptr;
-          const uint64_t n = size ? size : 1;
-          ok = cudaMalloc(&d, n) == cudaSuccess && cudaMemset(d, 0, n) == cudaSuccess &&
-               cudaMalloc(&seen, n) == cudaSuccess && cudaMemset(seen, 0, n) == cudaSuccess;
-          const uint64_t lo = std::max(base, segs[i].base), hi = std::min(base + size, segs[i].base + segs[i].size);
-          if (ok && segs[i].d && lo < hi)
-            ok = cudaMemcpy(d + (lo - base), segs[i].d + (lo - segs[i].base), hi - lo, cudaMemcpyDeviceToDevice) == cudaSuccess &&
-                 cudaMemcpy(seen + (lo - base), segs[i].seen + (lo - segs[i].base), hi - lo, cudaMemcpyDeviceToDevice) == cudaSuccess;
+          // A new size: the bytes it keeps kept, in place (`growTo`), the rest zero (the segment's and what the
+          // backend knew of it alike). A segment keeps its base (the device's window, `resBase`): another is refused.
+          const uint64_t old = segs[i].size;
+          ok = (old == 0 || segs[i].base == base) && growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
+          uint8_t* d = (uint8_t*)growD[i].va;
+          uint8_t* seen = (uint8_t*)growSeen[i].va;
+          if (ok && size > old)
+            ok = cudaMemset(d + old, 0, size - old) == cudaSuccess && cudaMemset(seen + old, 0, size - old) == cudaSuccess;
           if (ok) {
-            if (segs[i].d) cudaFree(segs[i].d);
-            if (segs[i].seen) cudaFree(segs[i].seen);
             segs[i].d = d; segs[i].seen = seen; segs[i].base = base; segs[i].size = size;
-          } else {
-            if (d) cudaFree(d);
-            if (seen) cudaFree(seen);
           }
         }
         printf(ok ? "ok\n" : "fail\n");
