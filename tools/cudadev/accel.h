@@ -1330,9 +1330,11 @@ static CUresult accelKernel(Op *o) {
       // Memory past the host GPU's room (an emulated 80 GB device on a 24 GB A10): the launch is the
       // simulator's, the harness and what it holds kept for the launches that fit.
       if (resRefused) {
-        note("%s: its memory (%.1f GB) has no room on the host's GPU; the simulator runs it", f->name,
-             (double)(hi - lo + mhi - mlo) / 1e9);
-        accelLiftFailed = 2;  // its own note, not stream.h's "not lifted"
+        // The span the device's allocations cover, not what they hold: a framework's preallocated pool
+        // (XLA_PYTHON_CLIENT_PREALLOCATE, its share of the emulated device) counts whole.
+        note("its memory (%.1f GB: allocations %.1f, modules %.1f) has no room on the host's GPU",
+             (double)(hi - lo + mhi - mlo) / 1e9, (double)(hi - lo) / 1e9, (double)(mhi - mlo) / 1e9);
+        accelLiftFailed = 3;  // its own note, not stream.h's "not lifted"
       }
       goto done;
     }
