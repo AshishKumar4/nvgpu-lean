@@ -70,9 +70,12 @@ structure Placed where
 `count - 1 - i`; `alternating`, `i % 2`; `word_bytes` (4 by default) their stride. `none`: tensor data (`null`).
 Nothing is generated here: the pattern is a function of the index. -/
 def wordsOf (b : Json) : Except String (Option NV.PTX.Words) := do
+  let words := (b.getObjVal? "words").toOption.getD .null
+  if words.isNull then return none
+  -- Known words are 4 or 8 bytes apart; tensor data (`null`) may have any element width.
   let stride := ((b.getObjValAs? Nat "word_bytes").toOption).getD 4
   unless stride == 4 || stride == 8 do throw s!"words: word_bytes {stride}, neither 4 nor 8"
-  match (b.getObjVal? "words").toOption.getD .null with
+  match words with
   | .null => return none
   | .arr ws =>
     let ws ← ws.mapM fun w => do pure (← w.getNat?).toUInt32
@@ -107,6 +110,8 @@ private def pat (fs : List (String × Json)) : Json := Json.mkObj [("words", Jso
 #guard ((wordsOf (Json.mkObj [("words", Json.arr #[Json.num 1, Json.num 2])])).toOption.join.map (·.take 2)) ==
   some #[1, 2]
 #guard ((wordsOf (Json.mkObj [("words", .null)])).toOption.join.map (·.count)) == none
+#guard ((wordsOf (Json.mkObj [("words", .null), ("word_bytes", Json.num 2)])).toOption.join.map (·.count)) == none
+#guard (wordsOf (Json.mkObj [("words", .null), ("word_bytes", Json.num 1)])).toOption.isSome
 
 /-- Place buffers one after another, each at its recorded address's offset within a page. -/
 def place (bufs : Array Json) : Except String Placed := do
