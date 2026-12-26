@@ -527,9 +527,15 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
           std::map<uint32_t, uint64_t> at;
           const uint32_t* tr = traceHost;
           for (uint64_t w = 0; w < traceWarps; ++w) at[tr[lift::TRACE_WORDS * w]]++;
-          fprintf(runLog, "still running after %d s (NVGPU_LEAN_ACCEL_TRACE); warps by the last branch target reached:\n",
-                  traceSeconds);
-          for (const auto& [pc, n] : at) fprintf(runLog, "  %#06x: %llu\n", pc, (unsigned long long)n);
+          // Written out before any CUDA call below, and on standard error too (serve.log, whose tail a harness's
+          // death reports): a copy beside the wedged kernel may itself never finish, and the table sat unflushed
+          // in the run log (a B200 gemm cell's trace, its harness asleep in the copy's wait to the deadline).
+          for (FILE* f : {runLog, stderr}) {
+            fprintf(f, "%s: still running after %d s (NVGPU_LEAN_ACCEL_TRACE); warps by the last branch target reached:\n",
+                    dir.c_str(), traceSeconds);
+            for (const auto& [pc, n] : at) fprintf(f, "  %#06x: %llu\n", pc, (unsigned long long)n);
+            fflush(f);
+          }
           cudaStream_t side;
           CK(cudaStreamCreateWithFlags(&side, cudaStreamNonBlocking));
           // The fault flags so far (a refused operation that left its waiters waiting, `FAULT`).
