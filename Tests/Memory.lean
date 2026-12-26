@@ -169,6 +169,22 @@ def tests : Except String T := do
                               (2003, origin, req .global .ld [some ln])]
   t := t.check "a load behind its thread's store to a line being filled reads the store" (ds[3]!.resp == #[7])
     s!"{ds[3]!.resp}"
+  -- Every MSHR taken (two here): a load of a new line waits for one, holding the line; a thread's store to it and
+  -- its load of the same word behind, both sent back, go on in that order once the line is let go: the load reads
+  -- the store.
+  let c2 : Config := { cfg with l1Mshrs := 2 }
+  let fresh2 : MemSys := Id.run do
+    let mut m := MemSys.init c2 p.sms.value (Store.empty base size)
+    for sm in [0:p.sms.value] do m := m.addCta sm 0 (sm / 4) (sm % 4) 49152
+    return m
+  let l0 := base.toNat / cfg.lineBytes + 5000
+  let (_, ds) ← runAll fresh2 [(3000, origin, req .global .ld [some (g l0)]),
+                               (3001, origin, req .global .ld [some (g (l0 + 1))]),
+                               (3002, origin, req .global .ld [some (g (l0 + 2) + 4)]),
+                               (3003, origin, req .global .st [some (g (l0 + 2))] (data := #[9])),
+                               (3004, origin, req .global .ld [some (g (l0 + 2))])]
+  t := t.check "a load behind its thread's store, both waiting on a line held for an MSHR, reads the store"
+    (ds[4]!.resp == #[9]) s!"{ds[4]!.resp}"
   -- Local memory: lanes' words interleave, so one lane's 16 bytes span four lines.
   let ml := fresh.addWarp 0 0 0 64
   let (m, ds) ← runAll ml [(0, origin, req .«local» .st [some 16] (bytes := 16) (data := #[1, 2, 3, 4])),

@@ -162,6 +162,7 @@ struct SmMem {
   Tags l1;
   std::unordered_map<u64, std::vector<std::pair<u64, u64>>> mshr;
   std::unordered_map<u64, u64> mshrBlocked;
+  std::unordered_map<u64, std::vector<u64>> lineWait;  // Sm.lean's `lineWait`
   std::unordered_map<u64, u64> pending, pendingWrites;
   std::vector<Stamped> outbox;
   std::unordered_map<u64, u64> writeOut;
@@ -728,12 +729,24 @@ struct SmMem {
     const MReq& req = *r.req;
     u64 n = popcount(g.sectors);
     bool isLocal = req.space == Space::local;
+    // Sent back, a warp's request into the line's queue of those sent back (Sm.lean's tag stage).
+    auto back = [&]() {
+      if (!r.async) {
+        auto& w = lineWait[g.line];
+        if (std::find(w.begin(), w.end(), id) == w.end()) w.push_back(id);
+      }
+      pushTag(t + c.wavefrontCycles, id, g);
+    };
+    if (!r.async) {
+      auto it = lineWait.find(g.line);
+      if (it != lineWait.end() && !it->second.empty() && it->second[0] != id) { back(); return; }
+    }
     auto blocked = mshrBlocked.find(g.line);
-    if (blocked != mshrBlocked.end() && blocked->second != id) { pushTag(t + c.wavefrontCycles, id, g); return; }
+    if (blocked != mshrBlocked.end() && blocked->second != id) { back(); return; }
     if (req.op == Op::ld && !(bypassL1(req) || r.async) && !mshr.count(g.line) &&
         l1.present(g.line, g.sectors) != g.sectors && mshr.size() >= c.l1Mshrs) {
       mshrBlocked[g.line] = id;
-      pushTag(t + c.wavefrontCycles, id, g);
+      back();
       return;
     }
     if (blocked != mshrBlocked.end() && blocked->second == id) mshrBlocked.erase(g.line);
@@ -743,9 +756,17 @@ struct SmMem {
         for (auto& [tx, _] : it->second)
           if (!txns[tx].waiters.empty()) {
             mshrBlocked[g.line] = id;  // the line held for the write (Sm.lean's tag stage)
-            pushTag(t + c.wavefrontCycles, id, g);
+            back();
             return;
           }
+    }
+    {
+      auto it = lineWait.find(g.line);
+      if (it != lineWait.end()) {
+        auto& w = it->second;
+        w.erase(std::remove(w.begin(), w.end(), id), w.end());
+        if (w.empty()) lineWait.erase(it);
+      }
     }
     passed(id);
     switch (req.op) {
