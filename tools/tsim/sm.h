@@ -165,6 +165,7 @@ struct SmMem {
   std::unordered_map<u64, u64> pending, pendingWrites;
   std::vector<Stamped> outbox;
   std::unordered_map<u64, u64> writeOut;
+  std::unordered_map<u64, u64> lastTag;  // Sm.lean's `lastTag`
   std::map<std::pair<u64, u64>, std::vector<Held>> held;
   std::map<std::pair<u64, u64>, u64> mbar;  // (cta, address) -> mbarrier word
   u64 seq = 0;
@@ -436,6 +437,15 @@ struct SmMem {
     return id;
   }
 
+  // Sm.lean's `tagAt`: a routed line's tag event no sooner than the line's latest one.
+  void tagAt(u64 t, u64 id, LineAccess g) {
+    auto lt = lastTag.find(g.line);
+    t = std::max(t, lt != lastTag.end() ? lt->second : 0);
+    if (lastTag.size() >= 4096)
+      for (auto it = lastTag.begin(); it != lastTag.end();) it = it->second > t ? std::next(it) : lastTag.erase(it);
+    lastTag[g.line] = t;
+    pushTag(t, id, std::move(g));
+  }
   void pushTag(u64 t, u64 id, LineAccess g) {
     SmEv e; e.kind = SmEv::tag; e.req = id; e.g = std::move(g);
     push(t, std::move(e));
@@ -465,7 +475,7 @@ struct SmMem {
           else {
             u64 cyc = std::max<u64>(1, (popcount(g.sectors) + c.l1TagSectors - 1) / std::max<u64>(1, c.l1TagSectors));
             u64 tt = (u64)ports[resIndex(SmRes::tag)].reserve(t, cyc);
-            pushTag(tt, id, g);
+            tagAt(tt, id, g);
           }
         }
         break;
@@ -513,7 +523,7 @@ struct SmMem {
         for (auto& g : groups) {
           u64 cyc = std::max<u64>(1, (popcount(g.sectors) + c.l1TagSectors - 1) / std::max<u64>(1, c.l1TagSectors));
           u64 tt = (u64)ports[resIndex(SmRes::tag)].reserve(t, cyc);
-          pushTag(tt, id, g);
+          tagAt(tt, id, g);
         }
         break;
       }

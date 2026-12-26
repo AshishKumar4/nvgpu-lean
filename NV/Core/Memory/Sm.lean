@@ -253,6 +253,9 @@ structure SmMem where
   /-- Per line, the last cycle a write of this SM to it occupies the crossbar port: a later request
   to the line leaves no earlier, so it reaches the L2 behind the write (`sendLine`). -/
   writeOut : Std.HashMap Nat Nat := {}
+  /-- Line ↦ when the latest request routed to it reaches the tag stage (`tagAt`): a later request's line
+  reaches it no sooner, so the SM's accesses to a line come to the tag stage in the order it routed them. -/
+  lastTag : Std.HashMap Nat Nat := {}
   /-- The data-race check (`Config.races`): its state, kept only when on. -/
   race : RaceCheck := {}
   /-- Per CTA and barrier address, the `try_wait`s held on it (`bankStage`). -/
@@ -635,6 +638,15 @@ def clusterParts (dir : Directory) (sm cta : Nat) (req : Req) (space := Space.sh
       if lanes.contains l then req.addrs[l]!.map clusterOffset else none
     return (psm, pcta, lanes, { req with space, addrs })
 
+/-- Line `g`'s tag-stage event for request `id` at `t`, or past the line's latest one (`lastTag`): each line
+of a request takes the tag port's first free slot from its route time, so a later load's line could be
+stamped ahead of an earlier store's to the same line and perform first (Rime's wider diagonal walk on a
+B300: a lane's checkpoint read back before its own store). Pushed after an equal time's, it follows it. -/
+private def tagAt (m : SmMem) (t id : Nat) (g : LineAccess) : SmMem :=
+  let t := max t (m.lastTag.getD g.line 0)
+  let lt := if m.lastTag.size < 4096 then m.lastTag else m.lastTag.filter fun _ v => v > t
+  { m with lastTag := lt.insert g.line t }.push t (.tag id g)
+
 /-- Send request `id`, past the LSU at `t`, to the stage its space starts at. -/
 private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmMem := do
   let c := m.cfg
@@ -655,7 +667,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
       else
         let i := SmRes.tag.index c
         let (tt, p) := m.ports[i]!.reserve t (tagCycles c g)
-        m := { m with ports := m.ports.set! i p }.push tt (.tag id g)
+        m := { m with ports := m.ports.set! i p }.tagAt tt id g
   | .«local» =>
     -- Local memory lives in device memory, interleaved so that consecutive 32-bit words belong to
     -- consecutive lanes (CUDA Programming Guide, "Local Memory"): the lines it occupies there. An
@@ -676,7 +688,7 @@ private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmM
     for g in groups do
       let i := SmRes.tag.index c
       let (tt, p) := m.ports[i]!.reserve t (tagCycles c g)
-      m := { m with ports := m.ports.set! i p }.push tt (.tag id g)
+      m := { m with ports := m.ports.set! i p }.tagAt tt id g
   | .shared =>
     if active then m := m.record t (.issue key (m.agent r) (m.sm, r.origin.cta) req)
     m := m.modReq id ({ · with parts := 1, toOrder := 1 })
