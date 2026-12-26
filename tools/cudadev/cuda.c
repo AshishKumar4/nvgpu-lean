@@ -141,7 +141,7 @@ static CUdeviceptr gpuBase(int g) { return DEVICE_BASE + (CUdeviceptr)g * device
 // (cuMemAddressReserve) as large as the memory, as a program that maps memory into one range as it needs it makes,
 // fit beside the allocations in use, two at once (one program's workspace still held as the next makes its own:
 // Rime's tests in one process). The memory in use is counted apart (`inUse`), against the part's. (The window is
-// the device store's range, whose page table, a word per 64 KiB, grows with it: 48 MB for a B200's.)
+// the device store's range, whose page table, a word per 64 KiB, grows with it: 96 MB for a B200's.)
 static uint64_t windowBytes(int g) { return 4 * gpus[g].part->memBytes; }
 // The device whose window holds `x`, or -1.
 static int gpuAt(CUdeviceptr x) {
