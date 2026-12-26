@@ -768,6 +768,21 @@ class Engine {
         pc += 1;
         continue;
       }
+      // An unguarded constant load on the way (`LDCU.64 UR4, c[0x0][0x380]` between the wait and its branch): no
+      // memory request, so a recorded instance of it stands for it (its kind and indexed constant line).
+      if (in.hasTiming && in.guard < 0 && (in.opcode == "LDC" || in.opcode == "LDCU" || in.opcode == "ULDC")) {
+        const Event* r = nullptr;
+        for (auto& x : evs)
+          if (x.pc == pc && x.kind != Kind::mem) { r = &x; break; }
+        if (r == nullptr) break;
+        ev.kind = r->kind;
+        ev.constLine = r->constLine;
+        for (Loc l : in.writes)
+          if (l == pred) pred = 0xFFFF;
+        out.push_back(ev);
+        pc += 1;
+        continue;
+      }
       break;
     }
     // The way from the wait, each instruction's form, guard (its predicate's index, ! when negated) and target.
