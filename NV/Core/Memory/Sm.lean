@@ -639,12 +639,12 @@ def clusterParts (dir : Directory) (sm cta : Nat) (req : Req) (space := Space.sh
       if lanes.contains l then req.addrs[l]!.map clusterOffset else none
     return (psm, pcta, lanes, { req with space, addrs })
 
-/-- Send request `id`, past the LSU at `t`, to the stage its space starts at. -/
 /-- Request `id` queued at `line`'s tag stage behind the SM's earlier requests to it (`lineWait`). -/
 def lineQueue (m : SmMem) (line id : Nat) : SmMem :=
   let w := m.lineWait.getD line #[]
   if w.contains id then m else { m with lineWait := m.lineWait.insert line (w.push id) }
 
+/-- Send request `id`, past the LSU at `t`, to the stage its space starts at. -/
 private def route (m : SmMem) (t id : Nat) (dir : Directory) : Except String SmMem := do
   let c := m.cfg
   let r := m.reqs[id]!
