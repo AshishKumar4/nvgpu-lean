@@ -353,6 +353,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 25 | inferred | engine | `meas` b200/out/dram.txt:2 | the read's best of five by events, less ~3 µs of launch |
 | `mem.dramBanks` | 64 | inferred | engine | `meas` b200/out/tma.txt:16 | the chip's TMA stream from DRAM within 6% on the B200 and 10% on the B300, where more banks add nothing |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
+| `mem.l2DirtyLines` | 0 | inferred | engine | ``  |  |
+| `mem.l2WriteMissBytes` | 0 | inferred | engine | ``  |  |
 
 ## Tensor cores (per SM per cycle, dense)
 
