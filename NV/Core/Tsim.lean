@@ -218,7 +218,8 @@ def config (c : Memory.Config) : Json := Json.mkObj [
   ("atomCycles", n c.atomCycles), ("dsmem", rate c.dsmem), ("dsmemOut", n c.dsmemOut), ("dsmemBack", n c.dsmemBack),
   ("pairOut", n c.pairOut), ("pairBack", n c.pairBack), ("smemAtomInterval", n c.smemAtomInterval),
   ("tmemLatency", n c.tmemLatency), ("wgmmaOperandData", n c.wgmmaOperandData), ("tryWaitLimit", n c.tryWaitLimit),
-  ("tryWaitWake", n c.tryWaitWake), ("lookahead", n c.lookahead)]
+  ("tryWaitWake", n c.tryWaitWake), ("lookahead", n c.lookahead), ("dirtyLines", n c.dirtyLines),
+  ("writeMissBytes", n c.writeMissBytes)]
 
 /-- The engine's parameters: every one `NV.Core.Engine` reads outside the memory system. -/
 def params (p : Params) : Json :=

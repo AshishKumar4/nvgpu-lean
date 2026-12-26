@@ -198,6 +198,13 @@ structure MemoryParams where
   /-- Picoseconds a read holds its bank (its row's activation, the transfer and the precharge: the row
   cycle). -/
   dramBankPs : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  /-- The dirty lines an L2 slice keeps: past them its oldest dirty line goes back to DRAM and stays, clean
+  (`L2.fillL2`), so a stream of writes takes DRAM's time as it is written. 0: no limit (a dirty line goes back only
+  when evicted). -/
+  l2DirtyLines : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  /-- The slice time a written sector the slice lacks takes beyond its write, as bytes at the slice's read rate
+  (`L2.sliceStage`): its line's allocation. 0: none. -/
+  l2WriteMissBytes : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
   /-- Cycles an atomic or reduction spends in its L2 slice's atomic unit beyond a hit, before
   its answer leaves (`L2.atomStage`); 0 where the unit answers with the hit's latency. -/
   l2AtomicCycles : Fact Nat :=
