@@ -24,34 +24,36 @@ static struct {
   int pipelined;  // sent without waiting: its directory is taken again by later launches
 } accelPend[ACCEL_PENDING];
 
-// Why the harness went: its exit, and the end of its log, for a note (`accelServerStop` sets it).
+// Why the last harness went, for its notes: its exit or signal (a program stopped from outside takes its harness
+// with it) and the end of its log; set where it is reaped, kept for the notes a restart then makes.
 static char serverGone[900];
+
+static void serverWhy(int st) {
+  size_t n = 0;
+  char path[700];
+  snprintf(path, sizeof path, "%s/serve.log", server.dir);
+  char *log = slurp(path, &n);
+  const size_t from = n > 500 ? n - 500 : 0;
+  if (WIFSIGNALED(st))
+    snprintf(serverGone, sizeof serverGone, "killed by signal %d; %s ends: %.*s", WTERMSIG(st), path,
+             (int)(n - from), log ? log + from : "");
+  else
+    snprintf(serverGone, sizeof serverGone, "exit %d; %s ends: %.*s", WIFEXITED(st) ? WEXITSTATUS(st) : -1, path,
+             (int)(n - from), log ? log + from : "");
+  free(log);
+}
 
 static void accelServerStop(void) {
   if (server.in) fclose(server.in);
   if (server.out) fclose(server.out);
-  serverGone[0] = 0;
   int st = 0;
-  if (server.pid > 0 && waitpid(server.pid, &st, 0) == server.pid) {
-    size_t n = 0;
-    char path[700];
-    snprintf(path, sizeof path, "%s/serve.log", server.dir);
-    char *log = slurp(path, &n);
-    size_t from = n > 500 ? n - 500 : 0;
-    if (WIFSIGNALED(st))
-      snprintf(serverGone, sizeof serverGone, "killed by signal %d; %s ends: %.*s", WTERMSIG(st), path,
-               (int)(n - from), log ? log + from : "");
-    else
-      snprintf(serverGone, sizeof serverGone, "exit %d; %s ends: %.*s", WIFEXITED(st) ? WEXITSTATUS(st) : -1, path,
-               (int)(n - from), log ? log + from : "");
-    free(log);
-  }
+  if (server.pid > 0 && waitpid(server.pid, &st, 0) == server.pid) serverWhy(st);
   server.in = server.out = NULL;
   server.pid = -1;
   // Answers not read are gone with the harness, and with them what those runs wrote.
   if (accelDone < accelSent) {
-    note("the accelerated mode's harness stopped with %llu launches unanswered",
-         (unsigned long long)(accelSent - accelDone));
+    note("the accelerated mode's harness stopped with %llu launches unanswered: %s",
+         (unsigned long long)(accelSent - accelDone), serverGone);
     accelAsyncFailed = 1;
     accelDone = accelSent;
   }
@@ -105,7 +107,12 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
 }
 
 static int accelServer(void) {
-  if (server.pid > 0 && waitpid(server.pid, NULL, WNOHANG) == 0) return 1;
+  if (server.pid > 0) {
+    int st = 0;
+    const pid_t w = waitpid(server.pid, &st, WNOHANG);
+    if (w == 0) return 1;
+    if (w == server.pid) serverWhy(st);
+  }
   server.pid = -1;
   accelServerStop();
   char sdir[600], bin[700], cmd[4096];
@@ -415,7 +422,7 @@ static int resStart(void) {
       int held = 0;
       for (uint64_t p = 0; p < q->pages && !held; p++) held = q->gpu[p] || q->known[p] != q->runs;
       if (held) {
-        note("the accelerated mode's harness stopped with device memory only it held");
+        note("the accelerated mode's harness stopped with device memory only it held: %s", serverGone);
         return 0;
       }
       if (res.server) resMarkHost(q, 0, q->pages);
