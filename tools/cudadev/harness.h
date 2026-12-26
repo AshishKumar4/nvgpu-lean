@@ -357,8 +357,12 @@ static int resOn(void) {
 static CUdeviceptr resBase(int i) { return gpuBase(gcur) + (i ? windowBytes(gcur) : 0); }
 
 // One request to the harness and its `ok` (the lock held), the pipelined runs' answers read first.
+// The last resident request was refused with the harness alive (`resAsk`): the host GPU had no room for it.
+static int resRefused;
+
 static int resAsk(const char *fmt, ...) {
   char ans[16] = "";
+  resRefused = 0;
   if (!accelDrain(accelSent)) return 0;
   va_list ap;
   va_start(ap, fmt);
@@ -375,6 +379,7 @@ static int resAsk(const char *fmt, ...) {
     return 0;
   }
   if (bad || strcmp(ans, "ok") != 0) {
+    resRefused = !bad && strcmp(ans, "fail") == 0;
     note("the accelerated mode's harness refused a resident-memory request (%s)", ans);
     return 0;
   }

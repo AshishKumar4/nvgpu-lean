@@ -1190,7 +1190,16 @@ static CUresult accelKernel(Op *o) {
     if (runCur[gcur]->se) runCur[gcur]->se->built = 1;
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which
     // then holds every page.
-    if (!resStart() || !resCover(0, hi - lo, windowBytes(gcur)) || !resCover(1, mhi - mlo, MODULE_BYTES)) goto done;
+    if (!resStart() || !resCover(0, hi - lo, windowBytes(gcur)) || !resCover(1, mhi - mlo, MODULE_BYTES)) {
+      // Memory past the host GPU's room (an emulated 80 GB device on a 24 GB A10): the launch is the
+      // simulator's, the harness and what it holds kept for the launches that fit.
+      if (resRefused) {
+        note("%s: its memory (%.1f GB) has no room on the host's GPU; the simulator runs it", f->name,
+             (double)(hi - lo + mhi - mlo) / 1e9);
+        accelLiftFailed = 1;
+      }
+      goto done;
+    }
     ResSeg *sg = &res.seg[gcur][0], *sm = &res.seg[gcur][1];
     if (!resMove(0, 0, sg->size / RES_PAGE, 1) || !resMove(1, 0, sm->size / RES_PAGE, 1) || !resDrop(0) ||
         !resDrop(1))
