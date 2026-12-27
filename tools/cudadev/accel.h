@@ -720,7 +720,12 @@ static void accelPrebuildOne(CUfunction g, unsigned threads, int jobs) {
   pthread_mutex_unlock(&buildLock);
   if (known) return;
   char dir[600], kdir[600], cubin[700], path[700];
-  snprintf(dir, sizeof dir, "%s/nvgpu-lean-run-%d-pre%d-%d-%u", accelScratch(), (int)getpid(), gcur, k, threads);
+  // A directory of this call's own: two callers of one kernel (a module's prebuild and a graph's, on two threads)
+  // shared one, and the second, finding the first's build queued, removed the directory it would read (FSDP on
+  // h100x2: "no such file or directory … pre0-335-256/kernel.jsonl").
+  static unsigned calls;
+  const unsigned call = __atomic_fetch_add(&calls, 1, __ATOMIC_RELAXED);
+  snprintf(dir, sizeof dir, "%s/nvgpu-lean-run-%d-pre%d-%d-%u-%u", accelScratch(), (int)getpid(), gcur, k, threads, call);
   if (mkdirs(dir) != 0) return;
   enterLean();
   lean_object *msg = ioValue(nvgpu_launch_export(lend(), (uint32_t)k, 1, 1, 1, threads, 1, 1, 1, 1, 1, 0,
