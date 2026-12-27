@@ -59,10 +59,16 @@ static FILE* runLog = stdout;
 static lift::MbEvent* mbEvents;  // NVGPU_LEAN_ACCEL_TRACE's mbarrier log (host side)
 static unsigned long long* traceBad;  // its out-of-range global accesses (`Ctx.bad`)
 
-#define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
-  fprintf(runLog, "CUDA %s at %s:%d\n", cudaGetErrorString(e_), __FILE__, __LINE__); return 1; } } while (0)
+// A failed CUDA call, in the run's log and on the harness's standard error (serve.log, whose tail a harness that stops
+// reports): one that lost the context ends the harness, and its run's log, in a directory under the cache, was all
+// that said why (an A10's CUTLASS d884gemm, "harness stopped: exit 1" with serve.log empty).
+static void ckSay(const char* what, const char* file, int line) {
+  fprintf(runLog, "CUDA %s at %s:%d\n", what, file, line);
+  if (runLog != stderr) { fprintf(stderr, "lift-run: CUDA %s at %s:%d\n", what, file, line); fflush(stderr); }
+}
+#define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { ckSay(cudaGetErrorString(e_), __FILE__, __LINE__); return 1; } } while (0)
 #define CU(x) do { CUresult e_ = (x); if (e_ != CUDA_SUCCESS) { const char* s_ = "?"; cuGetErrorString(e_, &s_); \
-  fprintf(runLog, "CUDA %s at %s:%d\n", s_, __FILE__, __LINE__); return 1; } } while (0)
+  ckSay(s_, __FILE__, __LINE__); return 1; } } while (0)
 
 static bool readFile(const std::string& p, std::vector<uint8_t>* v) {
   FILE* f = fopen(p.c_str(), "rb");
