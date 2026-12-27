@@ -258,6 +258,28 @@ struct Deferred {
 
 // NVGPU_LEAN_RES_TRACE=1: the resident module data's first page digested after a run, on its run log's phases line,
 // which the backend reports (a launch whose run changes the module data it does not write shows there).
+static std::string pageDigests() {
+  // NVGPU_LEAN_RES_DIGEST=ADDR[,ADDR...]: the global segment's page holding each, digested after each run.
+  const char* v = getenv("NVGPU_LEAN_RES_DIGEST");
+  std::string out;
+  for (const char* at = v; at && *at;) {
+    const uint64_t a = strtoull(at, nullptr, 0) & ~0xffffull;
+    for (auto& [i, sg] : segs)
+      if (i % 2 == 0 && a >= sg.base && a + 65536 <= sg.base + sg.size) {
+        std::vector<uint8_t> h(65536);
+        if (cudaMemcpy(h.data(), sg.d + (a - sg.base), h.size(), cudaMemcpyDeviceToHost) != cudaSuccess) break;
+        uint64_t x = 0xcbf29ce484222325ull;
+        for (uint8_t b : h) x = (x ^ b) * 0x100000001b3ull;
+        char buf[80];
+        snprintf(buf, sizeof buf, ", page %#llx %016llx", (unsigned long long)a, (unsigned long long)x);
+        out += buf;
+      }
+    at = strchr(at, ',');
+    if (at) at++;
+  }
+  return out;
+}
+
 static std::string moduleDigest(const uint8_t* d, uint64_t bytes) {
   static const bool on = getenv("NVGPU_LEAN_RES_TRACE") && strcmp(getenv("NVGPU_LEAN_RES_TRACE"), "0") != 0;
   if (!on || !d || !bytes) return "";
@@ -267,7 +289,7 @@ static std::string moduleDigest(const uint8_t* d, uint64_t bytes) {
   for (uint8_t b : h) x = (x ^ b) * 0x100000001b3ull;
   char out[64];
   snprintf(out, sizeof out, ", module page %016llx", (unsigned long long)x);
-  return out;
+  return out + pageDigests();
 }
 // Per slot: the pinned staging a run uploads from and reads its fault word back into, and the event its
 // read-back completes.
