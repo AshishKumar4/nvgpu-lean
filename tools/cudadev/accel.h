@@ -375,15 +375,19 @@ static unsigned long firstKB(void) {
 
 // The cache's directory for the lifted kernel of a listing whose digest is `kh`, at `threads` a block,
 // and its cubin there; the key they are named by returned.
+static int accelNeverOptimize(void);
+
 static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift, int optimized, char *kdir,
                                 size_t kdirSize, char *cubin, size_t cubinSize) {
-  // A first build's key versioned, as its compile's (`accelBuild`): bundles 28566b666086 to 7dab0a06ec0d left a cap's
-  // optimized fallback under it.
-  const char *opt = optimized ? "" : nvvmOpt(0)[0] ? "-Xcicc -O0 2" : "first, NVVM optimized 2";
+  // A first build's key versioned under NVGPU_LEAN_ACCEL_OPTIMIZE=0, as its compile's (`accelBuild`): bundles
+  // 28566b666086 to 7dab0a06ec0d left a cap's optimized fallback under it.
+  const char *opt = optimized ? "" : nvvmOpt(0)[0] ? "-Xcicc -O0" : "first, NVVM optimized";
+  const int never = !optimized && accelNeverOptimize();
   // The compiler too: a cache shared by machines on CUDA 12 and 13 drivers (`accel.sh`) keeps each's cubins.
   uint64_t h = fnv(accelArch(), strlen(accelArch()), accelNvccId());
   h = fnv(&threads, sizeof threads, h);
   h = fnv(opt, strlen(opt), h);
+  if (never) h = fnv("unoptimized 2", 13, h);
   // nvcc's extra flags (NVGPU_LEAN_ACCEL_NVCC_FLAGS) where there are any: a cache shared by processes with other flags
   // keeps each's cubins (without any, the key is as it was).
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS");
@@ -482,9 +486,11 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     // was recompiles nothing, where a key of the lifter's sources recompiled every kernel.
     uint64_t c = fnv(accelArch(), strlen(accelArch()), accelNvccId());
     c = fnv(asmOpt, strlen(asmOpt), fnv(opt, strlen(opt), fnv(flags, strlen(flags), c)));
-    // An unoptimized compile's key versioned: bundles 28566b666086 to 7dab0a06ec0d kept a cap's optimized fallback
-    // under it, which a process under NVGPU_LEAN_ACCEL_OPTIMIZE=0 would otherwise take from a cache they filled.
-    if (asmOpt[0]) c = fnv("unoptimized 2", 13, c);
+    // Under NVGPU_LEAN_ACCEL_OPTIMIZE=0 an unoptimized compile's key is versioned: bundles 28566b666086 to
+    // 7dab0a06ec0d kept a cap's optimized fallback under it, which such a process must not take from a cache they
+    // filled. To every other process an optimized cubin there is the same results, and its key is as it was (a new
+    // key is a cold build of every kernel on a shared cache).
+    if (asmOpt[0] && accelNeverOptimize()) c = fnv("unoptimized 2", 13, c);
     snprintf(path, sizeof path, "%s/lifted.cu", work);
     c = fnvFile(path, c);
     snprintf(path, sizeof path, "%s/mufu_tables.cuh", work);
