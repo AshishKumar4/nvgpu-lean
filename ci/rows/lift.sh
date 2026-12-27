@@ -151,10 +151,12 @@ for n in control f64divrel reduce welford; do
       fi
       grep -n -A12 'while (_frame.pc != LIFT_DONE)' "$d/lifted.cu" | head -30
       # The whole listing and source, kept as the row's artifacts, and the convergence barriers' and warp syncs' places.
-      grep -n 'BSSY\|BSYNC\|WARPSYNC\|BREAK\|EXIT\|CALL\|RET\|REDUX' "$one/chunk.sass" 2>/dev/null | head -120
+      grep -n 'BSSY\|BSYNC\|WARPSYNC\|BREAK\|EXIT\|RET\|REDUX' "$one/chunk.sass" 2>/dev/null | head -40
       if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
-        cp "$one/chunk.sass" "$d/lifted.cu" "$d/kernel.jsonl" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
+        cp "$one/chunk.sass" "$one/chunk.txt" "$d/lifted.cu" "$d/kernel.jsonl" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
       fi
+      # Last, as the row's log keeps its end: what failed.
+      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d):"; grep -v '^ *differs at' "$one/chunk.txt" | tail -6
       exit 1
     fi
   done
