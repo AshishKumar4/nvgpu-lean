@@ -36,7 +36,12 @@ def h100 : Params := {
     l2FarHitLatency, mioQueueDepth, lsuInterval, addressInterval, storeRegCycles, subLoadBytesPerKCycle,
     subStoreBytesPerKCycle,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
-    l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle,
+    l2SliceBytesPerCycle, dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle,
+    -- `normbwd.cu` (reads x and dy, writes dx; kinds 1 and 2) on a Modal H100 SXM at 1990 MHz, the tsim replay of its
+    -- recording: at the GH200's 21 every slice's write path held the stream to ~2.2 TB/s of the part's 2.76; DRAM's
+    -- turnaround, banks and latency, the far link and the GPC links moved it under 4%.
+    l2SliceWriteBytesPerCycle := inferred 28 "meas" "h100-sxm5/out/normbwd.txt:1-5"
+      "normbwd at 8192 and 32768 rows: -2.5, -3.1, -0.8, -3.8% where 21 gave +20, +26, +23, +22%"
     smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs
     xbarBytesPerCycle := onH200 xbarBytesPerCycle
     xbarWriteBytesPerCycle, xbarRedBytesPerCycle, gpcLinkBytesPerCycle

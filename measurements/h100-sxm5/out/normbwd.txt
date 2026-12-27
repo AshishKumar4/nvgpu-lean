@@ -1,0 +1,5 @@
+NVIDIA H100 80GB HBM3, 620.70.10, 1980 MHz, 345 MHz, 2619 MHz, 9.0
+normbwd kind=1 rows=8192 d=4096 cycles=145585 ns=73152 bytes_per_ns=2752.2
+normbwd kind=1 rows=32768 d=4096 cycles=581962 ns=291776 bytes_per_ns=2760.0
+normbwd kind=2 rows=8192 d=4096 cycles=172939 ns=86944 bytes_per_ns=2315.6
+normbwd kind=2 rows=32768 d=4096 cycles=607712 ns=304736 bytes_per_ns=2642.6
