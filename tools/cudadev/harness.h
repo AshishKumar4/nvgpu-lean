@@ -675,6 +675,9 @@ static int resPoke(CUdeviceptr dst, const void *src, size_t n) {
     if (q->host[p]) return 0;
   memcpy(res.stage, src, n);
   if (!resAsk("put %d %llu %llu\n", 2 * gcur + i, (unsigned long long)off, (unsigned long long)n)) return 0;
+  if (resTrace())
+    fprintf(stderr, "nvgpu-lean: res d%d s%d poked %#llx, %zu bytes, thread %ld\n", gcur, i, (unsigned long long)dst, n,
+            (long)syscall(SYS_gettid));
   for (uint64_t p = p0; p < p1; p++) {
     q->gpu[p] = 1;
     q->known[p] = q->runs;

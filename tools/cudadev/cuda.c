@@ -280,6 +280,8 @@ static int resWrote(CUdeviceptr a, size_t n, int before);
 static int resDeviceOp(CUdeviceptr dst, CUdeviceptr src, int value, size_t n);
 static int resPeek(void *dst, CUdeviceptr src, size_t n);
 static int resPoke(CUdeviceptr dst, const void *src, size_t n);
+// NVGPU_LEAN_RES_TRACE=1 (harness.h): the resident pages' traffic, and what moves them, on stderr.
+static int resTrace(void);
 // Managed memory (managed.h): the host's mapping of [a, a + n) when a managed allocation holds it
 // whole, which holds its bytes between device work (the lock held).
 static uint8_t *managedHost(CUdeviceptr a, size_t n);
