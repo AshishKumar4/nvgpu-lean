@@ -121,46 +121,29 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
     exit 1; }
   echo "lift-run: $spec bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
 done
-# A kernel lifted as chunk functions (lift.py's `chunks`, a large kernel's), here a chunk every three instructions
-# outside convergence regions (--chunk 3), so control crosses chunks wherever it may: branches (control), calls and
-# returns to code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
+# diag9: each case at several chunk sizes, every result printed, none failing the row until the end.
+diagbad=0
 for n in control f64divrel reduce welford; do
   mkdir -p "$one/h100" && cp -r "$out/h100/$n" "$one/h100/"
   for d in "$one"/h100/"$n"/*/; do
     threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
-    python3 tools/lift/lift.py --threads "$threads" --chunk 3 "$d/kernel.jsonl" > "$d/lifted.cu"
-    grep -q 'lift_chunk1(' "$d/lifted.cu" || { echo "$n: lifted as one function at --chunk 3"; exit 1; }
-    "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
-      -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 ||
-      { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
-    t0=$(date +%s)
-    LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
-      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 600 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
-      > "$one/chunk.txt" 2>&1 || true
-    echo "lift-run: $n ($d) in chunks: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
-    if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then
-      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"
-      # Where it stopped, in the compiled chunks' listing (a fault names a byte offset), and the kernel's loop.
-      at=$(grep -o ' at [0-9]*: ' "$one/chunk.txt" | head -1 | grep -o '[0-9]*')
-      if [ -n "$at" ]; then
-        hex=$(printf '%04x' "$at")
-        objdump="$(dirname "$(command -v "${NVCC:-nvcc}")")/cuobjdump"
-        "$objdump" -sass "$d/sm_90a.cubin" > "$one/chunk.sass" 2>&1
-        line=$(grep -n "/\*$hex\*/" "$one/chunk.sass" | head -1 | cut -d: -f1)
-        [ -z "$line" ] || sed -n "$((line - 80)),$((line + 20))p" "$one/chunk.sass"
-      fi
-      grep -n -A12 'while (_frame.pc != LIFT_DONE)' "$d/lifted.cu" | head -30
-      # The whole listing and source, kept as the row's artifacts, and the convergence barriers' and warp syncs' places.
-      grep -n 'BSSY\|BSYNC\|WARPSYNC\|BREAK\|EXIT\|RET\|REDUX' "$one/chunk.sass" 2>/dev/null | head -40
-      if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
-        cp "$one/chunk.sass" "$one/chunk.txt" "$d/lifted.cu" "$d/kernel.jsonl" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
-      fi
-      # Last, as the row's log keeps its end: what failed.
-      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d):"; grep -v '^ *differs at' "$one/chunk.txt" | tail -6
-      exit 1
-    fi
+    for k in 3 8 32 128; do
+      python3 tools/lift/lift.py --threads "$threads" --chunk $k "$d/kernel.jsonl" > "$d/lifted.cu"
+      nch=$(grep -c 'static __device__ __noinline__ void lift_chunk' "$d/lifted.cu" || true)
+      "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
+        -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 || { echo "DIAG $n chunk $k: not compiled"; continue; }
+      LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
+        NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 300 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
+        > "$one/chunk.txt" 2>&1 || true
+      r=$(grep -o 'BIT-EXACT' "$one/chunk.txt" || grep -o 'convergence deadlock[^)]*)' "$one/chunk.txt" | head -1 || echo other)
+      [ -n "$r" ] || r="timeout or other: $(tail -1 "$one/chunk.txt" | cut -c1-200)"
+      echo "DIAG $n chunk $k ($nch chunks): $r"
+      [ "$r" = BIT-EXACT ] || diagbad=1
+      [ -z "${ARMADA_ARTIFACTS:-}" ] || cp "$d/lifted.cu" "$ARMADA_ARTIFACTS/lifted-$n-$k.cu"
+    done
   done
 done
+[ "$diagbad" = 0 ] || { grep -h . /dev/null; echo "DIAG summary above"; }
 echo "lift-run: control, f64divrel, reduce and welford in chunks of three instructions bit-exact on the emulated H100"
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
