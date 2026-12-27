@@ -1957,6 +1957,27 @@ static void managedChecks(void) {
   CK(cuMemcpyDtoH(z, y, sizeof z));
   ok = z[5] == 211.0f && z[6] == 25.0f;
   check("a host write between launches reaches the next, and a copy reads the result", ok);
+  // Mapped page-locked memory no device work touches, the host filling it while a launch is in flight (Rime's staging
+  // uploads, RimeCompilerAstra63's witness): the host's last fill is what it reads after synchronizing. The launch's
+  // push read the host's bytes twice, the pull took their difference for the device's write and put a torn fill back.
+  {
+    enum { M = 8 << 20 };
+    void *pinned = NULL;
+    CUstream st;
+    CK(cuStreamCreate(&st, CU_STREAM_NON_BLOCKING));
+    CK(cuMemHostAlloc(&pinned, M, CU_MEMHOSTALLOC_PORTABLE | CU_MEMHOSTALLOC_DEVICEMAP));
+    int kept = 1;
+    for (int turn = 0; turn < 8 && kept; turn++) {
+      memset(pinned, 10, M);
+      CK(cuLaunchKernel(axpy, (N + 127) / 128, 1, 1, 128, 1, 1, 0, st, args, NULL));
+      for (int v = 11; v <= 30; v++) memset(pinned, v, M);
+      CK(cuStreamSynchronize(st));
+      for (size_t i = 0; i < M && kept; i += 4096) kept = ((unsigned char *)pinned)[i] == 30;
+    }
+    check("mapped host memory the host fills during a launch keeps the host's last fill", kept);
+    CK(cuMemFreeHost(pinned));
+    CK(cuStreamDestroy(st));
+  }
   CK(cuMemFree(x));
   CK(cuMemFree(y));
   // Mapped page-locked memory: the kernel reads and writes it at its host address.
