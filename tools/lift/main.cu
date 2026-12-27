@@ -254,6 +254,7 @@ struct Deferred {
   std::chrono::steady_clock::time_point t0;
   const uint8_t* module = nullptr;  // its resident module data, digested after it (`moduleDigest`)
   uint64_t moduleBytes = 0;
+  std::string pre;  // the digests as the run started (diagnostic)
 };
 
 // NVGPU_LEAN_RES_TRACE=1: the resident module data's first page digested after a run, on its run log's phases line,
@@ -328,7 +329,7 @@ static int finish(Deferred& d) {
   fprintf(d.log, "fault flags %#x\n", fault);
   fprintf(d.log, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out 0 ms%s\n",
           d.tRead, d.tMeta, d.tFiles, d.inBytes, d.tSetup, total - d.tRead - d.tSetup,
-          moduleDigest(d.module, d.moduleBytes).c_str());
+          (moduleDigest(d.module, d.moduleBytes) + d.pre).c_str());
   if (d.log != stdout && d.log != stderr) fclose(d.log);
   return fault == 0 ? 0 : 4;
 }
@@ -713,8 +714,10 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
 
   tSetup = msSince(t0) - tRead;
   float first;
+  const std::string pre = onDevice && hasModule ? "; before" + moduleDigest(segs[mSeg].d, segs[mSeg].size) : "";
   if (run(&first)) return 1;
   if (defer) {
+    defer->pre = pre;
     slotBusy[slot] = true;
     defer->slot = slot;
     defer->log = runLog;
@@ -732,7 +735,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     fprintf(runLog, "fault flags %#x, kernel time %.3f ms\n", fault, first);
     fprintf(runLog, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out %.3f ms%s\n",
             tRead, tMeta, tFiles, const0.size(), tSetup, tRun, msSince(t0) - tRead - tSetup - tRun,
-            moduleDigest(hasModule ? segs[mSeg].d : nullptr, hasModule ? segs[mSeg].size : 0).c_str());
+            (moduleDigest(hasModule ? segs[mSeg].d : nullptr, hasModule ? segs[mSeg].size : 0) + pre).c_str());
     return fault == 0 ? 0 : 4;
   }
   std::vector<uint8_t> out(global.size());
