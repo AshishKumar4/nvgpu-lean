@@ -62,6 +62,9 @@ struct Ctx {
   // The launch's first block's place in the grid's order (`ctaOf`): main.cu runs a clustered grid the GPU
   // cannot hold at once as launches of whole clusters, one after another (0: the grid in one launch).
   uint32_t ctaBase;
+  // The first CTA whose shared window (and tensor memory) is the first of `sharedAll` (`tmemAll`): main.cu runs a grid
+  // whose windows pass its budget as launches that share them, each launch's CTAs from here (0: every CTA its own).
+  uint32_t windowBase;
   struct Pool* pool;
   struct Slot* slots;      // one per lifted warp (`cta * LIFT_WARPS + warp`), with helpers or `selfHelp`
   uint32_t selfHelp;       // no helpers: a warp's copy jobs shared with its CTA's waiting warps (`helpCta`)
@@ -123,7 +126,7 @@ __device__ __forceinline__ uint8_t* sharedAt(const Ctx& x, uint32_t a) {
   uint32_t rank = a >> 24, off = a & 0xffffffu;
   if (rank == x.clusterRank) return x.shared + off;
   // The peer's CTA: rank 0's coordinates plus the rank's (x fastest, as the cluster rank counts).
-  return x.sharedAll + peerCta(x, rank) * x.sharedBytes + off;
+  return x.sharedAll + (peerCta(x, rank) - x.windowBase) * x.sharedBytes + off;
 }
 
 // A load of `bytes` (1, 2 or 4) from the CTA's shared windows: through the SM's L1 when only the
@@ -153,7 +156,7 @@ __device__ __forceinline__ uint32_t tmemByte(uint32_t lane, uint32_t col) { retu
 // (`Tcgen05.peerByte`).
 __device__ __forceinline__ uint8_t* tmemAt(const Ctx& x, uint32_t b) {
   if (b < (1u << 24)) return x.tmem + b;
-  return x.tmemAll + peerCta(x, (b >> 24) - 1) * TMEM_BYTES + (b & 0xffffffu);
+  return x.tmemAll + (peerCta(x, (b >> 24) - 1) - x.windowBase) * TMEM_BYTES + (b & 0xffffffu);
 }
 
 // The cluster barrier (`UCGABAR_ARV`/`UCGABAR_WAIT`, the engine's `clusterBars`): per cluster, one
@@ -2689,14 +2692,14 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   lift::Ctx ctx = ctx0;                                                                          \
   ctx.cta = cta;                                                                                 \
   ctx.stage = lift_dyn + warp * (lift::STAGE_WORDS + lift::JOB_WORDS);                           \
-  ctx.shared = ctx0.sharedAll + (uint64_t)cta * ctx0.sharedBytes;                                \
+  ctx.shared = ctx0.sharedAll + (uint64_t)(cta - ctx0.windowBase) * ctx0.sharedBytes;           \
   {                                                                                              \
     uint32_t _bx = ctaX - ctaX % ctx0.cx, _by = ctaY - ctaY % ctx0.cy, _bz = ctaZ - ctaZ % ctx0.cz; \
     ctx.clusterRank = ctaX % ctx0.cx + ctx0.cx * (ctaY % ctx0.cy + ctx0.cy * (ctaZ % ctx0.cz));    \
     ctx.clusterBase = _bx + ctx0.gx * (_by + ctx0.gy * _bz);                                       \
   }                                                                                              \
   uint32_t cgaPhase = 0; bool cgaArrived = false;                                               \
-  ctx.tmem = ctx0.tmemAll + (uint64_t)cta * lift::TMEM_BYTES;                                    \
+  ctx.tmem = ctx0.tmemAll + (uint64_t)(cta - ctx0.windowBase) * lift::TMEM_BYTES;               \
   uint32_t r[256], urf[LIFT_UREGS];                                                              \
   uint32_t breg[16];                                                                             \
   uint32_t barResult = 0; /* the last BAR.RED's answer, B2R.RESULT's */                          \

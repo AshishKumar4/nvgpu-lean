@@ -124,18 +124,56 @@ static int listHolds(const char *list, const char *name) {
   }
 }
 
+// The GPUs /proc/driver/nvidia/gpus lists (0 where it cannot be read).
+static long hostGpus(void) {
+  long gpus = 0;
+  DIR *d = opendir("/proc/driver/nvidia/gpus");
+  for (struct dirent *e; d && (e = readdir(d));) gpus += e->d_name[0] != '.';
+  if (d) closedir(d);
+  return gpus;
+}
+
+// The host's list as CUDA reads it (malloc'd): its entries up to the first invalid one (not a GPU's or MIG's UUID,
+// not an index of a GPU the host has), which CUDA ignores with every one after it (2,-1,0 is GPU 2 alone).
+static char *hostList(const char *host) {
+  const long gpus = hostGpus();
+  size_t keep = 0;
+  for (const char *at = host;;) {
+    const size_t n = strcspn(at, ",");
+    char *end = NULL;
+    const long k = strtol(at, &end, 10);
+    const int uuid = !strncmp(at, "GPU-", 4) || !strncmp(at, "MIG-", 4);
+    const int index = n > 0 && end == at + n && at[0] != '-' && at[0] != '+' && (gpus <= 0 || k < gpus);
+    if (!uuid && !index) break;
+    keep = (size_t)(at + n - host);
+    if (!at[n]) break;
+    at += n + 1;
+  }
+  return strndup(host, keep);
+}
+
+static char *hostVisibleIn(const char *host, const char *v);
+
 // The host's GPUs the harness may run on, as its CUDA_VISIBLE_DEVICES (malloc'd; NULL: left unset), set in its
 // environment itself (`accelServer`). The program's own names emulated devices (a launcher's rank 1 given "1"), which
 // on a host of fewer GPUs names none and the harness's first CUDA call fails (rank 1's harness on one A10). The host's
-// own allow-list is the one kept before the program ran (NVGPU_LEAN_HOST_DEVICES: env.sh's, the Python emulator's),
+// own allow-list is the one kept (up to its first invalid entry, `hostList`) before the program ran (NVGPU_LEAN_HOST_DEVICES: env.sh's, the Python emulator's),
 // else every GPU /proc/driver/nvidia/gpus lists, and it is authoritative: an empty list allows none; a program that
 // left the variable as it was gives the harness the whole list; one that names a device by number gives it that
 // entry (modulo the list's length: a host allowing 3,5 runs rank 1's harness on 5); by a UUID, that GPU where the
 // list holds it, else the list's first.
 static char *hostVisible(void) {
-  const char *host = getenv("NVGPU_LEAN_HOST_DEVICES"), *v = getenv("CUDA_VISIBLE_DEVICES");
+  const char *v = getenv("CUDA_VISIBLE_DEVICES");
+  char *list = getenv("NVGPU_LEAN_HOST_DEVICES") ? hostList(getenv("NVGPU_LEAN_HOST_DEVICES")) : NULL;
+  char *visible = hostVisibleIn(list, v);
+  free(list);
+  return visible;
+}
+
+// `hostVisible` for the host's list `host` (NULL: none kept) and the program's CUDA_VISIBLE_DEVICES `v`.
+static char *hostVisibleIn(const char *host, const char *v) {
   if (host && !*host) return strdup("");
-  if (!v || (host && !strcmp(v, host))) return host ? strdup(host) : NULL;
+  if (!v || (host && !strcmp(v, getenv("NVGPU_LEAN_HOST_DEVICES")))) return host ? strdup(host) : NULL;
   char *first = listEntry(v, 0);
   if (!strncmp(first, "GPU-", 4) || !strncmp(first, "MIG-", 4)) {
     if (!host || listHolds(host, first)) return first;
@@ -148,10 +186,7 @@ static char *hostVisible(void) {
   free(first);
   if (!number) return host ? listEntry(host, 0) : NULL;
   if (host) return listEntry(host, n % listLength(host));
-  long gpus = 0;
-  DIR *d = opendir("/proc/driver/nvidia/gpus");
-  for (struct dirent *e; d && (e = readdir(d));) gpus += e->d_name[0] != '.';
-  if (d) closedir(d);
+  const long gpus = hostGpus();
   char *out = NULL;
   if (gpus > 0 && asprintf(&out, "%ld", n % gpus) < 0) out = NULL;
   return out;

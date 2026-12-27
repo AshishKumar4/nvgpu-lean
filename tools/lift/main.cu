@@ -575,10 +575,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       c.ctaBase = (uint32_t)base;
       c.ctas = (uint32_t)std::min(wave, ctas - base);
       if (tiled) {
-        // This launch's CTAs [base, base + c.ctas) in the same windows: CTA `cta`'s at (cta - base) of them.
+        // This launch's CTAs [base, base + c.ctas) in the same windows: CTA `cta`'s the (cta - base)-th of them.
         if (windowsInit(c.ctas)) return 1;
-        c.sharedAll = dShared - base * sharedBytes;
-        if (dTmem) c.tmemAll = dTmem - base * lift::TMEM_BYTES;
+        c.windowBase = (uint32_t)base;
       }
       void* args[] = {&c};
       const unsigned all = (unsigned)(c.ctas + helpers);
@@ -630,6 +629,8 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
             if (e[0] != 0xffffffffu && (e[1] || e[2])) stuck[(unsigned long long)dShared + e[2]] = 1;
           }
           fprintf(runLog, "  %u mbarrier operations\n", nEv);
+          // A tiled grid's (`tiled`) windows are its last launch's: a CTA below is the n-th of that launch's.
+          if (tiled) fprintf(runLog, "  (a CTA below: of the launch from CTA %llu)\n", (unsigned long long)((ctas - 1) / wave * wave));
           for (const auto& [at, one] : stuck) {
             fprintf(runLog, "  mbarrier at CTA %llu offset %#llx (kind 0 init, 1 arrive, 2 complete-tx):\n",
                     (at - (unsigned long long)dShared) / sharedBytes, (at - (unsigned long long)dShared) % sharedBytes);
