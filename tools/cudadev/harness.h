@@ -535,6 +535,9 @@ static int resMove(int i, uint64_t p0, uint64_t p1, int toGpu) {
       memcpy(lean_sarray_cptr(b), res.stage, n);
       if (!take(nvgpu_write(G.lean, a, b))) return 0;
     }
+    if (resTrace())
+      fprintf(stderr, "nvgpu-lean: res d%d s%d %s pages %llu..%llu\n", gcur, i, toGpu ? "sent" : "fetched",
+              (unsigned long long)p, (unsigned long long)e);
     resHeld(q, p, e);
     memset(mine + p, 0, e - p);
     p = e;
@@ -648,6 +651,14 @@ static int resPull(CUdeviceptr a, size_t n) {
   return resMove(i, (a - b) / RES_PAGE, (a + n - b + RES_PAGE - 1) / RES_PAGE, 0);
 }
 
+// NVGPU_LEAN_RES_TRACE=1: the resident memory's traffic on standard error, a line each: a host write's marking (its
+// range, the pages it marked and those it left for the GPU's newer copy), each launch's sends (`resTraceSend`).
+static int resTrace(void) {
+  static int on = -1;
+  if (on < 0) on = getenv("NVGPU_LEAN_RES_TRACE") && strcmp(getenv("NVGPU_LEAN_RES_TRACE"), "0") != 0;
+  return on;
+}
+
 // The host is writing [a, a + n) here: `before`, the pages it covers only in part made current
 // here first (the rest of each is kept); after, every page it covers marked to send at the next
 // launch (the lock held).
@@ -672,9 +683,11 @@ static int resWrote(CUdeviceptr a, size_t n, int before) {
   // A page only the host's GPU holds as it is now (`gpu`: a take-back's write, `resPoke`) is never this side's
   // by a mark over a range: what this side has of it is older, and sent it would undo the GPU's. A write here
   // to such a page brings it here first (`before`), so for a write's own range none is left.
+  uint64_t skipped = 0;
   for (uint64_t p = p0; p < p1;) {
     if (q->gpu[p]) {
       p++;
+      skipped++;
       continue;
     }
     uint64_t e = p + 1;
@@ -682,5 +695,8 @@ static int resWrote(CUdeviceptr a, size_t n, int before) {
     resMarkHost(q, p, e);
     p = e;
   }
+  if (resTrace())
+    fprintf(stderr, "nvgpu-lean: res d%d s%d wrote pages %llu..%llu (%llu left to the GPU's), thread %ld\n", gcur, i,
+            (unsigned long long)p0, (unsigned long long)p1, (unsigned long long)skipped, (long)syscall(SYS_gettid));
   return 1;
 }
