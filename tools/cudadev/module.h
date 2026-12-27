@@ -536,6 +536,10 @@ static void homeDrop(Home *h) {
 // A load of a module taking a home (`Home`), the module's data written again where a load before had it
 // (the lock held).
 static int takeHome(CUmodule m, Home *h) {
+  if (resTrace())
+    fprintf(stderr, "nvgpu-lean: res d%d module %s takes its home, data %#llx..%#llx (%d users, %s), thread %ld\n", gcur,
+            m->dir, (unsigned long long)h->base, (unsigned long long)h->end, h->users,
+            h->users == 0 && h->end > h->base ? "written again" : "as it is", (long)syscall(SYS_gettid));
   if (h->users == 0 && h->end > h->base) {
     enterLean();
     // Resident (accel.h): pages the data cover in part made current here first, the rest sent anew.
@@ -590,6 +594,9 @@ static CUresult openModuleOnce(CUmodule m) {
       m->open[gcur] = 1;
       m->base[gcur] = base;
       uint64_t end = nvgpu_module_data_end(lend(), m->index[gcur], base);
+      if (resTrace())
+        fprintf(stderr, "nvgpu-lean: res d%d module %s opened, data %#llx..%#llx, thread %ld\n", gcur, m->dir,
+                (unsigned long long)base, (unsigned long long)end, (long)syscall(SYS_gettid));
       resWrote(base, end - base, 0);
       G.moduleNext = (end + 255) & ~(uint64_t)255;
       const uint64_t key = homeKey(m->dir);
@@ -885,6 +892,9 @@ CUresult CUDAAPI cuModuleUnload(CUmodule m) {
       if (G.lean) {
         enterLean();
         uint64_t end = nvgpu_module_data_end(lend(), m->index[g], m->base[g]);
+        if (resTrace())
+          fprintf(stderr, "nvgpu-lean: res d%d module %s unloaded, data %#llx..%#llx, thread %ld\n", g, m->dir,
+                  (unsigned long long)m->base[g], (unsigned long long)end, (long)syscall(SYS_gettid));
         resWrote(m->base[g], end - m->base[g], 1);
         G.lean = nvgpu_module_unload(G.lean, m->index[g]);
         resWrote(m->base[g], end - m->base[g], 0);
