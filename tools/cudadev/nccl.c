@@ -407,7 +407,7 @@ static void cliquesFail(CUresult r) {
   pthread_mutex_unlock(&cliqueLock);
   for (Clique *c = head; c; c = c->next) {
     pthread_mutex_lock(&c->lock);
-    c->aborted = 1;
+    __atomic_store_n(&c->aborted, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&c->changed);
     const int local = c->mode == 1;
     pthread_mutex_unlock(&c->lock);
@@ -1087,7 +1087,7 @@ static void runTask(void *p) {
   ncclTrace("comm %p rank %d: %s #%llu done (%d)", (void *)m, m->rank, kindNames[t->kind],
             (unsigned long long)t->seq, (int)r);
   if (r != ncclSuccess) {
-    m->asyncError = r;
+    __atomic_store_n(&m->asyncError, r, __ATOMIC_RELEASE);
     fprintf(stderr, "nvgpu-lean NCCL: rank %d: a collective failed (%d)\n", m->rank, r);
   }
   if (!t->captured) {
@@ -1121,12 +1121,12 @@ static void taskCancel(Task *t, CUresult status) {
   ncclComm_t m = t->comm;
   Clique *c = m->clique;
   pthread_mutex_lock(&c->lock);
-  c->aborted = 1;
+  __atomic_store_n(&c->aborted, 1, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&c->changed);
   const int local = c->mode == 1;
   pthread_mutex_unlock(&c->lock);
   if (!local) shareAbort(c);
-  m->asyncError = ncclUnhandledCudaError;
+  __atomic_store_n(&m->asyncError, ncclUnhandledCudaError, __ATOMIC_RELEASE);
   fprintf(stderr, "nvgpu-lean NCCL: rank %d: a %s not run, its stream failed (%d); its clique aborted\n",
           m->rank, kindNames[t->kind], (int)status);
   free(t);
@@ -1352,7 +1352,7 @@ ncclResult_t ncclCommAbort(ncclComm_t comm) {
   if (comm) {
     Clique *c = comm->clique;
     pthread_mutex_lock(&c->lock);
-    c->aborted = 1;
+    __atomic_store_n(&c->aborted, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&c->changed);
     const int local = c->mode == 1;
     pthread_mutex_unlock(&c->lock);
@@ -1514,7 +1514,7 @@ static ncclResult_t splitWait(SplitCall *s) {
   if (r != ncclSuccess) {
     // Its peers in this process wait in the new clique for this rank: told by the parent's abort.
     pthread_mutex_lock(&c->lock);
-    c->aborted = 1;
+    __atomic_store_n(&c->aborted, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&c->changed);
     pthread_mutex_unlock(&c->lock);
   }
@@ -1622,7 +1622,7 @@ ncclResult_t ncclCommUserRank(const ncclComm_t comm, int *rank) {
 }
 ncclResult_t ncclCommGetAsyncError(ncclComm_t comm, ncclResult_t *e) {
   if (!comm || !e) return ncclInvalidArgument;
-  *e = comm->asyncError;
+  *e = __atomic_load_n(&comm->asyncError, __ATOMIC_ACQUIRE);
   return ncclSuccess;
 }
 
