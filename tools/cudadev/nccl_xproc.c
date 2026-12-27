@@ -1,8 +1,10 @@
 /* The emulated NCCL's cliques across processes (nccl.c's `Shared`): two processes, each rank 0 or 1 of one clique
 (its unique id made by the parent before either starts), each on its own emulated device, run an AllReduce, an
 AllGather, a ReduceScatter, a Broadcast, a send and a receive each way, and an AllReduce on a communicator split
-from the first, and eight AllReduces on two streams at once, and check every result; then the clique's directory (NVGPU_LEAN_NCCL_DIR) is gone, its last rank
-out having removed it. Exits nonzero on a wrong result. */
+from the first, and eight AllReduces on two streams at once, and check every result. Then, in a second clique, rank 0
+aborts at once and rank 1's AllReduce ends with an error rather than waiting for ever (the abort read whether it came
+before or after rank 1 registered). Then every clique's directory (NVGPU_LEAN_NCCL_DIR) is gone, its last rank out
+having removed it. Exits nonzero on a wrong result. */
 #include <cuda.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -19,6 +21,8 @@ ncclResult_t ncclGetUniqueId(ncclUniqueId *id);
 ncclResult_t ncclCommInitRank(ncclComm_t *comm, int nranks, ncclUniqueId id, int rank);
 ncclResult_t ncclCommSplit(ncclComm_t comm, int color, int key, ncclComm_t *newcomm, void *config);
 ncclResult_t ncclCommDestroy(ncclComm_t comm);
+ncclResult_t ncclCommAbort(ncclComm_t comm);
+ncclResult_t ncclCommGetAsyncError(ncclComm_t comm, ncclResult_t *e);
 ncclResult_t ncclAllReduce(const void *s, void *r, size_t n, int t, int op, ncclComm_t c, CUstream st);
 ncclResult_t ncclAllGather(const void *s, void *r, size_t n, int t, ncclComm_t c, CUstream st);
 ncclResult_t ncclReduceScatter(const void *s, void *r, size_t n, int t, int op, ncclComm_t c, CUstream st);
@@ -117,6 +121,33 @@ static int rankMain(int rank, ncclUniqueId id) {
   return 0;
 }
 
+// Rank 0 aborts its communicator of the clique `id` at once; rank 1's AllReduce there must end, with an error.
+static int abortMain(int rank, ncclUniqueId id) {
+  CUdevice dev;
+  CUcontext ctx;
+  CUstream st;
+  CK(cuInit(0));
+  CK(cuDeviceGet(&dev, 0));
+  CK(cuDevicePrimaryCtxRetain(&ctx, dev));
+  CK(cuCtxSetCurrent(ctx));
+  CK(cuStreamCreate(&st, CU_STREAM_NON_BLOCKING));
+  ncclComm_t comm;
+  CK(ncclCommInitRank(&comm, 2, id, rank));
+  if (rank == 0) return ncclCommAbort(comm) != 0;
+  CUdeviceptr buf;
+  CK(cuMemAlloc(&buf, N * sizeof(float)));
+  CK(ncclAllReduce((void *)buf, (void *)buf, N, ncclFloat32, ncclSum, comm, st));
+  CK(cuStreamSynchronize(st));
+  ncclResult_t e = 0;
+  CK(ncclCommGetAsyncError(comm, &e));
+  if (e == 0) {
+    fprintf(stderr, "rank 1: an AllReduce with an aborted peer succeeded\n");
+    return 1;
+  }
+  CK(ncclCommDestroy(comm));
+  return 0;
+}
+
 int main(void) {
   const char *dir = getenv("NVGPU_LEAN_NCCL_DIR");
   if (!dir) {
@@ -125,16 +156,19 @@ int main(void) {
   }
   ncclUniqueId id;
   if (ncclGetUniqueId(&id) != 0) return 2;
-  pid_t kids[2];
-  for (int r = 0; r < 2; r++)
-    if ((kids[r] = fork()) == 0) _exit(rankMain(r, id));
   int bad = 0;
-  for (int r = 0; r < 2; r++) {
-    int st = 0;
-    waitpid(kids[r], &st, 0);
-    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
-      fprintf(stderr, "rank %d's process failed\n", r);
-      bad = 1;
+  for (int pass = 0; pass < 2; pass++) {
+    if (pass == 1 && ncclGetUniqueId(&id) != 0) return 2;
+    pid_t kids[2];
+    for (int r = 0; r < 2; r++)
+      if ((kids[r] = fork()) == 0) _exit(pass ? abortMain(r, id) : rankMain(r, id));
+    for (int r = 0; r < 2; r++) {
+      int st = 0;
+      waitpid(kids[r], &st, 0);
+      if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        fprintf(stderr, "%s: rank %d's process failed\n", pass ? "abort" : "collectives", r);
+        bad = 1;
+      }
     }
   }
   // Every clique's directory removed by its last rank out.

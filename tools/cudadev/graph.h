@@ -1152,6 +1152,16 @@ static int sameTopology(CUgraph a, CUgraph b) {
   return 1;
 }
 static void updateFrom(CUgraph exec, CUgraph g) {
+  // The user objects `g` holds held by the executable too, as its instantiation's are (`graphClone`): the work copied
+  // from `g` may be what they keep alive (a captured NCCL call's task), past `g`'s destroy.
+  for (size_t i = 0; i < g->nusers; i++) {
+    size_t j = 0;
+    while (j < exec->nusers && exec->users[j] != g->users[i]) j++;
+    if (j < exec->nusers) continue;
+    exec->users = realloc(exec->users, sizeof *exec->users * (exec->nusers + 1));
+    exec->users[exec->nusers++] = g->users[i];
+    __atomic_add_fetch(&g->users[i]->refs, 1, __ATOMIC_RELAXED);
+  }
   for (size_t i = 0; i < g->n; i++) {
     CUgraphNode m = exec->nodes[i], n = g->nodes[i];
     if (n->child) {
