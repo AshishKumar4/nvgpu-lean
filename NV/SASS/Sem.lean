@@ -1325,6 +1325,25 @@ def decodeMem (d : Dec) : Option Run :=
       if !generic then .mem (req x.on) (x.fin x.w) wb else
       let at_ (w' : View) (l : Nat) : Option (Space × UInt64) :=
         if Warp.laneOn x.on l then (addr w' l a).map (genericTarget x.env d.k.sm) else none
+      -- `ATOM.E.op Pd, Rd, [addr], Rb` (sm_90's generic atomics the shared windows do not perform: nvcc's float add,
+      -- 64-bit add): performed by the lanes in global memory, which Pd marks; the others are left to the compiler's
+      -- fallbacks after it (a compare-and-swap loop on the CTA's or the cluster's shared memory, a load, add and store
+      -- on local memory), their Pd clear. Performed there too, each such lane's add was made twice.
+      let pform := a0 ≥ 2 && (match d.o (a0 - 2) with | .reg ⟨.p, _⟩ _ => true | _ => false)
+      if pform then
+        let pw : UInt32 → List Write := fun g => match d.o (a0 - 2) with
+          | .reg ⟨.p, pi⟩ _ => if pi == 7 then [] else [.pbits pi x.on g]
+          | _ => []
+        let gl (w' : View) : UInt32 := (List.range 32).foldl (fun m l => match at_ w' l with
+          | some (.global, _) => m ||| ((1 : UInt32) <<< l.toUInt32) | _ => m) 0
+        let g := gl x.v
+        if g == 0 then .reg (x.fin x.w) (pw 0) else
+        .mem (fun w' => { req g w' with
+          addrs := (List.range 32).toArray.map fun l => match at_ w' l with
+            | some (.global, b) => some b
+            | _ => none })
+          (x.fin x.w) (fun resp => pw g ++ load (d.o (a0 - 1)) k id g resp)
+      else
       -- As `LD`/`ST`'s: lanes into the CTA's shared memory and global memory are one request, its shared lanes the
       -- request's `sharedPart`.
       let targets := (List.range 32).filterMap (at_ x.v)

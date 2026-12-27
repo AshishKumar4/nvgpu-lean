@@ -1129,6 +1129,15 @@ def f_atom(i):
     generic = i["op"] in ("ATOM", "RED")
     space = (lambda a: f"GEN({a})") if generic else (lambda a: f"G({a})")
     a0 = next(k for k, x in enumerate(ops) if x["k"] in ("mem", "scaled"))
+    if generic and a0 >= 2 and is_pred(ops[a0 - 2]):
+        # `ATOM.E.op Pd, Rd, [addr], Rb` (Sem's predicate form): performed by a lane whose address is global memory
+        # (`QSPC.E.G`'s test), Pd set; the compiler's fallbacks after it take the others, their Pd clear.
+        inner = f_atom({**i, "ops": ops[a0 - 1:]})
+        o = ops[a0]
+        return (f"{{ const uint64_t _qa = (uint64_t)({addr(o)}); "
+                f"const uint64_t _qw = U64(C32(LIFT_LOCALWIN), C32(LIFT_LOCALWIN + 4)); "
+                f"const bool _qg = (uint32_t)(_qa >> 32) != SWINHI && !(_qw != 0 && _qa >= _qw && _qa < _qw + (1ull << 24)); "
+                f"if (_qg) {{ {inner} }} {wrP(ops[a0 - 2], '_qg')} }}")
     if i["op"] == "ATOMS" and "CAST" in mods and "SPIN" in mods and "64" not in mods:
         # `ATOMS.CAST.SPIN {Pd|Rd}, [addr], cmp, new`: a 32-bit compare and store, the destination
         # whether it stored (Sem's `ATOMS`: a predicate on sm_120a, 1 or 0 in a register on sm_90a).
@@ -1378,16 +1387,17 @@ def f_st(i):
 
 @form("QSPC")
 def f_qspc(i):
-    # `QSPC.E.{G|S|L} Pd, RZ, [addr]` (PTX `isspacep`): whether the generic address lies in the space's
+    # `QSPC.E.{G|S|L|D} Pd, RZ, [addr]` (PTX `isspacep`): whether the generic address lies in the space's
     # window (Sem's "QSPC", `Exec.genericTarget`, as `GEN` resolves it: the shared window by its high
-    # word, the thread's local window from its base in constant bank 0, global memory otherwise).
+    # word, the thread's local window from its base in constant bank 0, global memory otherwise; D the
+    # cluster's shared memory, the whole shared window).
     o, mods = i["ops"], i["mods"]
-    sp = next((m for m in ("G", "S", "L") if m in mods), None)
+    sp = next((m for m in ("G", "S", "L", "D") if m in mods), None)
     if sp is None or o[1]["k"] != "reg" or o[1]["r"]["f"] != "r" or o[1]["r"]["i"] != 255:
         raise Lift("QSPC form")
     sh = "((uint32_t)(_a >> 32) == SWINHI)"
     loc = "(_lw != 0 && _a >= _lw && _a < _lw + (1ull << 24))"
-    r = {"S": sh, "L": f"(!{sh} && {loc})", "G": f"(!{sh} && !{loc})"}[sp]
+    r = {"S": sh, "D": sh, "L": f"(!{sh} && {loc})", "G": f"(!{sh} && !{loc})"}[sp]
     return (f"{{ const uint64_t _a = (uint64_t)({addr(o[2])}); "
             f"const uint64_t _lw = U64(C32(LIFT_LOCALWIN), C32(LIFT_LOCALWIN + 4)); (void)_lw; "
             + wrP(o[0], r) + " }")
