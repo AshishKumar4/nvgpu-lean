@@ -106,6 +106,30 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
   return 1;
 }
 
+// The host's GPU the harness runs on, as CUDA_VISIBLE_DEVICES for it (`accelServer`): the program's own names
+// emulated devices (a launcher's rank 1 given "1"), which on a host of fewer GPUs names none and the harness's first
+// CUDA call fails (rank 1's harness on one A10). Its first device, a number taken modulo the host's GPUs (those
+// /proc/driver/nvidia/gpus lists), a GPU's UUID as it is; unset where it names neither.
+static void hostVisible(char *env, size_t size) {
+  snprintf(env, size, "-u CUDA_VISIBLE_DEVICES");
+  const char *v = getenv("CUDA_VISIBLE_DEVICES");
+  if (!v) return;
+  char first[128];
+  snprintf(first, sizeof first, "%.*s", (int)strcspn(v, ","), v);
+  if (!strncmp(first, "GPU-", 4) || !strncmp(first, "MIG-", 4)) {
+    if (!strchr(first, '\'')) snprintf(env, size, "CUDA_VISIBLE_DEVICES='%s'", first);
+    return;
+  }
+  char *end = NULL;
+  const long n = strtol(first, &end, 10);
+  if (!first[0] || *end || n < 0) return;
+  long gpus = 0;
+  DIR *d = opendir("/proc/driver/nvidia/gpus");
+  for (struct dirent *e; d && (e = readdir(d));) gpus += e->d_name[0] != '.';
+  if (d) closedir(d);
+  if (gpus > 0) snprintf(env, size, "CUDA_VISIBLE_DEVICES=%ld", n % gpus);
+}
+
 static int accelServer(void) {
   if (server.pid > 0) {
     int st = 0;
@@ -127,8 +151,10 @@ static int accelServer(void) {
   }
   // Never this library: the harness runs on the host's own driver.
   const char *libs = getenv("NVGPU_LEAN_ACCEL_LIBRARY_PATH");
-  snprintf(cmd, sizeof cmd, "exec env -u LD_PRELOAD LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
-           libs ? libs : "", bin, sdir);
+  char visible[200];
+  hostVisible(visible, sizeof visible);
+  snprintf(cmd, sizeof cmd, "exec env -u LD_PRELOAD %s LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
+           visible, libs ? libs : "", bin, sdir);
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
   posix_spawn_file_actions_adddup2(&fa, toServer[0], 0);
