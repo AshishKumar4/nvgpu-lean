@@ -721,6 +721,10 @@ int main(int argc, char** argv) {
   CK(cudaFree(nullptr));  // the primary context, which the driver calls below share
   if (argc == 2 && std::string(argv[1]) == "--serve") {
     std::map<std::string, Kernel> kernels;
+    // The per-thread stack the context starts with: a launch of a kernel with more local memory raises it, and the
+    // driver keeps that much for every thread the GPU can hold until it is set lower (`seg`).
+    size_t stackStart = 0;
+    cudaDeviceGetLimit(&stackStart, cudaLimitStackSize);
     uint8_t* stage = nullptr;
     uint64_t stageBytes = 0;
     std::string line;
@@ -797,11 +801,16 @@ int main(int argc, char** argv) {
             }
             kernels.clear();
             cudaDeviceSynchronize();
+            // The local memory the driver keeps for the largest stack a launch asked for, every thread the GPU holds
+            // (an A10's 72 multiprocessors of 1536 threads at 111552 bytes: 12.3 GB of 23.7) let go with them: the stack
+            // set back to the context's first, raised again by the next launch that needs it, where there is room.
+            cudaDeviceSetLimit(cudaLimitStackSize, stackStart);
             cudaMemGetInfo(&freeB, &totalB);
             fprintf(stderr, "lift-run: segment %u to %llu bytes: %zu bytes of segments held, %zu of run buffers let go; "
-                    "%zu lifted modules unloaded (their kernels' most local memory %d bytes a thread, stack limit %zu), "
-                    "freeing %zd; %zu of %zu free\n",
-                    i, (unsigned long long)size, held, arena, modules, local, stack, (ssize_t)(freeB - free0), freeB, totalB);
+                    "%zu lifted modules unloaded (their kernels' most local memory %d bytes a thread) and the stack limit "
+                    "set from %zu to %zu, freeing %zd; %zu of %zu free\n",
+                    i, (unsigned long long)size, held, arena, modules, local, stack, stackStart, (ssize_t)(freeB - free0),
+                    freeB, totalB);
             ok = growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
           }
           uint8_t* d = (uint8_t*)growD[i].va;
