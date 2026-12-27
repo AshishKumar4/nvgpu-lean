@@ -110,7 +110,13 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
   grep -q "\"$want\"" "$d/kernel.jsonl" || { echo "$spec on the $gpu: no $want in its listing"; exit 1; }
   LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA="$HOME/cuda" \
     NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" "$one/lift-run" "$d/$arch.cubin" "$d" 1 > "$ga/run.txt" 2>&1 || true
-  grep -q "BIT-EXACT" "$ga/run.txt" || { echo "lift-run on the emulated $gpu: $spec not bit-exact"; tail -5 "$ga/run.txt"; exit 1; }
+  grep -q "BIT-EXACT" "$ga/run.txt" || {
+    echo "lift-run on the emulated $gpu: $spec not bit-exact"; grep -v '^  *[0-9.]* ms' "$ga/run.txt" | tail -14
+    # The lifted atomics' source and the compiled kernel's memory instructions and branches around them.
+    grep -n 'atomic\|_p\b' "$d/lifted.cu" | head -12
+    "$HOME/cuda/bin/cuobjdump" -sass "$d/$arch.cubin" 2>/dev/null | grep -E '^\s+/\*[0-9a-f]{4}\*/' |
+      grep -E 'QSPC|ATOM|RED|BRA|BSSY|BSYNC|LD|ST|CAS|EXIT|YIELD' | head -60
+    exit 1; }
   echo "lift-run: $spec bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
 done
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
