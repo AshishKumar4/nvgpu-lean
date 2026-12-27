@@ -435,6 +435,18 @@ def genericAtomicMixed : Kernel :=
     ins 0xc0 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0xd0 "EXIT" #[] #[] (ctrl 5)] }
 
+/-- `out[t] = 1`: `LOP3.LUT P0, RZ, RZ, RZ, RZ, 0x0, PT` with no `.PAND`/`.POR` ors its zero result with its
+predicate input (PT), as nvcc's chained wide tests need; `SEL` then picks 1. -/
+def lop3PredOr : Kernel :=
+  { name := "lop3por", regs := 8, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "LOP3" #["LUT"] #[.reg ⟨.p, 0⟩, .reg Reg.RZ, .reg Reg.RZ, .reg Reg.RZ, .reg Reg.RZ, .imm 0, .reg Reg.PT] (ctrl 4),
+    ins 0x30 "SEL" #[] #[r 3, .imm 1, .reg Reg.RZ, .reg ⟨.p, 0⟩] (ctrl 4),
+    ins 0x40 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b11),
+    ins 0x50 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
+    ins 0x60 "EXIT" #[] #[] (ctrl 5)] }
+
 /-- `out[t] = max(in)` over binary32 on sm_100: `CREDUX.MAX.F32` (PTX `redux.sync.max.f32`), its inputs one 0.5, a NaN and
 -1e9 elsewhere: the maximum is 0.5 (the NaN left out), where the bits' integer maximum would be -1e9's. -/
 def credMaxF32 : Kernel :=
@@ -686,6 +698,9 @@ def checkTiming : IO (List String) := do
   | .ok (bs, c) =>
     out := out ++ compare "writes landing in one cycle" bs[0]! ((List.range n).map fun t => (t, 100 + t))
     if c.hazards != 0 then out := out ++ [s!"writes landing in one cycle: {c.hazards} hazards"]
+  match ← run lop3PredOr 1 32 [Array.replicate 32 0] with
+  | .error e => out := out ++ [s!"LOP3 predicate or: {e}"]
+  | .ok bs => out := out ++ compare "LOP3 predicate or" bs[0]! ((List.range 32).map fun t => (t, 1))
   let credIn := (List.range 32).toArray.map fun t =>
     (if t == 0 then 0x3f000000 else if t == 5 then 0x7fc00000 else 0xce6e6b28 : UInt32)
   match ← run credMaxF32 1 32 [Array.replicate 32 0, credIn] with

@@ -597,7 +597,13 @@ def rules : List Rule := [
       { outs := [.r 0 (.shf (.mod ["L"]) (.mod ["S32", "S64"]) (.mod ["U64", "S64"]) (.mod ["W"]) (.mod ["HI"])
           (s 1) (s 3) (s 2))] }] },
   { op := "LOP3", uniform := true, cases := [
-      -- `LOP3.LUT Pd, Rd, a, b, c, lut, Pq`: `.PAND`/`.POR` combine the result ≠ 0 with Pq.
+      -- `LOP3.LUT Pd, Rd, a, b, c, lut, Pq`: `.PAND` combines the result ≠ 0 with Pq by and, `.POR` and no modifier by
+      -- or (the listings' Pq is `!PT`, or's identity, but for a wide comparison's chain: nvcc's 128-bit test of a
+      -- conversion's carry, `LOP3.LUT P4, RZ, R53, R52, RZ, 0xfc, P4`, whose Pq dropped doubled the lifted I2F).
+      { guards := [.isPred 0 true, .operands 7],
+        lets := [.lop3 (s 2) (s 3) (s 4) (s 5)],
+        outs := [.p 0 (.ite (.mod ["PAND"]) (.and (ne (.var 0) 0) (p 6)) (.or (ne (.var 0) 0) (p 6))),
+                 .r 1 (.var 0)] },
       { guards := [.isPred 0 true],
         lets := [.lop3 (s 2) (s 3) (s 4) (s 5)],
         outs := [.p 0 (.ite (.mod ["PAND"]) (.and (ne (.var 0) 0) (p 6))
