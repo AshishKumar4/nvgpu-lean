@@ -119,11 +119,12 @@ __global__ void scatterWords(uint8_t* base, const uint32_t* pairs, uint32_t n) {
 }
 
 // A lifted kernel loaded from its cubin.
-struct Kernel { CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock, tmem; CUdeviceptr mblog, mbcount; };
+struct Kernel { CUmodule mod; CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock, tmem; CUdeviceptr mblog, mbcount; };
 
 static int loadKernel(const std::string& cubin, Kernel* k) {
   CUmodule m;
   CU(cuModuleLoad(&m, cubin.c_str()));
+  k->mod = m;
   CU(cuModuleGetFunction(&k->f, m, "lifted"));
   CUdeviceptr info; size_t n;
   CU(cuModuleGetGlobal(&info, &n, m, "lift_info"));
@@ -778,10 +779,25 @@ int main(int argc, char** argv) {
             }
             for (auto& [j, g] : growD) held += g.mapped;
             for (auto& [j, g] : growSeen) held += g.mapped;
-            size_t freeB = 0, totalB = 0;
+            // The lifted modules unloaded too (each run loads its own again), with the local memory the driver keeps
+            // for the largest of their kernels' threads: what they held is the free memory's change.
+            size_t free0 = 0, freeB = 0, totalB = 0, stack = 0;
+            int local = 0;
+            cudaMemGetInfo(&free0, &totalB);
+            cudaDeviceGetLimit(&stack, cudaLimitStackSize);
+            const size_t modules = kernels.size();
+            for (auto& [c, k] : kernels) {
+              int l = 0;
+              if (cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, k.f) == CUDA_SUCCESS && l > local) local = l;
+              cuModuleUnload(k.mod);
+            }
+            kernels.clear();
+            cudaDeviceSynchronize();
             cudaMemGetInfo(&freeB, &totalB);
-            fprintf(stderr, "lift-run: segment %u to %llu bytes: %zu bytes of segments held, %zu of run buffers let go, %zu of %zu free\n",
-                    i, (unsigned long long)size, held, arena, freeB, totalB);
+            fprintf(stderr, "lift-run: segment %u to %llu bytes: %zu bytes of segments held, %zu of run buffers let go; "
+                    "%zu lifted modules unloaded (their kernels' most local memory %d bytes a thread, stack limit %zu), "
+                    "freeing %zd; %zu of %zu free\n",
+                    i, (unsigned long long)size, held, arena, modules, local, stack, (ssize_t)(freeB - free0), freeB, totalB);
             ok = growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
           }
           uint8_t* d = (uint8_t*)growD[i].va;
