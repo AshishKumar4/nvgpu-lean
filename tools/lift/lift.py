@@ -20,7 +20,8 @@ no-ops); the simulator's results do not depend on when they complete. Their work
 the issuing warp and the helper CTAs on the GPU's idle SMs (rt.cuh's work pool), and the issuer
 waits for it. The lifted CTAs are the grid's first; a CTA's coordinates are `ctaX`, `ctaY`, `ctaZ`.
 
-Usage: lift.py [--threads N] KERNEL.jsonl > lifted.cu   (N: the launch's threads per CTA, 384 if not given;
+Usage: lift.py [--threads N] [--chunk N] KERNEL.jsonl > lifted.cu   (threads: the launch's threads per CTA,
+       384 if not given; chunk: the instructions a chunk function holds, CHUNK if not given (`chunks`);
        nvcc -cubin compiles lifted.cu, which main.cu's lift-run loads)
        lift.py --tables mufu_tables.cuh   (the special-function unit's tables, beside rt.cuh)
 
@@ -2154,6 +2155,80 @@ def uniform_registers(node):
             yield from uniform_registers(v)
 
 
+# A large kernel as one function costs NVVM time past its size's share (cicc's -O0 on a 52,120-instruction
+# Pallas flash attention forward ran 1585 s and did not end, where a kernel of a few hundred builds in a second):
+# one of more than two chunks' instructions is lifted as functions of CHUNK instructions each (`print_chunked`).
+CHUNK = 2048
+
+
+def chunks(prog):
+    """The instructions (their indices in `prog`) that begin a chunk function, the first's aside: none for a
+    kernel of up to two chunks' instructions, which is lifted as one function."""
+    if len(prog) <= 2 * CHUNK:
+        return []
+    return list(range(CHUNK, len(prog), CHUNK))
+
+
+# What a chunk function shares with the kernel: the names PROLOGUE declares that the instructions' forms read
+# and write, each as the kernel's own (its arrays by pointer, its scalars by reference), and the convergence
+# joins' flags (`_jnv`, one a kept join).
+FRAME = ("lift::Ctx& ctx, uint32_t* s_live, {bars}const uint32_t tidx, const uint32_t tidy, const uint32_t tidz, "
+         "const uint32_t flat, const uint32_t lane, const uint32_t warp, const uint32_t cta, const uint32_t ctaX, "
+         "const uint32_t ctaY, const uint32_t ctaZ, uint32_t& cgaPhase, bool& cgaArrived, uint32_t* r, uint32_t* urf, "
+         "uint32_t* breg, uint32_t& barResult, uint8_t* lmem, bool* p, bool* upf, uint32_t& act, uint32_t* _jnv, "
+         "uint32_t& _pc")
+FRAME_ARGS = ("ctx, s_live, {bars}tidx, tidy, tidz, flat, lane, warp, cta, ctaX, ctaY, ctaZ, cgaPhase, cgaArrived, "
+              "r, urf, breg, barResult, lmem, p, upf, act, _jnv, _pc")
+
+
+def print_chunked(prog, rows, pieces, kept):
+    """The kernel as chunk functions, the kernel a loop calling the one that holds the next instruction (`_pc`)
+    until a thread exits. A chunk is entered at its labels (`switch`); a branch out of it is a stub label that
+    names its target and returns, and so does its last instruction's falling through to the next chunk. A thread's
+    exit (LIFT_EXIT) returns with `_pc` as entry left it, LIFT_DONE."""
+    bars = "uint32_t (*s_bar)[16][2], " if SHARED_BARS else ""
+    bars_arg = "s_bar, " if SHARED_BARS else ""
+    starts = [0] + pieces
+    ends = pieces + [len(prog)]
+    index = {pc: n for n, pc in enumerate(kept)}
+    texts = ["\n".join(rows[a:b]) for a, b in zip(starts, ends)]
+    owner = lambda pc: next(c for c in reversed(range(len(starts))) if prog[starts[c]]["pc"] <= pc)
+    # The labels each chunk is entered at: its first instruction, and every one another chunk branches to.
+    gone = [sorted({int(t, 16) for t in re.findall(r"goto L_([0-9a-f]+);", text)}
+                   - {i["pc"] for i in prog[a:b]}) for text, a, b in zip(texts, starts, ends)]
+    entries = [{prog[a]["pc"]} for a in starts]
+    for out in gone:
+        for t in out:
+            entries[owner(t)].add(t)
+    print("constexpr uint32_t LIFT_DONE = 0xffffffffu;")
+    for c, (text, b) in enumerate(zip(texts, ends)):
+        print(f"static __device__ __noinline__ void lift_chunk{c}({FRAME.format(bars=bars)}) {{")
+        joins = sorted(s for s in kept if f"_jn{s:x}" in text)
+        if joins:
+            print("  " + " ".join(f"uint32_t& _jn{s:x} = _jnv[{index[s]}];" for s in joins))
+        cases = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(entries[c]))
+        print(f"  {{ const uint32_t _at = _pc; _pc = LIFT_DONE; switch (_at) {{ {cases} default: __trap(); }} }}")
+        print(text)
+        print(f"  _pc = {prog[b]['pc']:#x}u; return;" if b < len(prog) else "  return;")
+        for t in gone[c]:
+            print(f"  L_{t:x}: _pc = {t:#x}u; return;")
+        print("}")
+    print("extern \"C\" __global__ void __launch_bounds__(LIFT_THREADS, 1) lifted(Ctx ctx0) {")
+    print("  PROLOGUE")
+    print(f"  uint32_t _jnv[{max(len(kept), 1)}] = {{}};")
+    print(f"  uint32_t _pc = {prog[0]['pc']:#x}u;")
+    print("  while (_pc != LIFT_DONE) {")
+    for c in range(len(starts)):
+        call = f"lift_chunk{c}({FRAME_ARGS.format(bars=bars_arg)});"
+        if c + 1 < len(starts):
+            print(f"    {'if' if c == 0 else 'else if'} (_pc < {prog[starts[c + 1]]['pc']:#x}u) {call}")
+        else:
+            print(f"    else {call}" if c else f"    {call}")
+    print("  }")
+    print("  EPILOGUE")
+    print("}")
+
+
 def main():
     lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
     meta, prog = lines[0], lines[1:]
@@ -2191,7 +2266,9 @@ def main():
             errors.append(str(e))
     meets = joins(prog, bodies) if not errors else {}
     kept = sorted({s for ss in meets.values() for s in ss})
-    out = []
+    pieces = chunks(prog) if not errors else []
+    targets |= {prog[k]["pc"] for k in pieces}
+    rows = []
     for i in prog:
         pc = i["pc"]
         if pc not in bodies:
@@ -2201,7 +2278,7 @@ def main():
         join = "".join(f"if (_jn{s:x}) {{ const uint32_t _m = _jn{s:x} & LIVE; _jn{s:x} = 0u; __syncwarp(_m); act = _m; }} "
                        for s in sorted(meets.get(pc, ()), reverse=True))
         lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
-        out.append(f"  {lab}{join}{body} // {pc:#06x} {i['op']}{''.join('.' + m for m in i['mods'])}")
+        rows.append(f"  {lab}{join}{body} // {pc:#06x} {i['op']}{''.join('.' + m for m in i['mods'])}")
     if errors:
         seen = sorted(set(e.split(' at ')[0] for e in errors))
         raise Lift(f"{len(errors)} instructions not lifted; forms: " + "; ".join(seen[:40]) + "\n" + "\n".join(errors[:20]))
@@ -2217,20 +2294,23 @@ def main():
     # `Exec.localWindowAt`: the local window's base in constant bank 0 (sm_100 on: 0x2f8).
     print(f"#define LIFT_LOCALWIN {0x2f8 if meta['sm'] >= 100 else 0x20:#x}")
     # The jobs its forms publish (rt.cuh's runTask): tcgen05's MMAs, wgmma's, TMA and bulk copies.
-    code = "\n".join(out)
+    code = "\n".join(rows)
     print(f"#define LIFT_JOBS_MMA {2 if 'utcmma(' in code else 1 if 'hgmma' in code else 0}")
     print(f"#define LIFT_JOBS_COPY {int(any(f in code for f in ('tmaLoad(', 'tmaStore(', 'bulkCopy(')))}")
     print('#include "rt.cuh"')
     print("using namespace lift;")
     print(f"constexpr uint32_t SM = {meta['sm']};")
     print(f"constexpr uint32_t PARAM_BASE = {meta['paramBase']}u, PARAM_BYTES = {meta['paramBytes']}u;")
-    print("extern \"C\" __global__ void __launch_bounds__(LIFT_THREADS, 1) lifted(Ctx ctx0) {")
-    print("  PROLOGUE")
-    if kept:
-        print("  uint32_t " + ", ".join(f"_jn{s:x} = 0u" for s in kept) + ";")
-    print("\n".join(out))
-    print("  EPILOGUE")
-    print("}")
+    if pieces:
+        print_chunked(prog, rows, pieces, kept)
+    else:
+        print("extern \"C\" __global__ void __launch_bounds__(LIFT_THREADS, 1) lifted(Ctx ctx0) {")
+        print("  PROLOGUE")
+        if kept:
+            print("  uint32_t " + ", ".join(f"_jn{s:x} = 0u" for s in kept) + ";")
+        print(code)
+        print("  EPILOGUE")
+        print("}")
     # What the harness (main.cu) reads from the kernel's cubin.
     print("extern \"C\" __device__ __attribute__((used)) const uint32_t lift_info[4] = {LIFT_THREADS, LIFT_CLOCK, PARAM_BASE, PARAM_BYTES};")
     # A kernel with tcgen05's instructions says so: the harness gives tensor memory to it only (each run
@@ -2260,8 +2340,11 @@ if __name__ == "__main__":
     THREADS = 384
     SHARED_BARS = False
     READS_CLOCK = False
-    if sys.argv[1:2] == ["--threads"]:
-        THREADS = int(sys.argv[2])
+    while sys.argv[1:2] in (["--threads"], ["--chunk"]):
+        if sys.argv[1] == "--threads":
+            THREADS = int(sys.argv[2])
+        else:
+            CHUNK = int(sys.argv[2])
         del sys.argv[1:3]
     try:
         main()
