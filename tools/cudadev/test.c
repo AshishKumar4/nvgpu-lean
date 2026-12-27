@@ -109,6 +109,18 @@ static void CUDA_CB failureCallback(CUstream s, CUresult status, void *p) {
   pthread_cond_broadcast(&g->cv);
   pthread_mutex_unlock(&g->lock);
 }
+// `test fault-unwaited`: a faulting kernel launched on a stream nothing waits for, and the program's exit (0) at once:
+// the context's failure is the exit handler's to find (NVGPU_LEAN_EXIT_STATUS).
+static void faultUnwaited(void) {
+  CUstream s;
+  CUmodule fm;
+  CUfunction fault;
+  CK(cuStreamCreate(&s, CU_STREAM_NON_BLOCKING));
+  CK(cuModuleLoadData(&fm,
+    ".version 8.0\n.target sm_80\n.address_size 64\n.visible .entry fault() { trap; ret; }\n"));
+  CK(cuModuleGetFunction(&fault, fm, "fault"));
+  CK(cuLaunchKernel(fault, 1, 1, 1, 32, 1, 1, 0, s, NULL, NULL));
+}
 static void failureDelivery(void) {
   Gate gate;
   gateInit(&gate);
@@ -2100,6 +2112,7 @@ int main(int argc, char **argv) {
   if (argc > 1) {
     if (!strcmp(argv[1], "lookup")) return failures != 0;
     else if (!strcmp(argv[1], "failure")) failureDelivery();
+    else if (!strcmp(argv[1], "fault-unwaited")) { faultUnwaited(); return 0; }
     else if (!strcmp(argv[1], "graph")) graphSubmissionChecks();
     else if (!strcmp(argv[1], "legacy")) legacySubmissionChecks();
     else if (!strcmp(argv[1], "peer")) peerChecks();

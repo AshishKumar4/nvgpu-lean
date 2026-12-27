@@ -474,11 +474,36 @@ static void reportClocks(void) {
 
 // The process's exit status N where its context failed and it was exiting with 0 (NVGPU_LEAN_EXIT_STATUS, cuInit); a
 // nonzero status of its own is kept.
-// The status is the one cuInit read and checked, passed as `arg`: the environment at exit may no longer hold it.
+// The outstanding work of every stream finished and its answers read, as cuCtxSynchronize does (`exitDrain`).
+static void *exitDrainRun(void *done) {
+  cuCtxSynchronize();
+  *(volatile int *)done = 1;
+  return NULL;
+}
+
+// The process's exit status N where its context failed and it was exiting with 0 (NVGPU_LEAN_EXIT_STATUS, cuInit); a
+// nonzero status of its own is kept. The work still outstanding is waited for first (at most a minute, past which the
+// exit counts as a failure): a launch no call waited for (a fault after the program's last read, an accelerated
+// launch's answer read only at a synchronize) otherwise left the context unfailed and the exit 0. The status is the one
+// cuInit read and checked, passed as `arg`: the environment at exit may no longer hold it.
 static void exitOnFailure(int status, void *arg) {
   const int n = (int)(intptr_t)arg;
+  if (status != 0) return;
+  int drained = 0;
+  pthread_t t;
+  if (!sticky && pthread_create(&t, NULL, exitDrainRun, &drained) == 0) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 60;
+    if (pthread_timedjoin_np(t, NULL, &until) != 0) {
+      fprintf(stderr, "nvgpu-lean: work still outstanding a minute into the exit and NVGPU_LEAN_EXIT_STATUS is set: "
+              "exiting with status %d\n", n);
+      fflush(stderr);
+      _exit(n);
+    }
+  }
   const CUresult e = sticky;
-  if (!e || status != 0) return;
+  if (!e) return;
   const char *name = "?";
   cuGetErrorName(e, &name);
   fprintf(stderr, "nvgpu-lean: the context failed (%s) and NVGPU_LEAN_EXIT_STATUS is set: exiting with status %d\n", name,
