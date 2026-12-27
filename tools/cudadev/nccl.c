@@ -23,9 +23,24 @@ into a peer's (ncclGetPeerDevicePointer) is the peer's own device address, which
 read and write as peers do over NVLink. The device-side API (ncclDevComm) and multimem are not
 provided: ncclCommQueryProperties says so, as NCCL does for a communicator without them. The
 per-call configured collectives (ncclAllReduceConfig, ...) run as the plain ones; a launch completion
-event is recorded before the collective, as NCCL does under CUDA before 12.3. */
+event is recorded before the collective, as NCCL does under CUDA before 12.3.
+
+A clique whose ranks are in several processes (a launcher's process a rank, each with its own emulated devices)
+meets through files instead (`Shared`): in a directory its unique id names under NVGPU_LEAN_NCCL_DIR (/dev/shm by
+default), each rank stages its input of a collective in a file of its own, waits for every rank's, computes its own
+output from them in rank order (the same result the one-process clique gives), and links each peer's file it read;
+a send is a file its receive takes and removes. A staged input is removed once every peer has linked it, the
+directory by the last rank to leave the clique; windows are not provided across processes. */
 
 #include <cuda.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -272,6 +287,9 @@ struct ncclComm {
   uint64_t splits;   // its ncclCommSplit calls so far
   uint64_t windows;  // its ncclCommWindowRegister calls so far
   ncclResult_t asyncError;
+  // Across processes (`Shared`): its staged inputs not yet read by every peer (`sweep`).
+  char **staged;
+  int nstaged;
 };
 typedef struct ncclComm *ncclComm_t;
 #define CAPTURED_SEQ (1ull << 63)
@@ -344,11 +362,21 @@ struct Clique {
   // as NCCL's abort ends it, where it waited for a peer that would never come (the stream stuck, the
   // run hung: nvgpu-measure-training-21, 84 minutes).
   int aborted;
+  // Whether its ranks are this process's alone (1) or some in other processes (2; 0: not known yet), found once every
+  // rank has registered in its directory (`shareRegister`), and then each rank's process.
+  int mode;
+  char dir[512];
+  pid_t *pids;
   Clique *next;
 };
 static Clique *cliques;
 static pthread_mutex_t cliqueLock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t ids;
+
+static const char *shareBase(void);
+static uint64_t idDigest(const ncclUniqueId *id);
+static void shareRegister(Clique *c, int rank);
+static void shareLeave(Clique *c, int rank);
 
 static Clique *cliqueOf(const ncclUniqueId *id, int nranks) {
   pthread_mutex_lock(&cliqueLock);
@@ -358,6 +386,7 @@ static Clique *cliqueOf(const ncclUniqueId *id, int nranks) {
     c = calloc(1, sizeof *c);
     c->id = *id;
     c->nranks = nranks;
+    snprintf(c->dir, sizeof c->dir, "%s/nvgpu-lean-nccl-%016llx-%d", shareBase(), (unsigned long long)idDigest(id), nranks);
     pthread_mutex_init(&c->lock, NULL);
     pthread_cond_init(&c->changed, NULL);
     c->next = cliques;
@@ -378,6 +407,8 @@ static ncclComm_t commNew(Clique *c, int rank) {
   m->recvSeq = calloc((size_t)c->nranks, sizeof *m->recvSeq);
   m->runSendSeq = calloc((size_t)c->nranks, sizeof *m->runSendSeq);
   m->runRecvSeq = calloc((size_t)c->nranks, sizeof *m->runRecvSeq);
+  // Registered in the clique's directory, where ranks in other processes find it (`cliqueMode`).
+  shareRegister(c, rank);
   return m;
 }
 
@@ -403,6 +434,15 @@ static void premul(const RedOp *o, ncclDataType_t t, void *x, size_t n, ncclResu
   for (size_t i = 0; i < n; i++) put(t, x, i, get(t, x, i) * s);
 }
 
+// An average's sum divided by the ranks, in place.
+static void averaged(ncclDataType_t t, void *acc, size_t count, int n) {
+  for (size_t i = 0; i < count; i++) {
+    if (isFloat(t)) put(t, acc, i, get(t, acc, i) / n);
+    else if (isSigned(t)) putInt(t, acc, i, (uint64_t)(getInt(t, acc, i) / n));
+    else putInt(t, acc, i, (uint64_t)getInt(t, acc, i) / (uint64_t)n);
+  }
+}
+
 // The reduction of every rank's `offset`..+n elements, into a new host buffer.
 static void *reduceAll(Round *rd, int n, size_t offset, size_t count, ncclResult_t *r) {
   Task *t0 = rd->tasks[0];
@@ -419,12 +459,7 @@ static void *reduceAll(Round *rd, int n, size_t offset, size_t count, ncclResult
     combine(t, base, acc, x, count);
     free(x);
   }
-  if (base == ncclAvg)
-    for (size_t i = 0; i < count; i++) {
-      if (isFloat(t)) put(t, acc, i, get(t, acc, i) / n);
-      else if (isSigned(t)) putInt(t, acc, i, (uint64_t)(getInt(t, acc, i) / n));
-      else putInt(t, acc, i, (uint64_t)getInt(t, acc, i) / (uint64_t)n);
-    }
+  if (base == ncclAvg) averaged(t, acc, count, n);
   return acc;
 }
 
@@ -498,6 +533,354 @@ static ncclResult_t perform(Round *rd, int n) {
   return r;
 }
 
+// ---- Ranks in other processes (`Shared`): a clique's files in a directory its unique id names ----
+
+// Where cliques across processes meet: NVGPU_LEAN_NCCL_DIR, else /dev/shm where it is writable, else TMPDIR (/tmp).
+// /dev/shm is memory and a container's may be small (64 MB): a collective's staged inputs there are each removed
+// once every rank has read them, and a larger collective wants a directory with room.
+static const char *shareBase(void) {
+  static char base[400];
+  if (!base[0]) {
+    const char *v = getenv("NVGPU_LEAN_NCCL_DIR"), *t = getenv("TMPDIR");
+    snprintf(base, sizeof base, "%s", v && *v ? v : access("/dev/shm", W_OK) == 0 ? "/dev/shm" : t && *t ? t : "/tmp");
+  }
+  return base;
+}
+
+static uint64_t idDigest(const ncclUniqueId *id) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (size_t i = 0; i < sizeof id->internal; i++) h = (h ^ (unsigned char)id->internal[i]) * 0x100000001b3ull;
+  return h;
+}
+
+// `path` written whole: its bytes under a name of its own first, then renamed, so a reader never sees part of it.
+static int writeWhole(const char *path, const void *a, size_t na, const void *b, size_t nb) {
+  char tmp[700];
+  snprintf(tmp, sizeof tmp, "%s.%d.%lx.part", path, (int)getpid(), (unsigned long)pthread_self());
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600), ok = fd >= 0;
+  const void *parts[2] = {a, b};
+  const size_t sizes[2] = {na, nb};
+  for (int i = 0; i < 2 && ok; i++)
+    for (size_t done = 0; ok && done < sizes[i];) {
+      ssize_t w = write(fd, (const char *)parts[i] + done, sizes[i] - done);
+      if (w <= 0) ok = 0;
+      else done += (size_t)w;
+    }
+  if (fd >= 0 && close(fd) != 0) ok = 0;
+  if (ok && rename(tmp, path) != 0) ok = 0;
+  if (!ok) {
+    fprintf(stderr, "nvgpu-lean NCCL: cannot write %s (%s; NVGPU_LEAN_NCCL_DIR names where cliques across processes "
+            "stage their data)\n", path, strerror(errno));
+    unlink(tmp);
+  }
+  return ok;
+}
+
+// The ranks this process registered, by clique directory: each leaves its clique at its communicator's destroy, or
+// at the process's exit (`shareLeave`).
+typedef struct Owned {
+  char dir[512];
+  int rank, nranks, left;
+  struct Owned *next;
+} Owned;
+static Owned *owned;
+static pthread_mutex_t ownedLock = PTHREAD_MUTEX_INITIALIZER;
+
+// Rank `rank` leaves the clique in `dir`: the last of its ranks to leave (counted under the directory's lock) removes
+// the directory and every file left in it; one before it removes nothing a peer may still read.
+static void leaveDir(const char *dir, int rank, int nranks) {
+  char path[700];
+  snprintf(path, sizeof path, "%s/lock", dir);
+  int fd = open(path, O_RDWR | O_CREAT, 0600);
+  if (fd < 0) return;
+  flock(fd, LOCK_EX);
+  snprintf(path, sizeof path, "%s/left-%d", dir, rank);
+  close(open(path, O_WRONLY | O_CREAT, 0600));
+  int left = 0;
+  DIR *d = opendir(dir);
+  for (struct dirent *e; d && (e = readdir(d));) left += !strncmp(e->d_name, "left-", 5);
+  if (d) closedir(d);
+  if (left >= nranks && (d = opendir(dir))) {
+    for (struct dirent *e; (e = readdir(d));)
+      if (e->d_name[0] != '.') {
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        unlink(path);
+      }
+    closedir(d);
+    rmdir(dir);
+  }
+  flock(fd, LOCK_UN);
+  close(fd);
+}
+
+static void shareExit(void) {
+  pthread_mutex_lock(&ownedLock);
+  for (Owned *o = owned; o; o = o->next)
+    if (!o->left) leaveDir(o->dir, o->rank, o->nranks), o->left = 1;
+  pthread_mutex_unlock(&ownedLock);
+}
+
+// A rank of `c` leaving it (its communicator destroyed): once, in a clique across processes.
+static void shareLeave(Clique *c, int rank) {
+  pthread_mutex_lock(&ownedLock);
+  for (Owned *o = owned; o; o = o->next)
+    if (!o->left && o->rank == rank && !strcmp(o->dir, c->dir)) {
+      o->left = 1;
+      if (c->mode == 2) leaveDir(o->dir, o->rank, o->nranks);
+      else if (c->mode == 0) {
+        // Never used: its registration alone.
+        char path[700];
+        snprintf(path, sizeof path, "%s/rank-%d", o->dir, o->rank);
+        unlink(path);
+        rmdir(o->dir);
+      }
+    }
+  pthread_mutex_unlock(&ownedLock);
+}
+
+// Rank `rank` of `c` registered in its directory: its process's id, which its peers read (`cliqueMode`).
+static void shareRegister(Clique *c, int rank) {
+  mkdir(c->dir, 0700);
+  char path[700], pid[32];
+  snprintf(path, sizeof path, "%s/rank-%d", c->dir, rank);
+  const int n = snprintf(pid, sizeof pid, "%d\n", (int)getpid());
+  if (!writeWhole(path, pid, (size_t)n, NULL, 0)) return;
+  pthread_mutex_lock(&ownedLock);
+  static int registered;
+  if (!registered) registered = atexit(shareExit) == 0;
+  Owned *o = calloc(1, sizeof *o);
+  if (o) {
+    snprintf(o->dir, sizeof o->dir, "%s", c->dir);
+    o->rank = rank;
+    o->nranks = c->nranks;
+    o->next = owned;
+    owned = o;
+  }
+  pthread_mutex_unlock(&ownedLock);
+}
+
+static double nowSeconds(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+// Whether rank `k`'s process is gone.
+static int peerGone(const Clique *c, int k) {
+  return c->pids && c->pids[k] > 0 && c->pids[k] != getpid() && kill(c->pids[k], 0) != 0 && errno == ESRCH;
+}
+
+// Waited for: `dir`/`prefix`-k for every rank k (`one` >= 0: that one alone). ncclRemoteError where the clique is
+// aborted (any rank's ncclCommAbort: its `aborted` file) or a rank's process has gone; `until`, if given, ends the
+// wait early when it holds.
+static ncclResult_t waitFiles(Clique *c, const char *prefix, int one, const int *until) {
+  char path[700];
+  useconds_t nap = 50;
+  double check = nowSeconds() + 1;
+  for (;;) {
+    int all = 1;
+    for (int k = one >= 0 ? one : 0; k < (one >= 0 ? one + 1 : c->nranks) && all; k++) {
+      snprintf(path, sizeof path, "%s/%s-%d", c->dir, prefix, k);
+      all = access(path, F_OK) == 0;
+    }
+    if (all || (until && __atomic_load_n(until, __ATOMIC_ACQUIRE))) return ncclSuccess;
+    snprintf(path, sizeof path, "%s/aborted", c->dir);
+    if (c->aborted || access(path, F_OK) == 0) return ncclRemoteError;
+    if (nowSeconds() > check) {
+      for (int k = 0; k < c->nranks; k++)
+        if (peerGone(c, k)) {
+          fprintf(stderr, "nvgpu-lean NCCL: rank %d's process %d is gone\n", k, (int)c->pids[k]);
+          return ncclRemoteError;
+        }
+      check = nowSeconds() + 1;
+    }
+    usleep(nap);
+    if (nap < 10000) nap *= 2;
+  }
+}
+
+// Whether `c`'s ranks are this process's alone (1) or some in other processes (2), once every rank has registered; 0
+// where that wait failed. A clique of this process's ranks alone runs as before (its registrations removed: no other
+// process reads them).
+static int cliqueMode(Clique *c) {
+  int m = __atomic_load_n(&c->mode, __ATOMIC_ACQUIRE);
+  if (m) return m;
+  if (waitFiles(c, "rank", -1, &c->mode) != ncclSuccess) return 0;
+  pid_t *pids = calloc((size_t)c->nranks, sizeof *pids);
+  int others = 0;
+  for (int k = 0; k < c->nranks && pids; k++) {
+    char path[700], text[32] = "";
+    snprintf(path, sizeof path, "%s/rank-%d", c->dir, k);
+    FILE *f = fopen(path, "r");
+    if (f && fgets(text, sizeof text, f)) pids[k] = (pid_t)atoi(text);
+    if (f) fclose(f);
+    others |= pids[k] != getpid();
+  }
+  pthread_mutex_lock(&c->lock);
+  if (!c->mode && pids) {
+    c->pids = pids;
+    pids = NULL;
+    __atomic_store_n(&c->mode, others ? 2 : 1, __ATOMIC_RELEASE);
+    if (!others) {
+      // This process's alone: no other reads its directory, which goes now.
+      char path[700];
+      for (int k = 0; k < c->nranks; k++) {
+        snprintf(path, sizeof path, "%s/rank-%d", c->dir, k);
+        unlink(path);
+      }
+      rmdir(c->dir);
+      pthread_mutex_lock(&ownedLock);
+      for (Owned *o = owned; o; o = o->next)
+        if (!strcmp(o->dir, c->dir)) o->left = 1;
+      pthread_mutex_unlock(&ownedLock);
+    }
+  }
+  m = c->mode;
+  pthread_mutex_unlock(&c->lock);
+  free(pids);
+  return m;
+}
+
+// A staged input's header: what its rank was asked, which every rank's must match.
+typedef struct {
+  uint32_t kind, type, root;
+  int32_t op;
+  uint64_t count, bytes;
+} Staging;
+
+// A file's bytes mapped (NULL on failure), its size in `*n`.
+static void *mapFile(const char *path, size_t *n) {
+  int fd = open(path, O_RDONLY);
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st) != 0) {
+    if (fd >= 0) close(fd);
+    return NULL;
+  }
+  *n = (size_t)st.st_size;
+  void *p = *n ? mmap(NULL, *n, PROT_READ, MAP_PRIVATE, fd, 0) : NULL;
+  close(fd);
+  return p == MAP_FAILED ? NULL : p;
+}
+
+// This rank's staged inputs every peer has read (each linked it, `runShared`) removed, with their links: a file's
+// data stays until the last of them goes (and any reader's mapping of it ends).
+static void sweep(ncclComm_t m) {
+  const int n = m->clique->nranks;
+  int kept = 0;
+  for (int i = 0; i < m->nstaged; i++) {
+    struct stat st;
+    if (stat(m->staged[i], &st) == 0 && st.st_nlink < (nlink_t)n) {
+      m->staged[kept++] = m->staged[i];
+      continue;
+    }
+    char link_[760];
+    for (int k = 0; k < n; k++) {
+      snprintf(link_, sizeof link_, "%s.read-%d", m->staged[i], k);
+      unlink(link_);
+    }
+    unlink(m->staged[i]);
+    free(m->staged[i]);
+  }
+  m->nstaged = kept;
+}
+
+// A collective, or a send or a receive, of a clique across processes (`Shared`): this rank's part.
+static ncclResult_t runShared(Task *t) {
+  ncclComm_t m = t->comm;
+  Clique *c = m->clique;
+  const int n = c->nranks, me = m->rank;
+  const size_t eb = typeBytes(t->type), count = t->count;
+  ncclResult_t r = ncclSuccess;
+  char path[700], prefix[96];
+  if (t->kind == K_SEND || t->kind == K_RECV) {
+    const int from = t->kind == K_SEND ? me : t->root, to = t->kind == K_SEND ? t->root : me;
+    snprintf(prefix, sizeof prefix, "msg-%d-%d-%016llx", from, to, (unsigned long long)t->seq);
+    snprintf(path, sizeof path, "%s/%s-%d", c->dir, prefix, from);
+    if (t->kind == K_SEND) {
+      void *b = hostCopy(t->send, count * eb, &r);
+      if (r == ncclSuccess && !writeWhole(path, b, count * eb, NULL, 0)) r = ncclSystemError;
+      free(b);
+      return r;
+    }
+    if ((r = waitFiles(c, prefix, from, NULL)) != ncclSuccess) return r;
+    size_t got = 0;
+    void *b = mapFile(path, &got);
+    if (!b && got) return ncclSystemError;
+    deviceWrite(t->recv, b, got < count * eb ? got : count * eb, &r);
+    if (b) munmap(b, got);
+    unlink(path);
+    return r;
+  }
+  const RedOp *pre = t->op >= ncclNumOps && t->op < ncclNumOps + MAX_OPS ? &ops[t->op - ncclNumOps] : NULL;
+  const ncclRedOp_t base = pre ? pre->base : t->op;
+  const int reduces = t->kind == K_ALLREDUCE || t->kind == K_REDUCE || t->kind == K_REDUCESCATTER;
+  // Its input: count elements (n blocks of them for a reduce-scatter's and an all-to-all's), a broadcast's root's alone.
+  size_t in = t->kind == K_REDUCESCATTER || t->kind == K_ALLTOALL ? (size_t)n * count : count;
+  if (t->kind == K_BROADCAST && me != t->root) in = 0;
+  void *mine = hostCopy(t->send, in * eb, &r);
+  // A PreMulSum's scalar is its own rank's: applied before its peers read the input.
+  if (reduces && pre) premul(pre, t->type, mine, in, &r);
+  const Staging head = {(uint32_t)t->kind, (uint32_t)t->type, (uint32_t)t->root, (int32_t)base, count, in * eb};
+  sweep(m);
+  snprintf(prefix, sizeof prefix, "in-%016llx", (unsigned long long)t->seq);
+  snprintf(path, sizeof path, "%s/%s-%d", c->dir, prefix, me);
+  if (r == ncclSuccess && !writeWhole(path, &head, sizeof head, mine, in * eb)) r = ncclSystemError;
+  free(mine);
+  if (r != ncclSuccess) return r;
+  char **more = realloc(m->staged, (size_t)(m->nstaged + 1) * sizeof *more);
+  if (more) {
+    m->staged = more;
+    m->staged[m->nstaged++] = strdup(path);
+  }
+  if ((r = waitFiles(c, prefix, -1, NULL)) != ncclSuccess) return r;
+  // Every rank's input, mapped, its header checked against this rank's.
+  const char **data = calloc((size_t)n, sizeof *data);
+  size_t *sizes = calloc((size_t)n, sizeof *sizes);
+  for (int k = 0; k < n && r == ncclSuccess; k++) {
+    char peer[700];
+    snprintf(peer, sizeof peer, "%s/%s-%d", c->dir, prefix, k);
+    const Staging *h = mapFile(peer, &sizes[k]);
+    // Read: linked, so its rank removes it once every peer has (`sweep`).
+    if (h && k != me) {
+      char link_[760];
+      snprintf(link_, sizeof link_, "%s.read-%d", peer, me);
+      link(peer, link_);
+    }
+    if (!h || sizes[k] < sizeof *h || sizes[k] != sizeof *h + h->bytes) r = ncclSystemError;
+    else if (h->kind != head.kind || h->type != head.type || h->count != head.count || h->root != head.root ||
+             (reduces && h->op != head.op))
+      r = ncclInvalidUsage;  // the ranks disagree on the collective
+    data[k] = (const char *)h;
+  }
+  const size_t row = count * eb;
+  if (r == ncclSuccess) {
+    const char **at = calloc((size_t)n, sizeof *at);
+    for (int k = 0; k < n; k++) at[k] = data[k] + sizeof(Staging);
+    if (reduces && (t->kind != K_REDUCE || me == t->root)) {
+      // In rank order, as the one-process clique's (`reduceAll`): this rank's block of a reduce-scatter's.
+      const size_t off = t->kind == K_REDUCESCATTER ? (size_t)me * row : 0;
+      void *acc = malloc(row ? row : 1);
+      memcpy(acc, at[0] + off, row);
+      for (int k = 1; k < n; k++) combine(t->type, base, acc, at[k] + off, count);
+      if (base == ncclAvg) averaged(t->type, acc, count, n);
+      deviceWrite(t->recv, acc, row, &r);
+      free(acc);
+    } else if (t->kind == K_BROADCAST) {
+      deviceWrite(t->recv, at[t->root], row, &r);
+    } else if (t->kind == K_ALLGATHER) {
+      for (int k = 0; k < n; k++) deviceWrite((char *)t->recv + (size_t)k * row, at[k], row, &r);
+    } else if (t->kind == K_ALLTOALL) {
+      for (int k = 0; k < n; k++) deviceWrite((char *)t->recv + (size_t)k * row, at[k] + (size_t)me * row, row, &r);
+    }
+    free(at);
+  }
+  for (int k = 0; k < n; k++)
+    if (data[k]) munmap((void *)data[k], sizes[k]);
+  free(data);
+  free(sizes);
+  return r;
+}
+
 // A stream's host function: its rank's part of a collective, or a send or a receive.
 static void runTask(void *p) {
   Task *t = p;
@@ -513,7 +896,15 @@ static void runTask(void *p) {
   // Its stream reached it: from here it waits for its peers' matching work, if they have not.
   ncclTrace("comm %p rank %d: %s #%llu starts on its stream", (void *)m, m->rank, kindNames[t->kind],
             (unsigned long long)t->seq);
-  if (t->kind == K_SEND) {
+  pthread_mutex_unlock(&c->lock);
+  const int mode = cliqueMode(c);
+  pthread_mutex_lock(&c->lock);
+  if (mode != 1) {
+    // Ranks in other processes: met through the clique's files, its lock let go meanwhile.
+    pthread_mutex_unlock(&c->lock);
+    r = mode == 2 ? runShared(t) : ncclSystemError;
+    pthread_mutex_lock(&c->lock);
+  } else if (t->kind == K_SEND) {
     Staged *s = calloc(1, sizeof *s);
     s->from = m->rank;
     s->to = t->root;
@@ -697,7 +1088,11 @@ ncclResult_t ncclGetUniqueId(ncclUniqueId *id) {
   if (!id) return ncclInvalidArgument;
   memset(id, 0, sizeof *id);
   uint64_t k = __atomic_add_fetch(&ids, 1, __ATOMIC_RELAXED);
-  snprintf(id->internal, sizeof id->internal, "nvgpu-lean-nccl %d %llu", (int)getpid(), (unsigned long long)k);
+  // The process, its count and the time: unique across the processes of a machine, a reused process id included.
+  struct timespec now;
+  clock_gettime(CLOCK_REALTIME, &now);
+  snprintf(id->internal, sizeof id->internal, "nvgpu-lean-nccl %d %llu %lld.%09ld", (int)getpid(), (unsigned long long)k,
+           (long long)now.tv_sec, now.tv_nsec);
   return ncclSuccess;
 }
 
@@ -739,6 +1134,11 @@ ncclResult_t ncclCommInitAll(ncclComm_t *comms, int ndev, const int *devlist) {
 }
 
 static void commFree(ncclComm_t comm) {
+  // Its staged inputs every peer has read removed now; the rest by the clique's last rank to leave.
+  if (comm->nstaged) sweep(comm);
+  for (int i = 0; i < comm->nstaged; i++) free(comm->staged[i]);
+  free(comm->staged);
+  shareLeave(comm->clique, comm->rank);
   free(comm->sendSeq);
   free(comm->recvSeq);
   free(comm->runSendSeq);
@@ -756,7 +1156,14 @@ ncclResult_t ncclCommAbort(ncclComm_t comm) {
     pthread_mutex_lock(&c->lock);
     c->aborted = 1;
     pthread_cond_broadcast(&c->changed);
+    const int shared = c->mode == 2;
     pthread_mutex_unlock(&c->lock);
+    // Its peers in other processes told too.
+    if (shared) {
+      char path[700];
+      snprintf(path, sizeof path, "%s/aborted", c->dir);
+      writeWhole(path, "", 0, NULL, 0);
+    }
   }
   return ncclCommDestroy(comm);
 }
@@ -768,11 +1175,52 @@ ncclResult_t ncclCommAbort(ncclComm_t comm) {
 typedef struct SplitCall {
   ncclComm_t parent, *out;
   Split *split;
+  uint64_t round;
+  int shared;  // its parent's ranks in other processes too: met through split marks (`splitShared`)
   struct SplitCall *next;
 } SplitCall;
+
+// A split of a clique across processes: every rank's color and key read from its split mark, this rank's new clique
+// named by its parent's id, the split and the color, as each process names it.
+static ncclResult_t splitShared(SplitCall *s) {
+  Clique *c = s->parent->clique;
+  const int n = c->nranks, me = s->parent->rank;
+  char prefix[64];
+  snprintf(prefix, sizeof prefix, "split-%016llx", (unsigned long long)s->round);
+  ncclResult_t r = waitFiles(c, prefix, -1, NULL);
+  if (r != ncclSuccess) return r;
+  int *color = calloc((size_t)n, sizeof *color), *key = calloc((size_t)n, sizeof *key);
+  for (int k = 0; k < n; k++) {
+    char path[700];
+    snprintf(path, sizeof path, "%s/%s-%d", c->dir, prefix, k);
+    FILE *f = fopen(path, "r");
+    if (!f || fscanf(f, "%d %d", &color[k], &key[k]) != 2) r = ncclSystemError;
+    if (f) fclose(f);
+  }
+  *s->out = NULL;
+  if (r == ncclSuccess && color[me] != NCCL_SPLIT_NOCOLOR) {
+    int size = 0, rank = 0;
+    for (int k = 0; k < n; k++)
+      if (color[k] == color[me]) {
+        size++;
+        rank += key[k] < key[me] || (key[k] == key[me] && k < me);
+      }
+    ncclUniqueId id;
+    memset(&id, 0, sizeof id);
+    snprintf(id.internal, sizeof id.internal, "%.80s|split %llu color %d", c->id.internal, (unsigned long long)s->round,
+             color[me]);
+    Clique *nc = cliqueOf(&id, size);
+    if (!nc) r = ncclInternalError;
+    else if ((*s->out = commNew(nc, rank))) (*s->out)->device = s->parent->device;
+  }
+  free(color);
+  free(key);
+  return r;
+}
 static __thread SplitCall *splitCalls;
 
 static ncclResult_t splitWait(SplitCall *s) {
+  if (s->shared) return splitShared(s);
   Clique *c = s->parent->clique;
   int n = c->nranks, me = s->parent->rank;
   pthread_mutex_lock(&c->lock);
@@ -841,7 +1289,23 @@ ncclResult_t ncclCommSplit(ncclComm_t comm, int color, int key, ncclComm_t *newc
   pthread_cond_broadcast(&c->changed);
   pthread_mutex_unlock(&c->lock);
   SplitCall *s = calloc(1, sizeof *s);
-  *s = (SplitCall){comm, newcomm, sp, NULL};
+  *s = (SplitCall){comm, newcomm, sp, round, 0, NULL};
+  // Ranks in other processes: this rank's color and key in its split mark, which theirs read.
+  const int mode = cliqueMode(c);
+  if (!mode) {
+    free(s);
+    return ncclSystemError;
+  }
+  if (mode == 2) {
+    char path[700], text[64];
+    snprintf(path, sizeof path, "%s/split-%016llx-%d", c->dir, (unsigned long long)round, comm->rank);
+    const int k = snprintf(text, sizeof text, "%d %d\n", color, key);
+    if (!writeWhole(path, text, (size_t)k, NULL, 0)) {
+      free(s);
+      return ncclSystemError;
+    }
+    s->shared = 1;
+  }
   if (groupDepth > 0) {
     s->next = splitCalls;
     splitCalls = s;
@@ -988,6 +1452,11 @@ ncclResult_t ncclCommWindowRegister(ncclComm_t comm, void *buff, size_t size, nc
   (void)size; (void)winFlags;
   if (!comm || !win) return ncclInvalidArgument;
   Clique *c = comm->clique;
+  // A peer in another process has no address here.
+  if (cliqueMode(c) != 1) {
+    fprintf(stderr, "nvgpu-lean NCCL: no windows for a clique across processes\n");
+    return ncclInvalidUsage;
+  }
   const int n = c->nranks;
   const uint64_t round = comm->windows++;
   pthread_mutex_lock(&c->lock);

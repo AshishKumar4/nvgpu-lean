@@ -13,6 +13,8 @@ dir=$(dirname "$lib")
 # program's run path, and a Colab VM's names the machine's own driver.
 export LD_LIBRARY_PATH="$dir"
 cc -O2 -o "$dir/test" "$root/tools/cudadev/test.c" -pthread -I"$cuda/include" -L"$dir" -lcuda -Wl,-rpath,"$dir"
+cc -O2 -o "$dir/nccl_xproc" "$root/tools/cudadev/nccl_xproc.c" -I"$cuda/include" -L"$dir" -lcuda -l:libnccl.so.2 \
+  -Wl,-rpath,"$dir"
 nvmlh=$(ls "$cuda"/include/nvml.h "$cuda"/targets/*/include/nvml.h /usr/include/nvml.h 2>/dev/null | head -1)
 if [ -f "$dir/libnvidia-ml.so.1" ]; then
   cc -O2 -o "$dir/nvmltest" "$root/tools/cudadev/nvmltest.c" -I"$(dirname "$nvmlh")" -L"$dir" -lnvidia-ml -ldl \
@@ -51,6 +53,11 @@ for gpu in h200 a100-80 b200 rtxpro6000; do
     NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA=$cuda "$dir/$p-$t"
   done
 done
+# NCCL across processes (nccl.c's `Shared`): two processes, a rank each, every collective and send/receive checked,
+# the clique's directory removed after.
+x=$(mktemp -d)
+NVGPU_LEAN_GPU=h200 NVGPU_LEAN_CUDA=$cuda NVGPU_LEAN_NCCL_DIR="$x" timeout 600 "$dir/nccl_xproc"
+rmdir "$x"
 # The unwritten check (README, NVGPU_LEAN_FILL): unwritten.cu run twice, fresh memory 0 and 0xA5,
 # its copies back logged: its first buffer's last 56 words (bytes 800 to 1024), and only they, found.
 "$cuda/bin/nvcc" -O2 -arch=sm_90a -c -o "$dir/unwritten.o" "$root/tools/cudadev/unwritten.cu"
