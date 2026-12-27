@@ -30,9 +30,10 @@ export_on() { # gpu spec...
 # kernels in Dew's B200 tests take; sgxt_inval, SGXT[.U32] and SYNCS.CCTL.IV (Triton GEMM candidates XLA autotunes); barred and barwg, the CTA barrier reductions (BAR.RED, B2R.RESULT), barwg's
 # barrier and count in one register (Mosaic GPU's warpgroup barrier).
 # dmma16816: sm_90's binary64 mma.sync of m16n8k{16,8,4} (DMMA.16x8x16: cuBLAS's sm90_xmma_gemm_f64f64 kernels).
+# genatom (examples/specs): generic atomics, a warp's lanes to shared and global memory through one pointer.
 # cparrive: cp.async.mbarrier.arrive[.noinc] (ARRIVES.LDGSTSBAR.64.ARVCNT|TRANSCNT), a Rime sm_90a GEMM's producer arrive.
-export_on h100 axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg cparrive dmma16816
-export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred
+export_on h100 axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg cparrive dmma16816 genatom
+export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred genatom
 export_on b200 ex2h fhfmah1 i2fpart axpy reduce popc_hist sgxt_inval tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
 # ex2h on the B300 (sm_103a's packed MUFU.EX2.F16x2).
 export_on b300 ex2h fhfmah1 i2fpart
@@ -97,6 +98,19 @@ if emu > "$one/param-none.txt" 2>&1 && grep -q "BIT-EXACT" "$one/param-none.txt"
   echo "lift-run: param_ref bit-exact without the parameter block's address: it does not read the block there"; exit 1
 fi
 echo "lift-run: param_ref bit-exact with its parameter block cut from the image, read at its address; failed without it"
+# Generic atomics lifted (ATOM.E, and sm_80's generic RED.E, through GEN): half a warp's lanes to shared memory and
+# half to global through one pointer, bit-exact on the emulated H100 and A100.
+for g in h100:sm_90a a100-40:sm_80; do
+  gpu=${g%%:*}; arch=${g#*:}; ga=$(mktemp -d)
+  mkdir -p "$ga/$gpu" && cp -r "$out/$gpu/genatom" "$ga/$gpu/"
+  sh tools/lift/check.sh --objects --arch "$arch" "$ga" > "$ga/build.txt" 2>&1 || { tail -5 "$ga/build.txt"; exit 1; }
+  d=$(ls -d "$ga/$gpu"/genatom/*/ | head -1)
+  grep -q '"op":"ATOM"' "$d/kernel.jsonl" || { echo "genatom on the $gpu: no generic ATOM in its listing"; exit 1; }
+  LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA="$HOME/cuda" \
+    NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" "$one/lift-run" "$d/$arch.cubin" "$d" 1 > "$ga/run.txt" 2>&1 || true
+  grep -q "BIT-EXACT" "$ga/run.txt" || { echo "lift-run on the emulated $gpu: genatom not bit-exact"; tail -5 "$ga/run.txt"; exit 1; }
+  echo "lift-run: genatom bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
+done
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
   tar czf "$ARMADA_ARTIFACTS/lift-exports.tgz" -C "$out" .

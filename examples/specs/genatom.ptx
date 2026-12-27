@@ -1,0 +1,32 @@
+// Generic atomics (tools/lift's GEN, Sem's genericTarget): even lanes add to a shared word, odd lanes to a global
+// word, through one generic pointer the compiler cannot place (a select between cvta.shared and a global pointer):
+// atom.add (ATOM.E) and red.add (RED.E on sm_80). out[t] = the shared word, 16 * 3, and out[32] = 16 * 3.
+.version 8.0
+.target sm_80
+.address_size 64
+.visible .entry genatom(.param .u64 out) {
+  .reg .u32 %r<6>;
+  .reg .u64 %rd<8>;
+  .reg .pred %p<2>;
+  .shared .align 4 .u32 cnt;
+  ld.param.u64 %rd1, [out];
+  cvta.to.global.u64 %rd2, %rd1;
+  mov.u32 %r1, %tid.x;
+  setp.eq.u32 %p0, %r1, 0;
+  @%p0 st.shared.u32 [cnt], 0;
+  bar.sync 0;
+  mov.u64 %rd3, cnt;
+  cvta.shared.u64 %rd4, %rd3;
+  add.u64 %rd5, %rd1, 128;
+  and.b32 %r2, %r1, 1;
+  setp.eq.u32 %p1, %r2, 0;
+  selp.b64 %rd6, %rd4, %rd5, %p1;
+  atom.add.u32 %r3, [%rd6], 1;
+  red.add.u32 [%rd6], 2;
+  bar.sync 0;
+  ld.shared.u32 %r4, [cnt];
+  mul.wide.u32 %rd7, %r1, 4;
+  add.u64 %rd7, %rd2, %rd7;
+  st.global.u32 [%rd7], %r4;
+  ret;
+}
