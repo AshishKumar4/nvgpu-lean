@@ -155,12 +155,12 @@ for n in control f64divrel reduce welford; do
       if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
         cp "$one/chunk.sass" "$one/chunk.txt" "$d/lifted.cu" "$d/kernel.jsonl" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
       fi
-      # Last, as the row's log keeps its end: what failed.
-      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d):"; grep -v '^ *differs at' "$one/chunk.txt" | tail -6
-      exit 1
+      # Last, as the row's log keeps its end: what failed (every case run first).
+      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d): $(grep -v '^ *differs at' "$one/chunk.txt" | tail -3 | tr '\n' ' ' | cut -c1-400)" >> "$one/chunk-failed.txt"
     fi
   done
 done
+if [ -s "$one/chunk-failed.txt" ]; then cat "$one/chunk-failed.txt"; exit 1; fi
 echo "lift-run: control, f64divrel, reduce and welford in chunks of three instructions bit-exact on the emulated H100"
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
