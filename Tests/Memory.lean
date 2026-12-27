@@ -144,16 +144,16 @@ def tests : Except String T := do
                                       (8002, origin, req .global .ld [some farD] (hint := #[".cg"]))])
   t := t.check "a far load behind its thread's store on a busy link reads the store" (ds.back!.resp == #[11])
     s!"{ds.back!.resp}"
-  -- The far link's write-out table pruned at the event's time (past 4096 lines): SM 0's 3582 stores to far lines long
-  -- before, then the 512 stores of the partition's other SMs to far lines, which back the link up and are all in the
-  -- table before SM 0's stores to far lines B and A (4096 entries), A stored again (the first insertion past 4096,
-  -- pruning; its start behind A's first, past B's end), and B loaded at once, which moves no data on the link:
-  -- pruned at A's delayed start, B's entry went and the load passed B's store.
+  -- The far link's write-out table pruned at the event's time (past 4096 lines): SM 0's 4030 stores to far lines long
+  -- before; from cycle 19950 the partition's other SMs' 32 stores each of a whole far line of its own (64 lines, 256 KB:
+  -- the link, 1090 bytes a cycle, booked some 150 cycles past 20001); then SM 0's stores to far lines B and A (4096
+  -- entries), A stored again (pruning; its start behind A's first, past B's end), and B loaded at once, which moves no
+  -- data on the link: pruned at A's delayed start, B's entry went and the load passed B's store.
   let farLines := ((List.range 16000).map (base.toNat / cfg.lineBytes + size / cfg.lineBytes - 16000 + ·)).filter fun line =>
     spread line cfg.slices * cfg.partitions / cfg.slices != cfg.nearPartition[0]!
-  let hist := (farLines.take 3582).map fun line => (100, origin, req .global .st [some (g line)] (data := #[1]))
-  let wave := ((peers.take 64).zip (List.range 64)).flatMap fun (s, k) => (List.range 8).map fun i =>
-    (19900, origin s, req .global .st (lanes fun l => g farLines[3582 + 8 * k + i]! + 4 * l.toUInt64)
+  let hist := (farLines.take 4030).map fun line => (100, origin, req .global .st [some (g line)] (data := #[1]))
+  let wave := ((peers.take 64).zip (List.range 64)).flatMap fun (s, k) => (List.range 32).map fun _ =>
+    (19950, origin s, req .global .st (lanes fun l => g farLines[4030 + k]! + 4 * l.toUInt64)
       (data := Array.replicate 32 1))
   let lineB := g farLines[4094]!
   let lineA := g farLines[4095]!
