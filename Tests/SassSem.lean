@@ -673,8 +673,9 @@ def checkTiming : IO (List String) := do
     if c.hazards != 0 then out := out ++ [s!"writes landing in one cycle: {c.hazards} hazards"]
   match ← run genericAtomicMixed 1 32 [Array.replicate 33 0] with
   | .error e => out := out ++ [s!"a generic atomic on shared and global memory at once: {e}"]
-  | .ok bs => out := out ++ compare "a generic atomic on shared and global memory at once" bs[0]!
-      ((List.range 33).map fun t => (t, 16))
+  | .ok bs =>
+    let want := (List.range 33).map fun t => (t, 16)
+    out := out ++ compare "a generic atomic on shared and global memory at once" bs[0]! want
   match ← run genericAtomicShared 1 32 [Array.replicate 32 0] with
   | .error e => out := out ++ [s!"a generic atomic on shared memory: {e}"]
   | .ok bs => out := out ++ compare "a generic atomic on shared memory" bs[0]! ((List.range 32).map fun t => (t, 32))
