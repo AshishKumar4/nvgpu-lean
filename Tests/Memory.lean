@@ -145,15 +145,16 @@ def tests : Except String T := do
   t := t.check "a far load behind its thread's store on a busy link reads the store" (ds.back!.resp == #[11])
     s!"{ds.back!.resp}"
   -- The far link's write-out table pruned at the event's time (past 4096 lines): SM 0's 3582 stores to far lines long
-  -- before, then its 512 stores of a whole far line each (a backlog on the link, its port faster), its stores to far
-  -- lines B and A behind them (4096 entries), A stored again (pruning; its start behind A's first, past B's end), and
-  -- B loaded at once, which moves no data on the link: pruned at A's delayed start, B's entry went and the load
-  -- passed B's store.
+  -- before, then the 512 stores of the partition's other SMs to far lines, which back the link up and are all in the
+  -- table before SM 0's stores to far lines B and A (4096 entries), A stored again (the first insertion past 4096,
+  -- pruning; its start behind A's first, past B's end), and B loaded at once, which moves no data on the link:
+  -- pruned at A's delayed start, B's entry went and the load passed B's store.
   let farLines := ((List.range 16000).map (base.toNat / cfg.lineBytes + size / cfg.lineBytes - 16000 + ·)).filter fun line =>
     spread line cfg.slices * cfg.partitions / cfg.slices != cfg.nearPartition[0]!
   let hist := (farLines.take 3582).map fun line => (100, origin, req .global .st [some (g line)] (data := #[1]))
-  let wave := ((farLines.drop 3582).take 512).map fun line =>
-    (20000, origin, req .global .st (lanes fun l => g line + 4 * l.toUInt64) (data := Array.replicate 32 1))
+  let wave := ((peers.take 64).zip (List.range 64)).flatMap fun (s, k) => (List.range 8).map fun i =>
+    (19900, origin s, req .global .st (lanes fun l => g farLines[3582 + 8 * k + i]! + 4 * l.toUInt64)
+      (data := Array.replicate 32 1))
   let lineB := g farLines[4094]!
   let lineA := g farLines[4095]!
   let (_, ds) ← runAll fresh (hist ++ wave ++ [(20001, origin, req .global .st [some lineB] (data := #[11])),
