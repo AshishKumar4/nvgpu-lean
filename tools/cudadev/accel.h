@@ -1579,11 +1579,23 @@ static CUresult accelKernel(Op *o) {
       goto done;
     }
     ResSeg *sg = &res.seg[gcur][0], *sm = &res.seg[gcur][1];
-    if (resTrace())
-      fprintf(stderr, "nvgpu-lean: res d%d launch %s: global %#llx..%#llx, modules %#llx..%#llx, host pages s0 %llu..%llu s1 %llu..%llu\n",
+    if (resTrace()) {
+      // Its parameters as 8-byte words (the buffers it names), and its module's data.
+      char words[640];
+      size_t at = 0;
+      for (uint32_t w = 0; w + 8 <= o->paramBytes && at + 24 < sizeof words; w += 8) {
+        uint64_t v;
+        memcpy(&v, (const uint8_t *)o->params + w, 8);
+        at += (size_t)snprintf(words + at, sizeof words - at, " %#llx", (unsigned long long)v);
+      }
+      words[at] = 0;
+      fprintf(stderr, "nvgpu-lean: res d%d launch %s: global %#llx..%#llx, modules %#llx..%#llx, host pages s0 %llu..%llu s1 %llu..%llu, "
+              "its module's data from %#llx, thread %ld, params%s\n",
               gcur, f->name, (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)mlo,
               (unsigned long long)mhi, (unsigned long long)sg->hostLo, (unsigned long long)sg->hostHi,
-              (unsigned long long)sm->hostLo, (unsigned long long)sm->hostHi);
+              (unsigned long long)sm->hostLo, (unsigned long long)sm->hostHi, (unsigned long long)f->mod->base[gcur],
+              (long)syscall(SYS_gettid), words);
+    }
     if (!resMove(0, 0, sg->size / RES_PAGE, 1) || !resMove(1, 0, sm->size / RES_PAGE, 1) || !resDrop(0) ||
         !resDrop(1))
       goto done;
