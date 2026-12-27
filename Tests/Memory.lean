@@ -145,10 +145,11 @@ def tests : Except String T := do
   t := t.check "a far load behind its thread's store on a busy link reads the store" (ds.back!.resp == #[11])
     s!"{ds.back!.resp}"
   -- The far link's write-out table pruned at the event's time (past 4096 lines): SM 0's 4030 stores to far lines long
-  -- before; from cycle 19950 the partition's other SMs' 32 stores each of a whole far line of its own (64 lines, 256 KB:
-  -- the link, 1090 bytes a cycle, booked some 150 cycles past 20001); then SM 0's stores to far lines B and A (4096
-  -- entries), A stored again (pruning; its start behind A's first, past B's end), and B loaded at once, which moves no
-  -- data on the link: pruned at A's delayed start, B's entry went and the load passed B's store.
+  -- before; at cycle 19950 the partition's other SMs' 32 stores each of a whole far line of its own (64 lines, 256 KB:
+  -- the link, 1090 bytes a cycle, booked some 240 cycles on; all in the table, and the table under 4096, before 20100,
+  -- so none of them prunes); at 20100 SM 0's stores to far lines B and A (4096 entries), A stored again (the first
+  -- insertion past 4096, pruning; its start behind A's first, past B's end), and B loaded at once, which moves no data
+  -- on the link: pruned at A's delayed start, B's entry went and the load passed B's store.
   let farLines := ((List.range 16000).map (base.toNat / cfg.lineBytes + size / cfg.lineBytes - 16000 + ·)).filter fun line =>
     spread line cfg.slices * cfg.partitions / cfg.slices != cfg.nearPartition[0]!
   let hist := (farLines.take 4030).map fun line => (100, origin, req .global .st [some (g line)] (data := #[1]))
@@ -157,9 +158,9 @@ def tests : Except String T := do
       (data := Array.replicate 32 1))
   let lineB := g farLines[4094]!
   let lineA := g farLines[4095]!
-  let (_, ds) ← runAll fresh (hist ++ wave ++ [(20001, origin, req .global .st [some lineB] (data := #[11])),
-    (20001, origin, req .global .st [some lineA] (data := #[12])), (20002, origin, req .global .st [some lineA] (data := #[13])),
-    (20003, origin, req .global .ld [some lineB] (hint := #[".cg"]))])
+  let (_, ds) ← runAll fresh (hist ++ wave ++ [(20100, origin, req .global .st [some lineB] (data := #[11])),
+    (20100, origin, req .global .st [some lineA] (data := #[12])), (20101, origin, req .global .st [some lineA] (data := #[13])),
+    (20102, origin, req .global .ld [some lineB] (hint := #[".cg"]))])
   t := t.check "a far load after the write-out table's pruning reads its thread's store" (farLines.length ≥ 4096 && peers.length ≥ 64 && ds.back!.resp == #[11])
     s!"{farLines.length} far lines, {peers.length} peers; {ds.back!.resp}"
   -- A slice serves hits under misses: an L2 hit behind 256 line misses to its slice (other SMs')
