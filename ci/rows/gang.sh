@@ -13,6 +13,11 @@ for gpu in h100x2 h100,h200; do
     2> gang-err.txt || { tail -40 gang-err.txt; exit 1; }
   grep 'a gang of' gang-err.txt | head -3
 done
+# Its modules listed a function at a time (NVGPU_LEAN_LISTING_WHOLE=0, as a large library's are): a function known from its
+# ELF attributes alone still says it may wait on another device, so the pair still runs as one gang.
+LD_LIBRARY_PATH="$dir" NVGPU_LEAN_GPU=h100x2 NVGPU_LEAN_CUDA="$HOME/cuda" NVGPU_LEAN_VERBOSE=1 NVGPU_LEAN_LISTING_WHOLE=0 \
+  timeout 900 "$dir/test" gang 2> gang-lazy-err.txt || { tail -40 gang-lazy-err.txt; exit 1; }
+grep 'a gang of' gang-lazy-err.txt | head -3
 echo "== h100x4"
 LD_LIBRARY_PATH="$dir" NVGPU_LEAN_GPU=h100x4 NVGPU_LEAN_CUDA="$HOME/cuda" NVGPU_LEAN_VERBOSE=1 NVGPU_LEAN_GANG_MS=600000 \
   timeout 1800 "$dir/test" gangs 2> gangs-err.txt || { tail -40 gangs-err.txt; exit 1; }
