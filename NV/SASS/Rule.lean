@@ -983,10 +983,16 @@ def Ex.toC (ws : Array Nat) : Ex → String
   | e@(.and a b) => cBin (e.widthIn ws) "&" (a.toC ws) (b.toC ws)
   | e@(.or a b) => cBin (e.widthIn ws) "|" (a.toC ws) (b.toC ws)
   | e@(.xor a b) => cBin (e.widthIn ws) "^" (a.toC ws) (b.toC ws)
-  | e@(.shr a k) => s!"(({cType (e.widthIn ws)})({a.toC ws} >> {k}))"
+  -- A shift past the operand's width is 0 (its value is below 2 ^ width), never C's shift by its type's width or more,
+  -- which is undefined: a 32-bit operand's `>> 32` (`msb64`'s high word, I2FP.F32.U32's) kept the operand on the GPU,
+  -- and the lifted conversion of 1 gave 2.0.
+  | e@(.shr a k) =>
+    if k ≥ a.widthIn ws then s!"(({cType (e.widthIn ws)})0u)"
+    else s!"(({cType (e.widthIn ws)})({a.toC ws} >> {k}))"
   | .shrBy a b =>
     let t := cType (a.widthIn ws)
-    s!"(({b.toC ws}) >= 64u ? ({t})0 : ({t})({a.toC ws} >> ({b.toC ws})))"
+    let lim := if a.widthIn ws ≤ 32 then 32 else 64
+    s!"(({b.toC ws}) >= {lim}u ? ({t})0 : ({t})({a.toC ws} >> ({b.toC ws})))"
   | e@(.low a k) => s!"(({cType (e.widthIn ws)})({a.toC ws} & {cLit (2 ^ k - 1)}))"
   | .shlLow a b k =>
       let t := cType (k + 64)
