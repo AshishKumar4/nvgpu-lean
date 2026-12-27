@@ -21,7 +21,8 @@ the issuing warp and the helper CTAs on the GPU's idle SMs (rt.cuh's work pool),
 waits for it. The lifted CTAs are the grid's first; a CTA's coordinates are `ctaX`, `ctaY`, `ctaZ`.
 
 Usage: lift.py [--threads N] [--chunk N] KERNEL.jsonl > lifted.cu   (threads: the launch's threads per CTA,
-       384 if not given; chunk: the instructions a chunk function holds, CHUNK if not given (`chunks`);
+       384 if not given; chunk: the instructions a chunk function holds, CHUNK if not given, past twice that
+       many lifted in chunks (`chunks`);
        nvcc -cubin compiles lifted.cu, which main.cu's lift-run loads)
        lift.py --tables mufu_tables.cuh   (the special-function unit's tables, beside rt.cuh)
 
@@ -2155,16 +2156,20 @@ def uniform_registers(node):
             yield from uniform_registers(v)
 
 
-# A large kernel as one function costs NVVM time past its size's share (cicc's -O0 on a 52,120-instruction
-# Pallas flash attention forward ran 1585 s and did not end, where a kernel of a few hundred builds in a second):
-# one of more than two chunks' instructions is lifted as functions of CHUNK instructions each (`print_chunked`).
-CHUNK = 2048
+# A large kernel as one function costs NVVM time past its size's share: cicc's -O0 on a 52,120-instruction Pallas
+# flash attention forward ran past 1585 s, where a kernel of a few hundred instructions builds in a second. One of
+# more than CHUNK_FROM instructions is lifted as functions of CHUNK each (`print_chunked`), and built with NVVM's
+# optimizers from its first build (`LIFT_CHUNKED`, accel.h): on that forward (sm_80), chunks of 2048 took NVVM's -O0
+# 697 s, of 512 206 s, its 67 MB of PTX past 25 minutes of ptxas; optimized, chunks of 512 took NVVM 125 s, 15 MB of
+# PTX ptxas's -O0 76 s (its -O3 109 s), and of 128 116 s and 95 s.
+CHUNK = 512
+CHUNK_FROM = 4096
 
 
 def chunks(prog):
     """The instructions (their indices in `prog`) that begin a chunk function, the first's aside: none for a
-    kernel of up to two chunks' instructions, which is lifted as one function."""
-    if len(prog) <= 2 * CHUNK:
+    kernel of up to CHUNK_FROM instructions, which is lifted as one function."""
+    if len(prog) <= CHUNK_FROM:
         return []
     return list(range(CHUNK, len(prog), CHUNK))
 
@@ -2311,6 +2316,9 @@ def main():
     print(f"#define LIFT_SHARED_BARS {int(SHARED_BARS)}")
     # A kernel that reads the clock writes what no simulator's run can match (main.cu reports it).
     print(f"#define LIFT_CLOCK {int(READS_CLOCK)}")
+    # Lifted in chunks (`chunks`): built with NVVM's optimizers from its first build (accel.h reads this line).
+    if pieces:
+        print("#define LIFT_CHUNKED 1")
     # `Exec.localWindowAt`: the local window's base in constant bank 0 (sm_100 on: 0x2f8).
     print(f"#define LIFT_LOCALWIN {0x2f8 if meta['sm'] >= 100 else 0x20:#x}")
     # The jobs its forms publish (rt.cuh's runTask): tcgen05's MMAs, wgmma's, TMA and bulk copies.
@@ -2365,6 +2373,7 @@ if __name__ == "__main__":
             THREADS = int(sys.argv[2])
         else:
             CHUNK = int(sys.argv[2])
+            CHUNK_FROM = 2 * CHUNK
         del sys.argv[1:3]
     try:
         main()
