@@ -207,6 +207,47 @@ static void graphSubmissionChecks(void) {
   CK(cuEventSynchronize(event));
   gateDestroy(&gate);
 
+  // An update from graph B replaces the executable's user objects with B's: A's (the instantiated graph's) let go once
+  // A is destroyed and the launch made before the update has run, the executable still alive; B's kept until it goes.
+  {
+    CUgraph ga, gb;
+    CUgraphNode ha, hb;
+    CUuserObject ua, ub;
+    unsigned hundred = 100, thousand = 1000;
+    const unsigned base = __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE);
+    hp.userData = &one;
+    CK(cuGraphCreate(&ga, 0));
+    CK(cuGraphAddHostNode(&ha, ga, NULL, 0, &hp));
+    CK(cuUserObjectCreate(&ua, &hundred, destroyUser, 1, CU_USER_OBJECT_NO_DESTRUCTOR_SYNC));
+    CK(cuGraphRetainUserObject(ga, ua, 1, CU_GRAPH_USER_OBJECT_MOVE));
+    CK(cuGraphCreate(&gb, 0));
+    CK(cuGraphAddHostNode(&hb, gb, NULL, 0, &hp));
+    CK(cuUserObjectCreate(&ub, &thousand, destroyUser, 1, CU_USER_OBJECT_NO_DESTRUCTOR_SYNC));
+    CK(cuGraphRetainUserObject(gb, ub, 1, CU_GRAPH_USER_OBJECT_MOVE));
+    CK(cuGraphInstantiateWithFlags(&exec, ga, 0));
+    gateInit(&gate);
+    CK(cuLaunchHostFunc(a, gateHost, &gate));
+    gateWait(&gate);
+    CK(cuGraphLaunch(exec, a));
+    CK(cuGraphExecUpdate(exec, gb, &info));
+    CK(cuGraphDestroy(ga));
+    CK(cuGraphDestroy(gb));
+    usleep(20000);
+    check("an updated executable's launch made before the update keeps the old user object",
+          __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE) == base);
+    gateOpen(&gate);
+    CK(cuStreamSynchronize(a));
+    for (int i = 0; i < 200 && __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE) == base; i++) usleep(5000);
+    usleep(20000);
+    check("the old user object goes with its graph and launch, the updated executable alive",
+          __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE) == base + 100);
+    CK(cuGraphExecDestroy(exec));
+    for (int i = 0; i < 200 && __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE) == base + 100; i++) usleep(5000);
+    check("the updated executable's user object goes with it",
+          __atomic_load_n(&userDestroyed, __ATOMIC_ACQUIRE) == base + 1100);
+    gateDestroy(&gate);
+  }
+
   // A capture's external record remains executable, including when captured as a child graph.
   CK(cuStreamBeginCapture(a, CU_STREAM_CAPTURE_MODE_RELAXED));
   CK(cuEventRecordWithFlags(event, a, CU_EVENT_RECORD_EXTERNAL));

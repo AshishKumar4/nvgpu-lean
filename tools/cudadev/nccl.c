@@ -674,7 +674,10 @@ static int shareRegister(Clique *c, int rank) {
   snprintf(path, sizeof path, "%s/rank-%d", c->dir, rank);
   const int n = snprintf(pid, sizeof pid, "%d\n", (int)getpid());
   if (!writeWhole(path, pid, (size_t)n, NULL, 0)) {
+    // Aborted, and gone from the clique at once (`leaveDir`), as a rank its last one out counts: the directory, its
+    // abort with it, kept until every rank has left.
     shareAbort(c);
+    leaveDir(c->dir, rank, c->nranks);
     return 0;
   }
   pthread_mutex_lock(&ownedLock);
@@ -1331,6 +1334,15 @@ static ncclResult_t splitShared(SplitCall *s) {
     if (f) fclose(f);
   }
   *s->out = NULL;
+  // Every rank's marks read before any makes its child: each says so on the parent and waits for every other's word.
+  // A rank that failed aborts the parent instead, which its peers, still in the parent (its directory kept until they
+  // leave it), read here; past this wait no rank fails short of its child's registration, which its child's peers read.
+  if (r == ncclSuccess) {
+    char ready[96], path[700];
+    snprintf(ready, sizeof ready, "%s-ready", prefix);
+    snprintf(path, sizeof path, "%s/%s-%d", c->dir, ready, me);
+    r = writeWhole(path, "", 0, NULL, 0) ? waitFiles(c, ready, -1, NULL) : ncclSystemError;
+  }
   if (r == ncclSuccess && color[me] != NCCL_SPLIT_NOCOLOR) {
     int size = 0, rank = 0;
     for (int k = 0; k < n; k++)
