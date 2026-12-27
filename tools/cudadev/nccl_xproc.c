@@ -1,7 +1,7 @@
 /* The emulated NCCL's cliques across processes (nccl.c's `Shared`): two processes, each rank 0 or 1 of one clique
 (its unique id made by the parent before either starts), each on its own emulated device, run an AllReduce, an
 AllGather, a ReduceScatter, a Broadcast, a send and a receive each way, and an AllReduce on a communicator split
-from the first, and check every result; then the clique's directory (NVGPU_LEAN_NCCL_DIR) is gone, its last rank
+from the first, and eight AllReduces on two streams at once, and check every result; then the clique's directory (NVGPU_LEAN_NCCL_DIR) is gone, its last rank
 out having removed it. Exits nonzero on a wrong result. */
 #include <cuda.h>
 #include <dirent.h>
@@ -96,6 +96,22 @@ static int rankMain(int rank, ncclUniqueId id) {
   CK(cuStreamSynchronize(st));
   CK(cuMemcpyDtoH(out, recv, N * sizeof(float)));
   if (expect(rank, "split AllReduce", out, N, sum)) return 1;
+  // AllReduces on two streams at once, as XLA's async collective streams issue them: each stream's parts run beside
+  // the other's, their staged inputs retired as both ranks read them.
+  CUstream st2;
+  CUdeviceptr recv2;
+  CK(cuStreamCreate(&st2, CU_STREAM_NON_BLOCKING));
+  CK(cuMemAlloc(&recv2, sizeof host));
+  for (int i = 0; i < 4; i++) {
+    CK(ncclAllReduce((void *)send, (void *)recv, N, ncclFloat32, ncclSum, comm, st));
+    CK(ncclAllReduce((void *)send, (void *)recv2, N, ncclFloat32, ncclSum, comm, st2));
+  }
+  CK(cuStreamSynchronize(st));
+  CK(cuStreamSynchronize(st2));
+  CK(cuMemcpyDtoH(out, recv, N * sizeof(float)));
+  if (expect(rank, "AllReduce on stream 1", out, N, sum)) return 1;
+  CK(cuMemcpyDtoH(out, recv2, N * sizeof(float)));
+  if (expect(rank, "AllReduce on stream 2", out, N, sum)) return 1;
   CK(ncclCommDestroy(half));
   CK(ncclCommDestroy(comm));
   return 0;
@@ -129,6 +145,6 @@ int main(void) {
       bad = 1;
     }
   if (d) closedir(d);
-  if (!bad) printf("NCCL across processes: AllReduce, AllGather, ReduceScatter, Broadcast, send/recv, split: ok\n");
+  if (!bad) printf("NCCL across processes: AllReduce, AllGather, ReduceScatter, Broadcast, send/recv, split, two streams: ok\n");
   return bad;
 }

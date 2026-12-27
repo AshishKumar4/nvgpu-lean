@@ -287,9 +287,11 @@ struct ncclComm {
   uint64_t splits;   // its ncclCommSplit calls so far
   uint64_t windows;  // its ncclCommWindowRegister calls so far
   ncclResult_t asyncError;
-  // Across processes (`Shared`): its staged inputs not yet read by every peer (`sweep`).
+  // Across processes (`Shared`): its staged inputs, each once this rank has read it too, not yet read by every peer
+  // (`sweep`), under `stagedLock`: its collectives on several streams run their parts at once.
   char **staged;
   int nstaged;
+  pthread_mutex_t stagedLock;
 };
 typedef struct ncclComm *ncclComm_t;
 #define CAPTURED_SEQ (1ull << 63)
@@ -407,6 +409,7 @@ static ncclComm_t commNew(Clique *c, int rank) {
   m->recvSeq = calloc((size_t)c->nranks, sizeof *m->recvSeq);
   m->runSendSeq = calloc((size_t)c->nranks, sizeof *m->runSendSeq);
   m->runRecvSeq = calloc((size_t)c->nranks, sizeof *m->runRecvSeq);
+  pthread_mutex_init(&m->stagedLock, NULL);
   // Registered in the clique's directory, where ranks in other processes find it (`cliqueMode`).
   shareRegister(c, rank);
   return m;
@@ -763,7 +766,7 @@ static void *mapFile(const char *path, size_t *n) {
 }
 
 // This rank's staged inputs every peer has read (each linked it, `runShared`) removed, with their links: a file's
-// data stays until the last of them goes (and any reader's mapping of it ends).
+// data stays until the last of them goes (and any reader's mapping of it ends). `stagedLock` held.
 static void sweep(ncclComm_t m) {
   const int n = m->clique->nranks;
   int kept = 0;
@@ -821,17 +824,14 @@ static ncclResult_t runShared(Task *t) {
   // A PreMulSum's scalar is its own rank's: applied before its peers read the input.
   if (reduces && pre) premul(pre, t->type, mine, in, &r);
   const Staging head = {(uint32_t)t->kind, (uint32_t)t->type, (uint32_t)t->root, (int32_t)base, count, in * eb};
+  pthread_mutex_lock(&m->stagedLock);
   sweep(m);
+  pthread_mutex_unlock(&m->stagedLock);
   snprintf(prefix, sizeof prefix, "in-%016llx", (unsigned long long)t->seq);
   snprintf(path, sizeof path, "%s/%s-%d", c->dir, prefix, me);
   if (r == ncclSuccess && !writeWhole(path, &head, sizeof head, mine, in * eb)) r = ncclSystemError;
   free(mine);
   if (r != ncclSuccess) return r;
-  char **more = realloc(m->staged, (size_t)(m->nstaged + 1) * sizeof *more);
-  if (more) {
-    m->staged = more;
-    m->staged[m->nstaged++] = strdup(path);
-  }
   if ((r = waitFiles(c, prefix, -1, NULL)) != ncclSuccess) return r;
   // Every rank's input, mapped, its header checked against this rank's.
   const char **data = calloc((size_t)n, sizeof *data);
@@ -878,6 +878,14 @@ static ncclResult_t runShared(Task *t) {
     if (data[k]) munmap((void *)data[k], sizes[k]);
   free(data);
   free(sizes);
+  // Read here too: from now its removal waits on its peers' reads alone.
+  pthread_mutex_lock(&m->stagedLock);
+  char **more = realloc(m->staged, (size_t)(m->nstaged + 1) * sizeof *more);
+  if (more) {
+    m->staged = more;
+    m->staged[m->nstaged++] = strdup(path);
+  }
+  pthread_mutex_unlock(&m->stagedLock);
   return r;
 }
 
@@ -1135,9 +1143,12 @@ ncclResult_t ncclCommInitAll(ncclComm_t *comms, int ndev, const int *devlist) {
 
 static void commFree(ncclComm_t comm) {
   // Its staged inputs every peer has read removed now; the rest by the clique's last rank to leave.
+  pthread_mutex_lock(&comm->stagedLock);
   if (comm->nstaged) sweep(comm);
   for (int i = 0; i < comm->nstaged; i++) free(comm->staged[i]);
   free(comm->staged);
+  pthread_mutex_unlock(&comm->stagedLock);
+  pthread_mutex_destroy(&comm->stagedLock);
   shareLeave(comm->clique, comm->rank);
   free(comm->sendSeq);
   free(comm->recvSeq);
