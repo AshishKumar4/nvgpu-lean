@@ -1081,27 +1081,34 @@ static ncclResult_t launch(Task *t, CUstream s) {
   }
   ncclTrace("comm %p rank %d: %s enqueued on stream %p%s", (void *)t->comm, t->comm->rank, kindNames[t->kind],
             (void *)s, t->captured ? " (captured into its graph)" : "");
-  // Its comm referenced until it has run, or, captured, until its graph lets it go: a graph replayed after the comm's
-  // destroy (an abort's) reads it still.
-  __atomic_add_fetch(&t->comm->refs, 1, __ATOMIC_ACQ_REL);
-  if (cuLaunchHostFunc(s, runTask, t) != CUDA_SUCCESS) {
-    commRelease(t->comm);
-    return ncclUnhandledCudaError;
-  }
-  if (t->captured) {
-    // Owned by the capture's graph (a user object, which the graphs instantiated from it hold too): freed, its comm's
-    // reference with it, when the last of them is destroyed.
+  // The task is this call's from here: freed on any failure. Its comm referenced until it has run, or, captured,
+  // until its graph lets it go (a graph replayed after the comm's destroy, an abort's, reads it still). Nothing of
+  // it is read after a successful submit: an eager run (the legacy stream's callback runs in the call, another
+  // stream's worker may finish it first) has freed it.
+  const int captured = t->captured;
+  ncclComm_t m = t->comm;
+  __atomic_add_fetch(&m->refs, 1, __ATOMIC_ACQ_REL);
+  if (captured) {
+    // Owned by the capture's graph before its node exists (a user object, which the graphs instantiated or updated
+    // from it hold too), so no failure leaves the graph with a task nothing owns; freed with the last of them.
     CUgraph g = NULL;
     CUuserObject u;
     if (cuStreamGetCaptureInfo_v3(s, &st, NULL, &g, NULL, NULL, NULL) != CUDA_SUCCESS || !g ||
-        cuUserObjectCreate(&u, t, capturedFree, 1, CU_USER_OBJECT_NO_DESTRUCTOR_SYNC) != CUDA_SUCCESS)
-      return ncclUnhandledCudaError;  // the task and its reference kept: the graph may still run it
-    if (cuGraphRetainUserObject(g, u, 1, CU_GRAPH_USER_OBJECT_MOVE) != CUDA_SUCCESS) {
-      // Not the graph's: kept (the graph may run it), the user object let go without its destructor's run.
+        cuUserObjectCreate(&u, t, capturedFree, 1, CU_USER_OBJECT_NO_DESTRUCTOR_SYNC) != CUDA_SUCCESS) {
+      capturedFree(t);
       return ncclUnhandledCudaError;
     }
+    if (cuGraphRetainUserObject(g, u, 1, CU_GRAPH_USER_OBJECT_MOVE) != CUDA_SUCCESS) {
+      cuUserObjectRelease(u, 1);  // its destructor frees the task
+      return ncclUnhandledCudaError;
+    }
+    // The graph's now: on a failed submit it is freed with the graph.
+    return cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS ? ncclSuccess : ncclUnhandledCudaError;
   }
-  return ncclSuccess;
+  if (cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS) return ncclSuccess;
+  free(t);
+  commRelease(m);
+  return ncclUnhandledCudaError;
 }
 
 static ncclResult_t enqueue(Task *t, CUstream s) {
