@@ -608,9 +608,18 @@ static int resMove(int i, uint64_t p0, uint64_t p1, int toGpu) {
       memcpy(lean_sarray_cptr(b), res.stage, n);
       if (!take(nvgpu_write(G.lean, a, b))) return 0;
     }
-    if (resTrace())
-      fprintf(stderr, "nvgpu-lean: res d%d s%d %s pages %llu..%llu\n", gcur, i, toGpu ? "sent" : "fetched",
-              (unsigned long long)p, (unsigned long long)e);
+    if (resTrace()) {
+      // The module segment's first page digested as it crosses, as the harness digests it after each run (main.cu's
+      // `moduleDigest`).
+      char dig[48] = "";
+      if (i == 1 && p == 0) {
+        uint64_t x = 0xcbf29ce484222325ull;
+        for (uint64_t b = 0; b < RES_PAGE; b++) x = (x ^ res.stage[b]) * 0x100000001b3ull;
+        snprintf(dig, sizeof dig, ", page 0 %016llx", (unsigned long long)x);
+      }
+      fprintf(stderr, "nvgpu-lean: res d%d s%d %s pages %llu..%llu%s\n", gcur, i, toGpu ? "sent" : "fetched",
+              (unsigned long long)p, (unsigned long long)e, dig);
+    }
     resHeld(q, p, e);
     memset(mine + p, 0, e - p);
     p = e;

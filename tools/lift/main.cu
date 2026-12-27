@@ -252,7 +252,23 @@ struct Deferred {
   size_t oFault = 0, inBytes = 0;
   double tRead = 0, tMeta = 0, tFiles = 0, tSetup = 0;
   std::chrono::steady_clock::time_point t0;
+  const uint8_t* module = nullptr;  // its resident module data, digested after it (`moduleDigest`)
+  uint64_t moduleBytes = 0;
 };
+
+// NVGPU_LEAN_RES_TRACE=1: the resident module data's first page digested after a run, on its run log's phases line,
+// which the backend reports (a launch whose run changes the module data it does not write shows there).
+static std::string moduleDigest(const uint8_t* d, uint64_t bytes) {
+  static const bool on = getenv("NVGPU_LEAN_RES_TRACE") && strcmp(getenv("NVGPU_LEAN_RES_TRACE"), "0") != 0;
+  if (!on || !d || !bytes) return "";
+  std::vector<uint8_t> h(std::min<uint64_t>(bytes, 1ull << 16));
+  if (cudaMemcpy(h.data(), d, h.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return ", module page unread";
+  uint64_t x = 0xcbf29ce484222325ull;
+  for (uint8_t b : h) x = (x ^ b) * 0x100000001b3ull;
+  char out[64];
+  snprintf(out, sizeof out, ", module page %016llx", (unsigned long long)x);
+  return out;
+}
 // Per slot: the pinned staging a run uploads from and reads its fault word back into, and the event its
 // read-back completes.
 static uint8_t* slotHost[kSlots];
@@ -288,8 +304,9 @@ static int finish(Deferred& d) {
   memcpy(&fault, slotHost[d.slot] + d.oFault, 4);
   const double total = msSince(d.t0);
   fprintf(d.log, "fault flags %#x\n", fault);
-  fprintf(d.log, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out 0 ms\n",
-          d.tRead, d.tMeta, d.tFiles, d.inBytes, d.tSetup, total - d.tRead - d.tSetup);
+  fprintf(d.log, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out 0 ms%s\n",
+          d.tRead, d.tMeta, d.tFiles, d.inBytes, d.tSetup, total - d.tRead - d.tSetup,
+          moduleDigest(d.module, d.moduleBytes).c_str());
   if (d.log != stdout && d.log != stderr) fclose(d.log);
   return fault == 0 ? 0 : 4;
 }
@@ -683,6 +700,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     defer->inBytes = const0.size();
     defer->tRead = tRead, defer->tMeta = tMeta, defer->tFiles = tFiles, defer->tSetup = tSetup;
     defer->t0 = t0;
+    if (onDevice && hasModule) defer->module = segs[mSeg].d, defer->moduleBytes = segs[mSeg].size;
     return -1;
   }
   tRun = msSince(t0) - tRead - tSetup;
@@ -690,8 +708,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   memcpy(&fault, host + oFault, 4);
   if (onDevice) {
     fprintf(runLog, "fault flags %#x, kernel time %.3f ms\n", fault, first);
-    fprintf(runLog, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out %.3f ms\n",
-            tRead, tMeta, tFiles, const0.size(), tSetup, tRun, msSince(t0) - tRead - tSetup - tRun);
+    fprintf(runLog, "phases: read %.3f ms (meta %.3f, files %.3f of %zu bytes), setup %.3f ms, run %.3f ms, out %.3f ms%s\n",
+            tRead, tMeta, tFiles, const0.size(), tSetup, tRun, msSince(t0) - tRead - tSetup - tRun,
+            moduleDigest(hasModule ? segs[mSeg].d : nullptr, hasModule ? segs[mSeg].size : 0).c_str());
     return fault == 0 ? 0 : 4;
   }
   std::vector<uint8_t> out(global.size());
