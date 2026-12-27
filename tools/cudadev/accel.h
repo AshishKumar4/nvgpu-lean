@@ -368,12 +368,41 @@ static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift,
   uint64_t h = fnv(accelArch(), strlen(accelArch()), accelNvccId());
   h = fnv(&threads, sizeof threads, h);
   h = fnv(opt, strlen(opt), h);
+  // nvcc's extra flags (NVGPU_LEAN_ACCEL_NVCC_FLAGS) where there are any: a cache shared by processes with other flags
+  // keeps each's cubins (without any, the key is as it was).
+  const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS");
+  if (flags && *flags) h = fnv(flags, strlen(flags), fnv("flags", 5, h));
   const uint64_t sh = accelSources(lift, 0);
   h = fnv(&kh, sizeof kh, h);
   h = fnv(&sh, sizeof sh, h);
   snprintf(kdir, kdirSize, "%s/accel/%016llx", cacheDir, (unsigned long long)h);
   snprintf(cubin, cubinSize, "%s/lifted.cubin", kdir);
   return h;
+}
+
+static int accelNeverOptimize(void) {
+  const char *o = getenv("NVGPU_LEAN_ACCEL_OPTIMIZE");
+  return o && !strcmp(o, "0");
+}
+
+// A built cubin of the kernel whose listing's digest is `kh`, at `threads` a block, where there is one this process
+// may run: its optimized build's (unless NVGPU_LEAN_ACCEL_OPTIMIZE=0; a first build its cap sent to the optimizers
+// publishes there alone, `accelBuild`), else the first build's of this process's kind (`optimized`). Its path in
+// `cubin`, and `*isOptimized` whether the optimized one.
+static int accelBuiltCubin(uint64_t kh, unsigned threads, const char *lift, int optimized, char *cubin, size_t cubinSize,
+                           int *isOptimized) {
+  char kdir[600];
+  struct stat st;
+  if (!accelNeverOptimize()) {
+    accelCubinPaths(kh, threads, lift, 1, kdir, sizeof kdir, cubin, cubinSize);
+    if (stat(cubin, &st) == 0) {
+      if (isOptimized) *isOptimized = 1;
+      return 1;
+    }
+  }
+  accelCubinPaths(kh, threads, lift, optimized, kdir, sizeof kdir, cubin, cubinSize);
+  if (isOptimized) *isOptimized = optimized;
+  return stat(cubin, &st) == 0;
 }
 
 // The kernel listed in `dir`'s kernel.jsonl lifted (or, `dir` NULL, the lifted source `lifted` names: an
@@ -449,8 +478,7 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     // A first build's assembly stopped at a cap: the kernel built optimized, that compile kept under its own key
     // (`kept` again from the optimizers' flags) and published under the optimized build's launch key alone, whose
     // path is `out`. NVGPU_LEAN_ACCEL_OPTIMIZE=0 (never) refuses the kernel instead.
-    const char *never = getenv("NVGPU_LEAN_ACCEL_OPTIMIZE");
-    const int neverOptimize = never && !strcmp(never, "0");
+    const int neverOptimize = accelNeverOptimize();
     int fellBack = 0;
     for (int attempt = 0; stat(kept, &st) != 0; attempt++) {
       // The kernel's PTX first (NVVM, seconds), the assembly (ptxas, up to an hour for a large lifted
@@ -681,8 +709,10 @@ static void accelPrebuildOne(CUfunction g, unsigned threads, int jobs) {
   const uint64_t h =
       exported ? accelCubinPaths(kh, threads, lift, accelOptimized(), kdir, sizeof kdir, cubin, sizeof cubin) : 0;
   snprintf(path, sizeof path, "%s/failed", kdir);
+  char built[700];
+  const int warm = exported && accelBuiltCubin(kh, threads, lift, accelOptimized(), built, sizeof built, NULL);
   pthread_mutex_lock(&buildLock);
-  if (!exported || stat(cubin, &st) == 0 || stat(path, &st) == 0 || buildFind(h)) {
+  if (!exported || warm || stat(path, &st) == 0 || buildFind(h)) {
     pthread_mutex_unlock(&buildLock);
     accelRemove(dir);
     return;
@@ -860,7 +890,8 @@ static int accelCubinMake(const char *name, const char *dir, unsigned threads, u
   pthread_mutex_lock(&buildLock);
   Build *b = buildFind(h);
   while (b && b->state == 1) pthread_cond_wait(&buildChange, &buildLock);
-  if (stat(cubin, &st) == 0) {
+  // Built meanwhile, by the first build's key or, a cap having sent it to the optimizers, the optimized one's.
+  if (accelBuiltCubin(kh, threads, getenv("NVGPU_LEAN_LIFT"), accelOptimized(), cubin, cubinSize, NULL)) {
     pthread_mutex_unlock(&buildLock);
     return 1;
   }
