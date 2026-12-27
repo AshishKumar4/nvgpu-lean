@@ -121,6 +121,24 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
     exit 1; }
   echo "lift-run: $spec bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
 done
+# A kernel lifted as chunk functions (lift.py's `chunks`, a large kernel's), here a chunk every three instructions
+# (--chunk 3), so control crosses chunks everywhere: branches and divergent lanes rejoining (control), calls and
+# returns to code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
+for n in control f64divrel reduce welford; do
+  mkdir -p "$one/h100" && cp -r "$out/h100/$n" "$one/h100/"
+  for d in "$one"/h100/"$n"/*/; do
+    threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
+    python3 tools/lift/lift.py --threads "$threads" --chunk 3 "$d/kernel.jsonl" > "$d/lifted.cu"
+    grep -q 'lift_chunk1(' "$d/lifted.cu" || { echo "$n: lifted as one function at --chunk 3"; exit 1; }
+    "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
+      -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 ||
+      { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
+    emu > "$one/chunk.txt" 2>&1 || true
+    grep -q "BIT-EXACT" "$one/chunk.txt" ||
+      { echo "lift-run on the emulated H100: $n in chunks not bit-exact ($d)"; tail -5 "$one/chunk.txt"; exit 1; }
+  done
+done
+echo "lift-run: control, f64divrel, reduce and welford in chunks of three instructions bit-exact on the emulated H100"
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
   tar czf "$ARMADA_ARTIFACTS/lift-exports.tgz" -C "$out" .
