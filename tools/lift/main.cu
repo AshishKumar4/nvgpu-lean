@@ -205,42 +205,72 @@ __global__ void pageDiff(const uint8_t* a, const uint8_t* b, uint64_t size, uint
 }
 static std::map<unsigned, Segment> segs;
 
-// Device memory that grows in place: addresses reserved once (1 TiB), physical memory mapped into them as the
-// segment grows (CUDA's virtual memory management). A segment's growth needs only the new bytes, twice (`d` and
-// `seen`): reallocated and copied, its old and new copies together took four times its size, and a resident
-// device's 5.4 GB span was refused on an A10 the harness held 16 GB of (Dew's emulated A100 attention routes,
-// every kernel after that in the simulator).
-struct GrowBuf { CUdeviceptr va = 0; size_t mapped = 0; std::vector<std::pair<CUmemGenericAllocationHandle, size_t>> chunks; };
+// Device memory at fixed addresses (a segment's base, its device's window) whose physical memory is mapped only where
+// it is asked for (CUDA's virtual memory management): addresses reserved once (2 TiB), each granule backed when a range
+// covering it is (`backTo`), zero, and kept. Backed whole, a segment's span of an emulated B200 whose program had
+// reserved the device's size and mapped a little of it, before another range mapped whole (Rime's workspace), was
+// 191.5 GB; reallocated and copied as it grew, its old and new copies together took four times its size.
+struct GrowBuf {
+  CUdeviceptr va = 0;
+  size_t g = 0, mapped = 0;
+  std::vector<uint8_t> on;  // per granule, whether it is backed
+  std::vector<std::pair<CUmemGenericAllocationHandle, size_t>> chunks;
+};
 static std::map<unsigned, GrowBuf> growD, growSeen;
-constexpr size_t kReserve = 1ull << 40;
+constexpr size_t kReserve = 2ull << 40;
 
-static bool growTo(GrowBuf& b, size_t want) {
-  if (want <= b.mapped) return true;
+static bool memProp(CUmemAllocationProp& prop) {
   int dev = 0;
   if (cudaGetDevice(&dev) != cudaSuccess) return false;
-  CUmemAllocationProp prop = {};
+  prop = {};
   prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
   prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
   prop.location.id = dev;
-  size_t g = 0;
-  if (cuMemGetAllocationGranularity(&g, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS || g == 0) return false;
-  want = (want + g - 1) / g * g;
-  if (!b.va && cuMemAddressReserve(&b.va, kReserve, g, 0, 0) != CUDA_SUCCESS) { b.va = 0; return false; }
-  if (want > kReserve) return false;
-  const size_t n = want - b.mapped;
-  CUmemGenericAllocationHandle h;
-  if (cuMemCreate(&h, n, &prop, 0) != CUDA_SUCCESS) return false;
-  if (cuMemMap(b.va + b.mapped, n, 0, h, 0) != CUDA_SUCCESS) { cuMemRelease(h); return false; }
+  return true;
+}
+
+// `b`'s addresses reserved.
+static bool reserve(GrowBuf& b) {
+  CUmemAllocationProp prop;
+  if (!b.g && (!memProp(prop) || cuMemGetAllocationGranularity(&b.g, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS))
+    b.g = 0;
+  if (!b.g) return false;
+  if (!b.va && cuMemAddressReserve(&b.va, kReserve, b.g, 0, 0) != CUDA_SUCCESS) b.va = 0;
+  return b.va != 0;
+}
+
+// Whether byte `off` of `b` is backed.
+static bool backed(const GrowBuf& b, uint64_t off) { return b.g && off / b.g < b.on.size() && b.on[off / b.g]; }
+
+// Bytes [off, off + n) of `b` backed, the granules newly backed zero.
+static bool backTo(GrowBuf& b, uint64_t off, uint64_t n) {
+  if (n == 0) return true;
+  CUmemAllocationProp prop;
+  if (!reserve(b) || !memProp(prop) || off + n > kReserve) return false;
+  const uint64_t k0 = off / b.g, k1 = (off + n + b.g - 1) / b.g;
+  if (b.on.size() < k1) b.on.resize(k1, 0);
   CUmemAccessDesc access = {};
   access.location = prop.location;
   access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-  if (cuMemSetAccess(b.va + b.mapped, n, &access, 1) != CUDA_SUCCESS) {
-    cuMemUnmap(b.va + b.mapped, n);
-    cuMemRelease(h);
-    return false;
+  for (uint64_t k = k0; k < k1;) {
+    if (b.on[k]) { k++; continue; }
+    uint64_t e = k;
+    while (e < k1 && !b.on[e]) e++;
+    const size_t bytes = (e - k) * b.g;
+    const CUdeviceptr at = b.va + k * b.g;
+    CUmemGenericAllocationHandle h;
+    if (cuMemCreate(&h, bytes, &prop, 0) != CUDA_SUCCESS) return false;
+    if (cuMemMap(at, bytes, 0, h, 0) != CUDA_SUCCESS) { cuMemRelease(h); return false; }
+    if (cuMemSetAccess(at, bytes, &access, 1) != CUDA_SUCCESS || cudaMemset((void*)at, 0, bytes) != cudaSuccess) {
+      cuMemUnmap(at, bytes);
+      cuMemRelease(h);
+      return false;
+    }
+    b.chunks.push_back({h, bytes});
+    b.mapped += bytes;
+    std::fill(b.on.begin() + k, b.on.begin() + e, 1);
+    k = e;
   }
-  b.chunks.push_back({h, n});
-  b.mapped += n;
   return true;
 }
 static double msSince(std::chrono::steady_clock::time_point t) {
@@ -788,6 +818,48 @@ int main(int argc, char** argv) {
     // driver keeps that much for every thread the GPU can hold until it is set lower (`seg`).
     size_t stackStart = 0;
     cudaDeviceGetLimit(&stackStart, cudaLimitStackSize);
+    // Bytes [off, off + n) of segment i backed (`backTo`), in its view and in what the backend knew of it (`seen`).
+    // No room: the runs' scratch buffers (`arenaKept`, grown to the largest run's and kept) let go first, no run being
+    // in flight at a request of this kind, and the backing tried again; what the harness holds said on serve.log
+    // either way (an A10 the harness held 20 GB of refused an A100 program's 5.4 GB).
+    auto backSeg = [&](unsigned i, uint64_t off, uint64_t n) -> bool {
+      if (!segs.count(i) || off + n > segs[i].size) return false;
+      if (backTo(growD[i], off, n) && backTo(growSeen[i], off, n)) return true;
+      if (contextLost()) return false;
+          size_t arena = 0, held = 0;
+          for (auto& k : arenaKept) {
+            arena += k.second;
+            if (k.first) cudaFree(k.first);
+            k = {nullptr, 0};
+          }
+          for (auto& [j, g] : growD) held += g.mapped;
+          for (auto& [j, g] : growSeen) held += g.mapped;
+          // The lifted modules unloaded too (each run loads its own again), with the local memory the driver keeps
+          // for the largest of their kernels' threads: what they held is the free memory's change.
+          size_t free0 = 0, freeB = 0, totalB = 0, stack = 0;
+          int local = 0;
+          cudaMemGetInfo(&free0, &totalB);
+          cudaDeviceGetLimit(&stack, cudaLimitStackSize);
+          const size_t modules = kernels.size();
+          for (auto& [c, k] : kernels) {
+            int l = 0;
+            if (cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, k.f) == CUDA_SUCCESS && l > local) local = l;
+            cuModuleUnload(k.mod);
+          }
+          kernels.clear();
+          cudaDeviceSynchronize();
+          // The local memory the driver keeps for the largest stack a launch asked for, every thread the GPU holds
+          // (an A10's 72 multiprocessors of 1536 threads at 111552 bytes: 12.3 GB of 23.7) let go with them: the stack
+          // set back to the context's first, raised again by the next launch that needs it, where there is room.
+          cudaDeviceSetLimit(cudaLimitStackSize, stackStart);
+          cudaMemGetInfo(&freeB, &totalB);
+          fprintf(stderr, "lift-run: segment %u, %llu bytes at %llu backed: %zu bytes of segments held, %zu of run buffers let go; "
+                  "%zu lifted modules unloaded (their kernels' most local memory %d bytes a thread) and the stack limit "
+                  "set from %zu to %zu, freeing %zd; %zu of %zu free\n",
+                  i, (unsigned long long)n, (unsigned long long)off, held, arena, modules, local, stack, stackStart, (ssize_t)(freeB - free0),
+                  freeB, totalB);
+          return backTo(growD[i], off, n) && backTo(growSeen[i], off, n);
+    };
     uint8_t* stage = nullptr;
     uint64_t stageBytes = 0;
     std::string line;
@@ -830,60 +902,24 @@ int main(int argc, char** argv) {
         continue;
       }
       if (cmd == "seg") {
+        // `seg S BASE SIZE`: segment S's addresses, the device's window from BASE; its memory backed as asked for
+        // (`back`, and what a put, get, copy or set reaches), zero where new. A segment keeps its base: another is
+        // refused.
         unsigned i; uint64_t base, size; in >> i >> base >> size;
-        bool ok = true;
-        if (segs[i].base != base || segs[i].size != size) {
-          // A new size: the bytes it keeps kept, in place (`growTo`), the rest zero (the segment's and what the
-          // backend knew of it alike). A segment keeps its base (the device's window, `resBase`): another is refused.
-          const uint64_t old = segs[i].size;
-          const bool same = old == 0 || segs[i].base == base;
-          ok = same && growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
-          if (!ok && same) {
-            // No room: the runs' scratch buffers (`arenaKept`, grown to the largest run's and kept) let go first, no
-            // run being in flight at a request of this kind, and the growth tried again; what the harness holds
-            // said on serve.log either way (an A10 the harness held 20 GB of refused an A100 program's 5.4 GB).
-            size_t arena = 0, held = 0;
-            for (auto& k : arenaKept) {
-              arena += k.second;
-              if (k.first) cudaFree(k.first);
-              k = {nullptr, 0};
-            }
-            for (auto& [j, g] : growD) held += g.mapped;
-            for (auto& [j, g] : growSeen) held += g.mapped;
-            // The lifted modules unloaded too (each run loads its own again), with the local memory the driver keeps
-            // for the largest of their kernels' threads: what they held is the free memory's change.
-            size_t free0 = 0, freeB = 0, totalB = 0, stack = 0;
-            int local = 0;
-            cudaMemGetInfo(&free0, &totalB);
-            cudaDeviceGetLimit(&stack, cudaLimitStackSize);
-            const size_t modules = kernels.size();
-            for (auto& [c, k] : kernels) {
-              int l = 0;
-              if (cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, k.f) == CUDA_SUCCESS && l > local) local = l;
-              cuModuleUnload(k.mod);
-            }
-            kernels.clear();
-            cudaDeviceSynchronize();
-            // The local memory the driver keeps for the largest stack a launch asked for, every thread the GPU holds
-            // (an A10's 72 multiprocessors of 1536 threads at 111552 bytes: 12.3 GB of 23.7) let go with them: the stack
-            // set back to the context's first, raised again by the next launch that needs it, where there is room.
-            cudaDeviceSetLimit(cudaLimitStackSize, stackStart);
-            cudaMemGetInfo(&freeB, &totalB);
-            fprintf(stderr, "lift-run: segment %u to %llu bytes: %zu bytes of segments held, %zu of run buffers let go; "
-                    "%zu lifted modules unloaded (their kernels' most local memory %d bytes a thread) and the stack limit "
-                    "set from %zu to %zu, freeing %zd; %zu of %zu free\n",
-                    i, (unsigned long long)size, held, arena, modules, local, stack, stackStart, (ssize_t)(freeB - free0),
-                    freeB, totalB);
-            ok = growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
-          }
-          uint8_t* d = (uint8_t*)growD[i].va;
-          uint8_t* seen = (uint8_t*)growSeen[i].va;
-          if (ok && size > old)
-            ok = cudaMemset(d + old, 0, size - old) == cudaSuccess && cudaMemset(seen + old, 0, size - old) == cudaSuccess;
-          if (ok) {
-            segs[i].d = d; segs[i].seen = seen; segs[i].base = base; segs[i].size = size;
-          }
+        const bool same = !segs.count(i) || segs[i].size == 0 || segs[i].base == base;
+        const bool ok = same && size <= kReserve && reserve(growD[i]) && reserve(growSeen[i]);
+        if (ok) {
+          segs[i].d = (uint8_t*)growD[i].va; segs[i].seen = (uint8_t*)growSeen[i].va;
+          segs[i].base = base; segs[i].size = std::max<uint64_t>(segs[i].size, size);
         }
+        printf(ok ? "ok\n" : "fail\n");
+        fflush(stdout);
+        if (!ok && contextLost()) return 1;
+        continue;
+      }
+      if (cmd == "back") {
+        unsigned i; uint64_t off, n; in >> i >> off >> n;
+        const bool ok = backSeg(i, off, n);
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
         if (!ok && contextLost()) return 1;
@@ -891,7 +927,7 @@ int main(int argc, char** argv) {
       }
       if (cmd == "put" || cmd == "get") {
         unsigned i; uint64_t off, n; in >> i >> off >> n;
-        bool ok = stage && segs.count(i) && n <= stageBytes && off + n <= segs[i].size;
+        bool ok = stage && segs.count(i) && n <= stageBytes && off + n <= segs[i].size && backSeg(i, off, n);
         if (ok && n && cmd == "put")
           // What the backend sends it knows: `seen` takes it too.
           ok = cudaMemcpy(segs[i].d + off, stage, n, cudaMemcpyHostToDevice) == cudaSuccess &&
@@ -921,10 +957,26 @@ int main(int argc, char** argv) {
           ok = cudaMalloc(&flags, pages) == cudaSuccess;
           if (ok) flagBytes = pages;
         }
+        // Over the backed runs of pages only: the rest were never written (zero, as the backend knows them).
+        (void)off, (void)bytes;
         if (ok && pages) {
-          pageDiff<<<(unsigned)pages, 256>>>(segs[i].d + off, segs[i].seen + off, bytes, page, flags);
-          ok = cudaGetLastError() == cudaSuccess && cudaMemcpy(stage, flags, pages, cudaMemcpyDeviceToHost) == cudaSuccess &&
-               cudaMemcpy(segs[i].seen + off, segs[i].d + off, bytes, cudaMemcpyDeviceToDevice) == cudaSuccess;
+          const GrowBuf& gb = growD[i];
+          const uint64_t gp = gb.g && gb.g % page == 0 ? gb.g / page : 1;
+          ok = cudaMemset(flags, 0, pages) == cudaSuccess;
+          for (uint64_t q = p0; ok && q < p1;) {
+            if (!backed(gb, q * page)) {
+              q = std::max(q + 1, (q / gp + 1) * gp);
+              continue;
+            }
+            uint64_t e = q;
+            while (e < p1 && backed(gb, e * page)) e++;
+            const uint64_t o = q * page, nb = (e - q) * page;
+            pageDiff<<<(unsigned)(e - q), 256>>>(segs[i].d + o, segs[i].seen + o, nb, page, flags + (q - p0));
+            ok = cudaGetLastError() == cudaSuccess &&
+                 cudaMemcpy(segs[i].seen + o, segs[i].d + o, nb, cudaMemcpyDeviceToDevice) == cudaSuccess;
+            q = e;
+          }
+          ok = ok && cudaMemcpy(stage, flags, pages, cudaMemcpyDeviceToHost) == cudaSuccess;
         }
         printf(ok ? "ok\n" : "fail\n");
         fflush(stdout);
@@ -939,10 +991,10 @@ int main(int argc, char** argv) {
         if (cmd == "copy") {
           unsigned sd, ss; uint64_t doff, soff, n; in >> sd >> doff >> ss >> soff >> n;
           ok = segs.count(sd) && segs.count(ss) && doff + n <= segs[sd].size && soff + n <= segs[ss].size &&
-               (n == 0 || cudaMemcpy(segs[sd].d + doff, segs[ss].d + soff, n, cudaMemcpyDeviceToDevice) == cudaSuccess);
+               backSeg(sd, doff, n) && backSeg(ss, soff, n) && (n == 0 || cudaMemcpy(segs[sd].d + doff, segs[ss].d + soff, n, cudaMemcpyDeviceToDevice) == cudaSuccess);
         } else {
           unsigned i, v; uint64_t off, n; in >> i >> off >> v >> n;
-          ok = segs.count(i) && off + n <= segs[i].size &&
+          ok = segs.count(i) && off + n <= segs[i].size && backSeg(i, off, n) &&
                (n == 0 || cudaMemset(segs[i].d + off, (int)(v & 0xff), n) == cudaSuccess);
         }
         printf(ok ? "ok\n" : "fail\n");

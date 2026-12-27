@@ -1138,6 +1138,16 @@ static void accelExtents(CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo, CUd
     if (G.maps[i].base + G.maps[i].size > *hi) *hi = G.maps[i].base + G.maps[i].size;
 }
 
+// The device's memory backed on the host's GPU before a resident launch (`resBack`): its allocations and the ranges
+// mapped into its reservations, within [lo, hi), and its modules' data (the lock held).
+static int accelBack(CUdeviceptr lo, CUdeviceptr hi, uint64_t moduleBytes) {
+  for (Alloc *a = G.allocs; a; a = a->next)
+    if (!a->reserved && a->base >= lo && a->base < hi && !resBack(0, a->base - lo, a->size)) return 0;
+  for (size_t m = 0; m < G.nmaps; m++)
+    if (G.maps[m].base >= lo && G.maps[m].base < hi && !resBack(0, G.maps[m].base - lo, G.maps[m].size)) return 0;
+  return resBack(1, 0, moduleBytes);
+}
+
 // Before a launch the simulator runs while the accelerated mode keeps memory on the host's GPU
 // (`after` 0): every device's pages held only there brought here. After it (`after` 1): every
 // page of every device sent before the next accelerated launch (the lock held).
@@ -1590,7 +1600,8 @@ static CUresult accelKernel(Op *o) {
     if (runCur[gcur]->se) runCur[gcur]->se->built = 1;
     // Resident: the pages written here since sent, the launch run on the host's GPU's copy, which
     // then holds every page.
-    if (!resStart() || !resCover(0, hi - lo, windowBytes(gcur)) || !resCover(1, mhi - mlo, MODULE_BYTES)) {
+    if (!resStart() || !resCover(0, hi - lo, windowBytes(gcur)) || !resCover(1, mhi - mlo, MODULE_BYTES) ||
+        !accelBack(lo, hi, mhi - mlo)) {
       // Memory past the host GPU's room (an emulated 80 GB device on a 24 GB A10): the launch is the
       // simulator's, the harness and what it holds kept for the launches that fit.
       if (resRefused) {

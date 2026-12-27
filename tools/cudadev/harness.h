@@ -329,6 +329,7 @@ static int resTrace(void) {
 #define RES_PAGE (64ull << 10)
 #define RES_STAGE (64ull << 20)   // the staging window: what one `put` or `get` moves at most
 #define RES_GROW (256ull << 20)   // a segment's size on the host's GPU, rounded up to this
+#define RES_BACK (2ull << 20)     // what of a segment the harness backs with memory at once (`resBack`)
 
 // One segment of an emulated device (0: its allocations, from gpuBase; 1: its module data, after
 // the allocations' range): `size` bytes of it on the host's GPU, and per page (`pages` of them,
@@ -349,6 +350,10 @@ typedef struct {
   // Pages this side moved to or from the host's GPU since the last launch lie in [heldLo, heldHi):
   // the launch drops this side's copies of them (`resDrop`).
   uint64_t heldLo, heldHi;
+  // Per RES_BACK bytes of the segment, whether the harness has been asked to back it with memory (`resBack`): its
+  // addresses are the device's window whole, its memory only where the device's allocations and mapped ranges are.
+  uint8_t *backed;
+  uint64_t backedN;
 } ResSeg;
 
 static void resHeld(ResSeg *q, uint64_t p0, uint64_t p1) {
@@ -468,6 +473,7 @@ static int resStart(void) {
       }
       if (res.server) resMarkHost(q, 0, q->pages);
       q->size = 0;
+      if (q->backed) memset(q->backed, 0, q->backedN);
     }
   // The window's name is gone once the harness has it mapped: nothing is left in /dev/shm.
   char name[64];
@@ -501,6 +507,39 @@ static int resCover(int i, uint64_t bytes, uint64_t limit) {
   if (!resGrow(q, size / RES_PAGE)) return 0;
   if (!resAsk("seg %d %llu %llu\n", 2 * gcur + i, (unsigned long long)resBase(i), (unsigned long long)size)) return 0;
   q->size = size;
+  return 1;
+}
+
+// Bytes [off, off + n) of segment `i` (within its size) backed with memory on the host's GPU, zero where new: a
+// launch's allocations and mapped ranges before it runs there. The segment spans the device's window from its first
+// allocation to its last mapped byte, its addresses all reserved there and its memory only where asked for: a
+// program's reservation as large as the device (Rime's workspace, mapped from its start as it needs), placed before
+// a range mapped whole, left most of a B200's span holes, and backed whole the span was 191.5 GB, which no host GPU
+// had. (The harness backs what a put, get, copy or set reaches by itself.)
+static int resBack(int i, uint64_t off, uint64_t n) {
+  ResSeg *q = &res.seg[gcur][i];
+  if (n == 0) return 1;
+  if (off + n > q->size) n = off < q->size ? q->size - off : 0;
+  const uint64_t k0 = off / RES_BACK, k1 = (off + n + RES_BACK - 1) / RES_BACK;
+  if (k1 > q->backedN) {
+    uint8_t *b = realloc(q->backed, k1);
+    if (!b) return 0;
+    memset(b + q->backedN, 0, k1 - q->backedN);
+    q->backed = b, q->backedN = k1;
+  }
+  for (uint64_t k = k0; k < k1;) {
+    if (q->backed[k]) {
+      k++;
+      continue;
+    }
+    uint64_t e = k;
+    while (e < k1 && !q->backed[e]) e++;
+    uint64_t at = k * RES_BACK, len = (e - k) * RES_BACK;
+    if (at + len > q->size) len = q->size - at;
+    if (!resAsk("back %d %llu %llu\n", 2 * gcur + i, (unsigned long long)at, (unsigned long long)len)) return 0;
+    memset(q->backed + k, 1, e - k);
+    k = e;
+  }
   return 1;
 }
 
