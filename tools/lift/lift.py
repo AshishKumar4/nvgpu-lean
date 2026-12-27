@@ -1131,12 +1131,18 @@ def f_atom(i):
     a0 = next(k for k, x in enumerate(ops) if x["k"] in ("mem", "scaled"))
     if generic and a0 >= 2 and is_pred(ops[a0 - 2]):
         # `ATOM.E.op Pd, Rd, [addr], Rb` (Sem's predicate form): performed by a lane whose address is global memory
-        # (`QSPC.E.G`'s test), Pd set; the compiler's fallbacks after it take the others, their Pd clear.
+        # (`QSPC.E.G`'s test), or shared memory for a 32-bit integer operation, Pd set; the compiler's fallbacks after
+        # it take the others, their Pd clear.
         inner = f_atom({**i, "ops": ops[a0 - 1:]})
         o = ops[a0]
+        native = not any(m in mods for m in ("F32", "F64", "F16x2", "BF16x2", "64", "U64", "S64", "128")) and \
+            not any(m.startswith(("F32x", "F16x", "BF16x")) for m in mods)
+        sh = "(uint32_t)(_qa >> 32) == SWINHI"
+        loc = "(_qw != 0 && _qa >= _qw && _qa < _qw + (1ull << 24))"
+        ok = f"!{loc}" if native else f"!({sh}) && !{loc}"
         return (f"{{ const uint64_t _qa = (uint64_t)({addr(o)}); "
                 f"const uint64_t _qw = U64(C32(LIFT_LOCALWIN), C32(LIFT_LOCALWIN + 4)); "
-                f"const bool _qg = (uint32_t)(_qa >> 32) != SWINHI && !(_qw != 0 && _qa >= _qw && _qa < _qw + (1ull << 24)); "
+                f"const bool _qg = {ok}; "
                 f"if (_qg) {{ {inner} }} {wrP(ops[a0 - 2], '_qg')} }}")
     if i["op"] == "ATOMS" and "CAST" in mods and "SPIN" in mods and "64" not in mods:
         # `ATOMS.CAST.SPIN {Pd|Rd}, [addr], cmp, new`: a 32-bit compare and store, the destination

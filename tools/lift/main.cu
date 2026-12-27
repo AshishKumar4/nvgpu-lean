@@ -754,7 +754,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   }
   size_t n = out.size(), bad = 0;
   std::vector<size_t> where;
-  for (size_t i = 0; i < n; ++i) if (out[i] != final_[i]) { if (where.size() < 8) where.push_back(i); ++bad; }
+  for (size_t i = 0; i < n; ++i) if (out[i] != final_[i]) { if (where.size() < 64) where.push_back(i); ++bad; }
   size_t changed = 0;
   for (size_t i = 0; i < n; ++i) if (final_[i] != global[i]) ++changed;
   fprintf(runLog, "fault flags %#x\n", fault);
