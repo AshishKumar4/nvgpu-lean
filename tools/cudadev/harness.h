@@ -529,10 +529,15 @@ static int resSync(int i, uint64_t p0, uint64_t p1) {
     return 0;
   const uint8_t *changed = res.stage;
   // A page known already inside the range is left as it is: one this side wrote whole since the run
-  // is its own, whatever the run did to it there.
+  // is its own, whatever the run did to it there. So is one this side holds newer and has not sent
+  // (`host`): every launch and device operation sends the pages it covers first, so whatever the host's
+  // GPU holds of it differs from what it knew by a run before this side's write, which the write took in
+  // (fetched first where partial) or replaced. Marked the GPU's, an operation elsewhere in the segment
+  // (its `runs`) made it look unknown again, and the next read fetched the run's older bytes over the
+  // write (an XLA input uploaded into a reused buffer, its tail the buffer's last f64 values).
   for (uint64_t p = p0; p < p1; p++)
     if (q->known[p] != q->runs) {
-      if (changed[p - p0]) q->gpu[p] = 1;
+      if (changed[p - p0] && !q->host[p]) q->gpu[p] = 1;
       q->known[p] = q->runs;
     }
   return 1;
