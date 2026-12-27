@@ -299,7 +299,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l1StoreInvalidates` | false | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 L:T:m:L |  |
 | `mem.l2Ways` | 20 | simulator | engine | `accelsim-h100` gpgpusim.config:120, dl2 S:256:128:20 |  |
 | `mem.l2SliceBytesPerCycle` | 52 | inferred (GH200) | engine | `meas-gh200`  |  |
-| `mem.l2SliceWriteBytesPerCycle` | 21 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `mem.l2SliceWriteBytesPerCycle` | 28 | inferred | engine | `meas` h100-sxm5/out/normbwd.txt:1-5 | normbwd at 8192 and 32768 rows: -2.5, -3.1, -0.8, -3.8% where 21 gave +20, +26, +23, +22% |
 | `mem.xbarBytesPerCycle` | 107 | inferred (H200) | engine | `meas-h200`  |  |
 | `mem.gpcLinkBytesPerCycle` | 690 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.tpcLinkBytesPerCycle` | 0 | inferred | engine | `meas`  | no TPC-shared bound measured on this part |

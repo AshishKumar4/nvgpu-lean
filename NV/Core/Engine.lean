@@ -1499,8 +1499,25 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           -- Over several workers, a global atomic that returns a value is the master's to perform,
           -- at the quantum's end, in SM order; the warp waits for its answer.
           if mem.logGlobal && r.space == .global && (match r.op with | .atom .. => true | _ => false) then
-            atoms := atoms.push (pick, s.cta, r)
-            atomWb := some wb
+            -- A generic atomic's lanes into the CTA's shared memory (`Req.sharedPart`) are this worker's, performed
+            -- now on its shared memory; only the global lanes wait for the master, their answers merged in after.
+            if r.sharedPart.isEmpty then
+              atoms := atoms.push (pick, s.cta, r)
+              atomWb := some wb
+            else
+              let m0 := mem
+              mem := default
+              match (perform { r with space := .shared, addrs := r.sharedPart, sharedPart := #[] }).run m0 with
+              | .ok (respS, m') =>
+                mem := m'
+                atoms := atoms.push (pick, s.cta, { r with sharedPart := #[] })
+                let n := words r.bytes
+                let part := r.sharedPart
+                atomWb := some fun respG w' => wb ((List.range part.size).foldl (fun out l =>
+                  if (part[l]?.join).isSome then
+                    (List.range n).foldl (fun o j => o.set! (l * n + j) (respS[l * n + j]?.getD 0)) out
+                  else out) respG) w'
+              | .error e => return .error s!"{ins.opcode} at pc {ins.pc}: {e}"
             ex := .next w
           else
             -- The memory system taken out while the request performs, so its stores are written in place
