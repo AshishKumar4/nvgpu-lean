@@ -163,13 +163,15 @@ struct L2Mem {
     e.kind = L2Ev::slice; e.id = id;
     if (far && x.copy < 0) {
       // Behind the writes to the line still on the far link (`NV.Core.L2Mem.enterStage`).
+      // Pruned at the event's own time (`t0`), as the engine's.
+      const u64 t0 = t;
       auto wo = farWriteOut.find(x.line);
       t = std::max(t, wo != farWriteOut.end() ? wo->second : 0);
       u64 last = take(farBase(), t, x.bytes).second;
       if (x.op != Op::ld) {
         if (farWriteOut.size() >= 4096)
           for (auto it = farWriteOut.begin(); it != farWriteOut.end();)
-            it = it->second > t ? std::next(it) : farWriteOut.erase(it);
+            it = it->second > t0 ? std::next(it) : farWriteOut.erase(it);
         farWriteOut[x.line] = last;
       }
       counters.l2FarSectors += popcount(x.sectors);

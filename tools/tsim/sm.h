@@ -390,12 +390,14 @@ struct SmMem {
     u64 bytes = req.op == Op::ld ? 0 : req.op == Op::st ? n * c.sectorBytes : g.lanes.size() * req.bytes;
     u64 cost = (req.op == Op::ld || req.op == Op::st) ? bytes
                                                        : (bytes * c.xbarWriteBytes + c.xbarRed - 1) / std::max<u64>(c.xbarRed, 1);
+    // Pruned at the event's own time (`t0`), as the engine's.
+    const u64 t0 = t;
     auto wo = writeOut.find(g.line);
     t = std::max(t, wo != writeOut.end() ? wo->second : 0);
     u64 last = take(SmRes::xout, t, cost).second;
     if (write) {
       if (writeOut.size() >= 4096)
-        for (auto it = writeOut.begin(); it != writeOut.end();) it = it->second > t ? std::next(it) : writeOut.erase(it);
+        for (auto it = writeOut.begin(); it != writeOut.end();) it = it->second > t0 ? std::next(it) : writeOut.erase(it);
       writeOut[g.line] = last;
     }
     reqs[id].departAt = std::max(reqs[id].departAt, last);

@@ -284,10 +284,13 @@ private def enterStage (m : L2Mem) (t sm : Nat) (x : LineReq) : L2Mem :=
     -- own thread's store (Rime's diagonal walk on a B300: a lane's checkpoint stored and read back
     -- ~470 requests later, the read refused as overtaking the store, `Flat.deliverAt`; the SM's own
     -- port keeps the same order, `SmMem.writeOut`).
+    -- Entries pruned at the event's own time `t0`: a line's write ending after it may still be crossing when a later
+    -- event reaches the line, though before this request's start behind its own line's write.
+    let t0 := t
     let t := max t (m.farWriteOut.getD x.line 0)
     let (_, last, m) := m.take .farOut t x.bytes
     let m := if !x.req.op.writes then m else
-      let wo := if m.farWriteOut.size < 4096 then m.farWriteOut else m.farWriteOut.filter fun _ v => v > t
+      let wo := if m.farWriteOut.size < 4096 then m.farWriteOut else m.farWriteOut.filter fun _ v => v > t0
       { m with farWriteOut := wo.insert x.line last }
     let m := { m with counters := { m.counters with l2FarSectors := m.counters.l2FarSectors + popcount x.sectors } }
     m.push (last + c.out[1]!) (.slice id)

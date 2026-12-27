@@ -553,10 +553,12 @@ private def sendLine (m : SmMem) (t id : Nat) (g : LineAccess) (fills : Nat) (wa
   -- port: an access may not reach a byte before its thread's earlier write to it does (the request
   -- machine's per-thread order, `Flat.blocker`); a load moves no data, so the port alone would let
   -- it pass.
+  -- Entries pruned at the event's own time `t0`, not this request's start behind its line's write (`L2Mem.enterStage`).
+  let t0 := t
   let t := max t (m.writeOut.getD g.line 0)
   let (_, last, m) := m.take .xout t cost
   let m := if !write then m else
-    let wo := if m.writeOut.size < 4096 then m.writeOut else m.writeOut.filter fun _ v => v > t
+    let wo := if m.writeOut.size < 4096 then m.writeOut else m.writeOut.filter fun _ v => v > t0
     { m with writeOut := wo.insert g.line last }
   let m := m.modReq id fun r => { r with departAt := max r.departAt last }
   let (m, txn) := m.allocTxn { req := id, line := g.line, sectors := g.sectors, fills, write, waiters }
