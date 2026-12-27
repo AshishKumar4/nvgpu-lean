@@ -106,14 +106,17 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
   return 1;
 }
 
-// The host's GPU the harness runs on, as CUDA_VISIBLE_DEVICES for it (`accelServer`): the program's own names
+// The host's GPUs the harness may run on, as CUDA_VISIBLE_DEVICES for it (`accelServer`). The program's own names
 // emulated devices (a launcher's rank 1 given "1"), which on a host of fewer GPUs names none and the harness's first
-// CUDA call fails (rank 1's harness on one A10). Its first device, a number taken modulo the host's GPUs (those
-// /proc/driver/nvidia/gpus lists), a GPU's UUID as it is; unset where it names neither.
+// CUDA call fails (rank 1's harness on one A10). The host's own allow-list is the one env.sh kept before the program
+// ran (NVGPU_LEAN_HOST_DEVICES), else every GPU /proc/driver/nvidia/gpus lists: a program that left the variable as
+// it was gives the harness that list; one that names a device by number gives it that entry of the list (modulo its
+// length: a host allowing 3,5 runs rank 1's harness on 5), by a GPU's UUID that GPU.
 static void hostVisible(char *env, size_t size) {
-  snprintf(env, size, "-u CUDA_VISIBLE_DEVICES");
-  const char *v = getenv("CUDA_VISIBLE_DEVICES");
-  if (!v) return;
+  const char *host = getenv("NVGPU_LEAN_HOST_DEVICES"), *v = getenv("CUDA_VISIBLE_DEVICES");
+  const int hostSet = host && *host && !strchr(host, '\'');
+  snprintf(env, size, hostSet ? "CUDA_VISIBLE_DEVICES='%s'" : "-u CUDA_VISIBLE_DEVICES", hostSet ? host : "");
+  if (!v || (host && !strcmp(v, host))) return;
   char first[128];
   snprintf(first, sizeof first, "%.*s", (int)strcspn(v, ","), v);
   if (!strncmp(first, "GPU-", 4) || !strncmp(first, "MIG-", 4)) {
@@ -123,6 +126,15 @@ static void hostVisible(char *env, size_t size) {
   char *end = NULL;
   const long n = strtol(first, &end, 10);
   if (!first[0] || *end || n < 0) return;
+  if (hostSet) {
+    // The list's entries, the n-th (modulo their number) taken.
+    long count = 1;
+    for (const char *c = host; *c; c++) count += *c == ',';
+    const char *at = host;
+    for (long i = n % count; i > 0; i--) at = strchr(at, ',') + 1;
+    snprintf(env, size, "CUDA_VISIBLE_DEVICES='%.*s'", (int)strcspn(at, ","), at);
+    return;
+  }
   long gpus = 0;
   DIR *d = opendir("/proc/driver/nvidia/gpus");
   for (struct dirent *e; d && (e = readdir(d));) gpus += e->d_name[0] != '.';
