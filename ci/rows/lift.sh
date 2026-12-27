@@ -137,13 +137,13 @@ for n in control f64divrel reduce welford; do
         > "$one/chunk.txt" 2>&1 || true
       r=$(grep -o 'BIT-EXACT' "$one/chunk.txt" || grep -o 'convergence deadlock[^)]*)' "$one/chunk.txt" | head -1 || echo other)
       [ -n "$r" ] || r="timeout or other: $(tail -1 "$one/chunk.txt" | cut -c1-200)"
-      echo "DIAG $n chunk $k ($nch chunks): $r"
+      echo "DIAG $n chunk $k ($nch chunks): $r" | tee -a "${ARMADA_ARTIFACTS:-/dev/null}/../diag.txt" >/dev/null; echo "DIAG $n chunk $k ($nch chunks): $r" >> "$one/diag.txt"
       [ "$r" = BIT-EXACT ] || diagbad=1
       [ -z "${ARMADA_ARTIFACTS:-}" ] || cp "$d/lifted.cu" "$ARMADA_ARTIFACTS/lifted-$n-$k.cu"
     done
   done
 done
-[ "$diagbad" = 0 ] || { grep -h . /dev/null; echo "DIAG summary above"; }
+[ -z "${ARMADA_ARTIFACTS:-}" ] || cp "$one/diag.txt" "$ARMADA_ARTIFACTS/diag.txt"
 echo "lift-run: control, f64divrel, reduce and welford in chunks of three instructions bit-exact on the emulated H100"
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
