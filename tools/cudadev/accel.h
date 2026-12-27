@@ -729,6 +729,11 @@ static void accelPrebuildOne(CUfunction g, unsigned threads, int jobs) {
   const unsigned call = __atomic_fetch_add(&calls, 1, __ATOMIC_RELAXED);
   snprintf(dir, sizeof dir, "%s/nvgpu-lean-run-%d-pre%d-%d-%u-%u", accelScratch(), (int)getpid(), gcur, k, threads, call);
   if (mkdirs(dir) != 0) return;
+  // Its bank 3 current here, as a launch's export reads it (`accelExport`): else its listing's digest is not the launch's.
+  if (g->bank3Bytes && !resPull(g->bank3[gcur], g->bank3Bytes)) {
+    accelRemove(dir);
+    return;
+  }
   enterLean();
   lean_object *msg = ioValue(nvgpu_launch_export(lend(), (uint32_t)k, 1, 1, 1, threads, 1, 1, 1, 1, 1, 0,
                                                  lean_alloc_sarray(1, 0, 0), lean_mk_string(dir),
@@ -1419,6 +1424,11 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   // The kernel's identity (`kernelId`), which its module's next load at its home keeps: what it kept
   // serves that load's launches too.
   const int kid = o->f->kid[gcur];
+  // The kernel's bank 3 (`__constant__` data), which the export reads from the device's memory (`Api.current`), made
+  // current here first: the page holding it may be the host GPU's alone (dropped after a launch sent it, `resDrop`),
+  // and the export read zeros there (a cold top-k's raft warpsort, its bank's page dropped at the launch before,
+  // took every row's indices alike).
+  if (o->f->bank3Bytes && !resPull(o->f->bank3[gcur], o->f->bank3Bytes)) return 0;
   accelExtents(lo, hi, mlo, mhi);
   char extra[256], path[700];
   snprintf(extra, sizeof extra, "globalBase %llu\nglobalSize %llu\nmoduleBase %llu\nmoduleSize %llu",
@@ -1440,8 +1450,10 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   const uint32_t shape[10] = {o->grid[0], o->grid[1], o->grid[2], o->block[0], o->block[1], o->block[2],
                               o->cluster[0], o->cluster[1], o->cluster[2], o->smem};
   // A kept shape: its constant block with this launch's parameters is all that differs from its last
-  // launch (`NV.Core.constBank0` writes them at the kernel's parameter base), and meta.txt is the shape's.
-  ShapeExport *se = shapeFind(gcur, kid, shape, o->paramBytes);
+  // launch (`NV.Core.constBank0` writes them at the kernel's parameter base), and meta.txt is the shape's. Not for a
+  // kernel with a bank 3, which the program may write between its launches (a host copy to a `__constant__`): its
+  // block exported each launch.
+  ShapeExport *se = o->f->bank3Bytes ? NULL : shapeFind(gcur, kid, shape, o->paramBytes);
   if (se && se->built) {
     memcpy(se->const0 + se->paramBase, o->params, o->paramBytes);
     snprintf(path, sizeof path, "%s/const0.bin", dir);
@@ -1468,7 +1480,7 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
     rd->se = se;
     return 1;
   }
-  if (shapeCount >= SHAPE_MAX) return 1;
+  if (shapeCount >= SHAPE_MAX || o->f->bank3Bytes) return 1;
   size_t n = 0, mn = 0;
   uint32_t base = 0;
   snprintf(path, sizeof path, "%s/const0.bin", dir);

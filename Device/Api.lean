@@ -312,7 +312,9 @@ def kernelInfo (d : Device) (k what : UInt32) : UInt64 :=
 
 /-- A kernel's declared shapes from its ELF attributes: 0 the most threads per block it allows
 (`.maxntid` or `.reqntid`, as a product; 0 if it declares neither), 1–3 its required cluster shape
-(0 if none), 4 its SM version. -/
+(0 if none), 4 its SM version, 5 whether it may wait on another device, 6 and 7 where its module placed its
+bank 3 (`__constant__` data) in device memory and its bytes (0 for a kernel without one): what `current` reads
+there at each launch. -/
 @[export nvgpu_kernel_attr]
 def kernelAttr (d : Device) (k what : UInt32) : UInt64 :=
   match d.kernels[k.toNat]?, d.kernelModule[k.toNat]? with
@@ -330,6 +332,10 @@ def kernelAttr (d : Device) (k what : UInt32) : UInt64 :=
     -- to its memory is polled (`tools/cudadev` gathers its launches on the devices they reach into a gang).
     | 5 => if kn.code.any (fun i => i.mods.contains "SYS" && (i.opcode.startsWith "LD" || i.opcode.startsWith "ATOM"))
            then 1 else 0
+    | 6 | 7 =>
+      match (d.modules[m]?).bind (·.data.bank3), kn.banks.find? (·.1 == 3) with
+      | some at_, some (_, ws) => if what.toNat == 6 then at_.toUInt64 else (4 * ws.size).toUInt64
+      | _, _ => 0
     | _ => 0
   | _, _ => 0
 

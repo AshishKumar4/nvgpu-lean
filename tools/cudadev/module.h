@@ -56,6 +56,10 @@ struct CUfunc_st {
   uint32_t paramBytes, nparams, *poff, *psize;
   int regs, shared, local, maxThreads, sm, cluster[3];
   int sys;  // may wait on another device (a load or atomic at system scope): its launches are ganged (stream.h)
+  // Where device g's load of its module placed its bank 3 (`__constant__` data), and its bytes (0: none): a launch reads
+  // the bank from that memory (`Api.current`), so a resident launch's export brings it here first (accel.h).
+  uint64_t bank3[MAX_GPUS];
+  uint32_t bank3Bytes;
   // Attributes the program sets.
   int maxDynShared, nonPortable, required[3], carveout;
   struct CUfunc_st *next;
@@ -759,10 +763,12 @@ static CUresult resolve(CUfunction f) {
         for (int i = 0; i < 3; i++) f->cluster[i] = (int)nvgpu_kernel_attr(lend(), k, 1 + i);
         f->sm = (int)nvgpu_kernel_attr(lend(), k, 4);
         f->sys = (int)nvgpu_kernel_attr(lend(), k, 5);
+        f->bank3Bytes = (uint32_t)nvgpu_kernel_attr(lend(), k, 7);
         f->known = 1;
       }
       f->k[gcur] = (int)k;
       f->kid[gcur] = kernelId(f);
+      f->bank3[gcur] = nvgpu_kernel_attr(lend(), k, 6);
     }
   }
   pthread_mutex_unlock(&lock);
