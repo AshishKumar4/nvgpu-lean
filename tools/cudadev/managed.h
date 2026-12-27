@@ -123,9 +123,13 @@ static int managedPush(void) {
       size_t e = o + MANAGED_PAGE;
       while (e < m->size && memcmp(m->at + e, m->shadow + e, MANAGED_PAGE)) e += MANAGED_PAGE;
       size_t n = e - o;
-      memcpy(m->shadow + o, h, n);
+      // One snapshot of the host's bytes, both what the device gets and what the shadow says it has: the program may
+      // be writing them meanwhile (Rime's staging upload into mapped memory), and two reads differed, the device given
+      // one and the shadow the other, so the pull after the launch took the difference for the device's write and
+      // put the device's older bytes over the host's upload.
       lean_object *b = lean_alloc_sarray(1, n, n);
       memcpy(lean_sarray_cptr(b), h, n);
+      memcpy(m->shadow + o, lean_sarray_cptr(b), n);
       if (!resWrote(m->base + o, n, 1) || !take(nvgpu_write(G.lean, m->base + o, b)) || !resWrote(m->base + o, n, 0)) {
         gpuLeave(was);
         return 0;
