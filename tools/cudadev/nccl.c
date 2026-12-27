@@ -1061,6 +1061,30 @@ typedef struct Pending {
 static __thread int groupDepth;
 static __thread Pending *pending, **pendingTail;  // the list's end (NULL: the list is empty)
 
+// A task's stream reached it (`launch`): run, or, its stream failed before it (a kernel's fault), cancelled: its clique
+// aborted, as its peers would otherwise wait for it for ever, its comm's error set, the task retired.
+static void CUDA_CB taskCallback(CUstream s, CUresult status, void *p) {
+  (void)s;
+  Task *t = p;
+  if (status == CUDA_SUCCESS) {
+    runTask(t);
+    return;
+  }
+  ncclComm_t m = t->comm;
+  Clique *c = m->clique;
+  pthread_mutex_lock(&c->lock);
+  c->aborted = 1;
+  pthread_cond_broadcast(&c->changed);
+  const int local = c->mode == 1;
+  pthread_mutex_unlock(&c->lock);
+  if (!local) shareAbort(c);
+  m->asyncError = ncclUnhandledCudaError;
+  fprintf(stderr, "nvgpu-lean NCCL: rank %d: a %s not run, its stream failed before it (%d); its clique aborted\n",
+          m->rank, kindNames[t->kind], (int)status);
+  free(t);
+  commRelease(m);
+}
+
 // A captured task's graphs all destroyed (its user object's destructor, `launch`): it freed, its comm's reference let go.
 static void capturedFree(void *p) {
   Task *t = p;
@@ -1108,7 +1132,9 @@ static ncclResult_t launch(Task *t, CUstream s) {
     // The graph's now: on a failed submit it is freed with the graph.
     return cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS ? ncclSuccess : ncclUnhandledCudaError;
   }
-  if (cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS) return ncclSuccess;
+  // A stream callback, not a host function: one runs after a failure on its stream too (a host function is skipped
+  // there), so a collective queued behind a kernel that fails still retires its task and tells its peers.
+  if (cuStreamAddCallback(s, taskCallback, t, 0) == CUDA_SUCCESS) return ncclSuccess;
   free(t);
   commRelease(m);
   return ncclUnhandledCudaError;
