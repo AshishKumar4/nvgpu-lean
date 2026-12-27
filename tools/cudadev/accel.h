@@ -830,7 +830,12 @@ static void accelTierStep(KernelCubin *e, const char *name) {
 // The lifted kernel's cubin for this launch's kernel (`name`, `dir`'s kernel.jsonl) and block size:
 // `cubin` set to it, lifting and compiling it on first use (or waiting for its background build); the
 // time that took added to the thread's `profBuilt`, which a profiler's kernel time leaves out.
+// Whether the calling thread's last `accelCubin` let the device lock go for a build (its own, or waiting for
+// another's): what was read from the device before it may since have changed (`accelKernel`).
+static __thread int accelLetGo;
+
 static int accelCubin(const char *name, const char *dir, int kid, unsigned threads, char *cubin, size_t cubinSize) {
+  accelLetGo = 0;
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   if (!lift) {
     note("NVGPU_LEAN_ACCEL needs NVGPU_LEAN_LIFT, the tools/lift directory");
@@ -868,6 +873,7 @@ static int accelCubin(const char *name, const char *dir, int kid, unsigned threa
     // run their collectives, where a cold program's first launches each held every other thread
     // through their compiles (a frontier fit: 960 builds, one at a time, the NCCL workers waiting).
     const uint64_t t0 = nvgpuProfNow();
+    accelLetGo = 1;
     pthread_mutex_unlock(&lock);
     ok = accelCubinMake(name, dir, threads, h, kh, kdir, cubin, cubinSize);
     pthread_mutex_lock(&lock);
@@ -1554,14 +1560,13 @@ static CUresult accelKernel(Op *o) {
     goto done;
   }
   const double built = accelNow() - tp[1];
-  // Meanwhile the device's memory may have grown (a module loaded on another thread, an allocation): the
-  // ranges exported before the build are exported again, else the pages past them were neither sent nor
-  // mapped, and the launch read zeros there (a top-k's scatter of module data ~775 MB into its segment, its
-  // module loaded during the build: wrong with NVGPU_LEAN_ACCEL_JOBS=0, right once a checked launch resent
-  // every page).
-  CUdeviceptr nlo, nhi, nmlo, nmhi;
-  accelExtents(&nlo, &nhi, &nmlo, &nmhi);
-  if ((nhi != hi || nmhi != mhi) && !accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, reuse)) goto done;
+  // A build let the device lock go, and the other threads meanwhile loaded modules, allocated and wrote: the
+  // launch exported again, as the device is now. Its export before the build ran stale: the memory's ranges
+  // (grown, the pages past them neither sent nor mapped: a top-k's scatter of module data read zeros there), and
+  // with them every other thing an export reads from the device (a cold top-k's raft warpsort, built for 1.3 to
+  // 4 s, ran from its export before the build and took every row's indices alike, wrong in each run whose build no
+  // module's load overlapped, which alone exported again; right in each that did, and when built first, checked).
+  if (accelLetGo && !accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, reuse)) goto done;
   tp[1] = accelNow();
   if (spilled && !accelHostAll(0)) goto done;
   if (reuse) {
