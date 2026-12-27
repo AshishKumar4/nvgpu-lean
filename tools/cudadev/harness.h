@@ -285,6 +285,15 @@ static int accelServe(const char *request, const char *dir, const char *kernel, 
 
 // ---- Resident device memory ----
 
+// NVGPU_LEAN_RES_TRACE=1: the resident memory's traffic on standard error, a line each: a host write's marking (its
+// range, the pages it marked and those it left for the GPU's newer copy), each page range moved, each resident launch's spans.
+static int resTrace(void) {
+  static int on = -1;
+  if (on < 0) on = getenv("NVGPU_LEAN_RES_TRACE") && strcmp(getenv("NVGPU_LEAN_RES_TRACE"), "0") != 0;
+  return on;
+}
+
+
 #define RES_PAGE (64ull << 10)
 #define RES_STAGE (64ull << 20)   // the staging window: what one `put` or `get` moves at most
 #define RES_GROW (256ull << 20)   // a segment's size on the host's GPU, rounded up to this
@@ -649,14 +658,6 @@ static int resPull(CUdeviceptr a, size_t n) {
   CUdeviceptr b = resBase(i);
   enterLean();
   return resMove(i, (a - b) / RES_PAGE, (a + n - b + RES_PAGE - 1) / RES_PAGE, 0);
-}
-
-// NVGPU_LEAN_RES_TRACE=1: the resident memory's traffic on standard error, a line each: a host write's marking (its
-// range, the pages it marked and those it left for the GPU's newer copy), each launch's sends (`resTraceSend`).
-static int resTrace(void) {
-  static int on = -1;
-  if (on < 0) on = getenv("NVGPU_LEAN_RES_TRACE") && strcmp(getenv("NVGPU_LEAN_RES_TRACE"), "0") != 0;
-  return on;
 }
 
 // The host is writing [a, a + n) here: `before`, the pages it covers only in part made current
