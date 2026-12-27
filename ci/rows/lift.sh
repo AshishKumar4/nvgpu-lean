@@ -135,7 +135,7 @@ for n in control f64divrel reduce welford; do
       LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
         NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 400 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
         > "$one/chunk.txt" 2>&1 || true
-      secs=$SECONDS; r=$(grep -o 'BIT-EXACT' "$one/chunk.txt" || grep -o 'convergence deadlock[^)]*)' "$one/chunk.txt" | head -1 || echo other)
+      r=$(grep -o 'BIT-EXACT' "$one/chunk.txt" || grep -o 'convergence deadlock[^)]*)' "$one/chunk.txt" | head -1 || echo other)
       [ -n "$r" ] || r="timeout or other: $(tail -1 "$one/chunk.txt" | cut -c1-200)"
       echo "DIAG $n chunk $k ($nch chunks): $r" | tee -a "${ARMADA_ARTIFACTS:-/dev/null}/../diag.txt" >/dev/null; echo "DIAG $n chunk $k ($nch chunks): $r" >> "$one/diag.txt"
       [ "$r" = BIT-EXACT ] || diagbad=1
