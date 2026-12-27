@@ -310,31 +310,45 @@ static unsigned long long cgroupNumber(const char *path) {
 // up; else v1's memory.limit_in_bytes), 0 where none is set. The root's memory.max does not exist: a task's limit is
 // its own group's (a node's 36 GiB task, whose first build's ptxas reached 24 GB under a cap read from the machine's
 // memory).
+// The least limit along cgroup path `rel` from `root` up to it: each directory's `file` (cgroup v2's memory.max,
+// v1's memory.limit_in_bytes, whose "no limit" is a number past 2^60), 0 where none is set.
+static unsigned long long cgroupLeast(const char *root, const char *rel, const char *file) {
+  unsigned long long least = 0;
+  char path[1100];
+  snprintf(path, sizeof path, "%s%s", root, rel);
+  const size_t rootLen = strlen(root);
+  for (;;) {
+    char at[1200];
+    snprintf(at, sizeof at, "%s/%s", path, file);
+    const unsigned long long v = cgroupNumber(at);
+    if (v && v < (1ull << 60) && (!least || v < least)) least = v;
+    char *slash = strrchr(path, '/');
+    if (strlen(path) <= rootLen || !slash || slash < path + rootLen) break;
+    *slash = 0;
+  }
+  return least;
+}
+
 static unsigned long long cgroupMemory(void) {
   unsigned long long least = 0;
   FILE *f = fopen("/proc/self/cgroup", "r");
   char line[1024];
   while (f && fgets(line, sizeof line, f)) {
-    if (strncmp(line, "0::", 3) != 0) continue;
-    char path[1100];
     line[strcspn(line, "\n")] = 0;
-    snprintf(path, sizeof path, "/sys/fs/cgroup%s", line + 3);
-    for (;;) {
-      char file[1200];
-      snprintf(file, sizeof file, "%s/memory.max", path);
-      const unsigned long long v = cgroupNumber(file);
-      if (v && (!least || v < least)) least = v;
-      const size_t root = strlen("/sys/fs/cgroup");
-      char *slash = strrchr(path, '/');
-      if (strlen(path) <= root || !slash || slash < path + root) break;
-      *slash = 0;
+    unsigned long long v = 0;
+    if (strncmp(line, "0::", 3) == 0) v = cgroupLeast("/sys/fs/cgroup", line + 3, "memory.max");
+    else {
+      // v1: "N:controllers:/path", the memory controller's hierarchy.
+      char *c = strchr(line, ':'), *p = c ? strchr(c + 1, ':') : NULL;
+      if (!c || !p) continue;
+      *p = 0;
+      int memory = 0;
+      for (char *t = strtok(c + 1, ","); t; t = strtok(NULL, ",")) memory |= !strcmp(t, "memory");
+      if (memory) v = cgroupLeast("/sys/fs/cgroup/memory", p + 1, "memory.limit_in_bytes");
     }
+    if (v && (!least || v < least)) least = v;
   }
   if (f) fclose(f);
-  if (!least) {
-    const unsigned long long v = cgroupNumber("/sys/fs/cgroup/memory/memory.limit_in_bytes");
-    if (v && v < (1ull << 60)) least = v;
-  }
   return least;
 }
 
@@ -363,7 +377,9 @@ static unsigned long firstKB(void) {
 // and its cubin there; the key they are named by returned.
 static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift, int optimized, char *kdir,
                                 size_t kdirSize, char *cubin, size_t cubinSize) {
-  const char *opt = optimized ? "" : nvvmOpt(0)[0] ? "-Xcicc -O0" : "first, NVVM optimized";
+  // A first build's key versioned, as its compile's (`accelBuild`): bundles 28566b666086 to 7dab0a06ec0d left a cap's
+  // optimized fallback under it.
+  const char *opt = optimized ? "" : nvvmOpt(0)[0] ? "-Xcicc -O0 2" : "first, NVVM optimized 2";
   // The compiler too: a cache shared by machines on CUDA 12 and 13 drivers (`accel.sh`) keeps each's cubins.
   uint64_t h = fnv(accelArch(), strlen(accelArch()), accelNvccId());
   h = fnv(&threads, sizeof threads, h);
@@ -466,6 +482,9 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     // was recompiles nothing, where a key of the lifter's sources recompiled every kernel.
     uint64_t c = fnv(accelArch(), strlen(accelArch()), accelNvccId());
     c = fnv(asmOpt, strlen(asmOpt), fnv(opt, strlen(opt), fnv(flags, strlen(flags), c)));
+    // An unoptimized compile's key versioned: bundles 28566b666086 to 7dab0a06ec0d kept a cap's optimized fallback
+    // under it, which a process under NVGPU_LEAN_ACCEL_OPTIMIZE=0 would otherwise take from a cache they filled.
+    if (asmOpt[0]) c = fnv("unoptimized 2", 13, c);
     snprintf(path, sizeof path, "%s/lifted.cu", work);
     c = fnvFile(path, c);
     snprintf(path, sizeof path, "%s/mufu_tables.cuh", work);
