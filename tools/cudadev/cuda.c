@@ -472,10 +472,12 @@ static void reportClocks(void) {
 
 // ---- Initialization ----
 
-// The process's exit status N where its context failed (NVGPU_LEAN_EXIT_STATUS, cuInit).
-static void exitOnFailure(void) {
+// The process's exit status N where its context failed and it was exiting with 0 (NVGPU_LEAN_EXIT_STATUS, cuInit); a
+// nonzero status of its own is kept.
+static void exitOnFailure(int status, void *arg) {
+  (void)arg;
   const CUresult e = sticky;
-  if (!e) return;
+  if (!e || status != 0) return;
   const char *name = "?";
   cuGetErrorName(e, &name);
   fprintf(stderr, "nvgpu-lean: the context failed (%s) and NVGPU_LEAN_EXIT_STATUS is set: exiting with status %d\n", name,
@@ -538,12 +540,13 @@ CUresult CUDAAPI cuInit(unsigned int flags) {
     }
     if (getenv("NVGPU_LEAN_VERBOSE")) atexit(reportClocks);
     // NVGPU_LEAN_EXIT_STATUS=N (1..255): a process whose emulated context failed (a launch or copy, its error
-    // sticky) exits with status N whatever it would have exited with, so a runner sees a failure no caller checked
+    // sticky) and that exits with 0 exits with status N instead (a nonzero status of its own kept), so a runner sees a
+    // failure no caller checked
     // (work enqueued after a test's last check, failing at its exit). Unset, the exit status is the program's, as
     // with CUDA.
     {
       const char *v = getenv("NVGPU_LEAN_EXIT_STATUS");
-      if (v && atoi(v) > 0 && atoi(v) < 256) atexit(exitOnFailure);
+      if (v && atoi(v) > 0 && atoi(v) < 256) on_exit(exitOnFailure, NULL);
     }
     state = stateMap(1);
     if (state) {

@@ -40,6 +40,11 @@ done
 # One module cache for the checks, fresh: every module is prepared from its image here.
 export NVGPU_LEAN_CACHE="$dir/cache"
 rm -rf "$NVGPU_LEAN_CACHE"
+# A process whose context failed (`test failure` leaves its device failed and exits 0 when its checks hold): with
+# NVGPU_LEAN_EXIT_STATUS=70 it exits 70; without, 0, as with CUDA.
+st=0; NVGPU_LEAN_GPU=h200 NVGPU_LEAN_CUDA=$cuda NVGPU_LEAN_EXIT_STATUS=70 "$dir/test" failure > "$dir/exit-status.txt" 2>&1 || st=$?
+[ "$st" = 70 ] && grep -q 'NVGPU_LEAN_EXIT_STATUS is set: exiting with status 70' "$dir/exit-status.txt" ||
+  { echo "NVGPU_LEAN_EXIT_STATUS=70: test failure exited $st"; tail -5 "$dir/exit-status.txt"; exit 1; }
 for gpu in h200 a100-80 b200 rtxpro6000; do
   for mode in "" graph legacy failure texture managed; do
     NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA=$cuda "$dir/test" $mode
