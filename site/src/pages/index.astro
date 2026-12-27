@@ -1,6 +1,8 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import { Code } from '@astrojs/starlight/components';
+import Floorplan from '../components/landing/Floorplan.astro';
+import { parts } from '../data/parts';
 import '../styles/landing.css';
 
 const simSnippet = `# Install pinned NVIDIA compiler tools (no GPU or driver required)
@@ -49,14 +51,26 @@ const tutorials = [
 	{ num: '06', name: 'Memory model and kernel proofs', href: '/guides/formal-proofs/' },
 ];
 
-const parts = [
-	{ key: 'a100-40, a100-80', gpu: 'A100 SXM4 40 / 80 GB', target: 'sm_80', notes: 'Ampere, mma.sync, cp.async' },
-	{ key: 'h100, h100-pcie, h100-nvl', gpu: 'H100 SXM5 / PCIe / NVL', target: 'sm_90a', notes: 'Hopper, wgmma, TMA, clusters' },
-	{ key: 'h200, gh200', gpu: 'H200 SXM / GH200 480 GB', target: 'sm_90a', notes: 'HBM3e / Grace Hopper' },
-	{ key: 'rtxpro6000', gpu: 'RTX PRO 6000 Blackwell', target: 'sm_120a', notes: 'Workstation Blackwell' },
-	{ key: 'b200', gpu: 'B200', target: 'sm_100a', notes: 'Tensor memory, 1-CTA & 2-CTA tcgen05, MXFP8/NVFP4' },
-	{ key: 'b300', gpu: 'B300', target: 'sm_103a', notes: 'Blackwell Ultra' },
-];
+// Newest first, with what each generation brings to a kernel.
+const supported = [
+	['b300', 'Blackwell Ultra'],
+	['b200', 'Tensor memory, 1-CTA and 2-CTA tcgen05, MXFP8/NVFP4'],
+	['rtxpro6000', 'Workstation Blackwell'],
+	['gh200', 'Grace Hopper'],
+	['h200', 'Hopper with HBM3e'],
+	['h100', 'Hopper: wgmma, TMA, clusters'],
+	['h100-nvl', 'Hopper NVL'],
+	['h100-pcie', 'Hopper PCIe'],
+	['a100-80', 'Ampere, 80 GB'],
+	['a100-40', 'Ampere: mma.sync, cp.async'],
+].map(([key, notes]) => {
+	const part = parts.find((entry) => entry.key === key);
+	if (!part) throw new Error(`no docs/facts-${key}.json`);
+	return { ...part, notes };
+});
+const missing = parts.filter((part) => !supported.some((entry) => entry.key === part.key));
+if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.map((part) => part.key).join(', ')}`);
+const drawn = supported.find((part) => part.key === 'b200')!;
 ---
 
 <StarlightPage
@@ -70,7 +84,7 @@ const parts = [
 	hasSidebar={false}
 >
 	<div class="landing not-content">
-		<section class="band">
+		<section class="band" data-reveal>
 			<h2 class="band-title">What it does</h2>
 			<p class="band-lede">
 				nvgpu-lean is an early NVIDIA GPU simulator written in Lean 4. Every execution mode shares
@@ -89,7 +103,7 @@ const parts = [
 			</ul>
 		</section>
 
-		<section class="band">
+		<section class="band" data-reveal>
 			<h2 class="band-title">Run a kernel on CPU</h2>
 			<p class="band-lede">
 				A launch spec names the kernel source, grid, buffers, and expected outputs. <code>sim</code>
@@ -97,12 +111,12 @@ const parts = [
 			</p>
 			<Code code={simSnippet} lang="bash" title="shell" />
 			<p class="framework-note">
-				<a href="/tutorials/running-kernels/">Read the CPU simulation tutorial</a> ·
+				<a href="/tutorials/running-kernels/">Read the CPU simulation tutorial</a> ·{' '}
 				<a href="/guides/calibration/">How timing is calibrated against silicon</a>
 			</p>
 		</section>
 
-		<section class="band">
+		<section class="band" data-reveal>
 			<h2 class="band-title">Emulated CUDA for JAX, PyTorch, and CUDA</h2>
 			<p class="band-lede">
 				Point <code>NVGPU_LEAN_GPU</code> at a single GPU or a multi-GPU mesh and run existing
@@ -111,44 +125,36 @@ const parts = [
 			</p>
 			<Code code={cudadevSnippet} lang="bash" title="shell" />
 			<p class="framework-note">
-				<a href="/tutorials/emulated-jax/">Emulated CUDA tutorial</a> ·
+				<a href="/tutorials/emulated-jax/">Emulated CUDA tutorial</a> ·{' '}
 				<a href="/guides/emulated-cuda/">How SASS lifting works</a>
 			</p>
 		</section>
 
-		<section class="band">
+		<section class="band" data-reveal>
 			<h2 class="band-title">Supported GPUs</h2>
 			<p class="band-lede">
-				Hardware parameters live in <code>NV/Arch/</code> with explicit sources and are calibrated
-				against microbenchmarks in <code>measurements/</code>.
+				Each square is an SM, grouped by GPC, lit in the order a launch reaches it. The chip at the top
+				of the page is the B200, one cell for each of its {drawn.lanes.toLocaleString('en-US')} lanes. The counts
+				come from <code>NV/Arch/</code>, where every number has a source; where the blocks sit is only drawn.
 			</p>
-			<div class="table-wrap">
-				<table class="clean-table">
-					<thead>
-						<tr>
-							<th>Key</th>
-							<th>GPU</th>
-							<th>Target</th>
-							<th>Capabilities</th>
-						</tr>
-					</thead>
-					<tbody>
-						{
-							parts.map((part) => (
-								<tr>
-									<td><code>{part.key}</code></td>
-									<td>{part.gpu}</td>
-									<td><code>{part.target}</code></td>
-									<td>{part.notes}</td>
-								</tr>
-							))
-						}
-					</tbody>
-				</table>
-			</div>
+			<ul class="part-list">
+				{
+					supported.map((part) => (
+						<li class="part">
+							<Floorplan part={part} />
+							<span class="part-name">{part.name}</span>
+							<span class="part-keys"><code>--gpu {part.key}</code> <code>{part.target}</code></span>
+							<span class="part-facts">
+								{part.sms} SMs · {Math.round(part.l2Bytes / 2 ** 20)} MB L2 · {(part.dramBytesPerSecond / 1e12).toFixed(1)} TB/s
+							</span>
+							<span class="part-notes">{part.notes}</span>
+						</li>
+					))
+				}
+			</ul>
 		</section>
 
-		<section class="band">
+		<section class="band" data-reveal>
 			<h2 class="band-title">Docs and tutorials</h2>
 			<ul class="tutorial-list">
 				{
@@ -172,3 +178,17 @@ const parts = [
 		</footer>
 	</div>
 </StarlightPage>
+
+<script>
+	if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+		const observer = new IntersectionObserver((entries) => {
+			for (const entry of entries) {
+				if (!entry.isIntersecting) continue;
+				entry.target.classList.add('is-in');
+				observer.unobserve(entry.target);
+			}
+		}, { rootMargin: '0px 0px -12% 0px' });
+		document.documentElement.dataset.reveal = '';
+		for (const section of document.querySelectorAll<HTMLElement>('[data-reveal]')) observer.observe(section);
+	}
+</script>

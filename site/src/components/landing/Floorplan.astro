@@ -1,0 +1,33 @@
+---
+// One GPU's SMs, a square each, grouped into its GPCs. The squares light in the
+// order a launch reaches them, one thread block to each GPC in turn.
+import type { Part } from '../../data/parts';
+
+interface Props {
+	part: Part;
+}
+const { part } = Astro.props;
+
+const PITCH = 6;
+const ACROSS = 4;
+const GAP = 6;
+const down = Math.ceil(Math.max(...part.gpcSMs) / ACROSS);
+const columns = Math.ceil(part.gpcSMs.length / 2);
+const block = { width: ACROSS * PITCH + GAP, height: down * PITCH + GAP };
+const width = 6 * block.width; // the widest part has six GPCs to a row, and every part is drawn to one scale
+const height = 2 * (5 * PITCH + GAP);
+const left = (width - columns * block.width + GAP) / 2;
+const top = (height - 2 * block.height + GAP) / 2;
+const squares = part.gpcSMs
+	.flatMap((count, gpc) => Array.from({ length: count }, (_, sm) => ({ gpc, sm })))
+	.sort((a, b) => a.sm - b.sm || a.gpc - b.gpc)
+	.map(({ gpc, sm }, order) => ({
+		x: left + (gpc % columns) * block.width + (sm % ACROSS) * PITCH,
+		y: top + Math.floor(gpc / columns) * block.height + Math.floor(sm / ACROSS) * PITCH,
+		order,
+	}));
+---
+
+<svg class="floorplan" viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${part.sms} SMs in ${part.gpcSMs.length} GPCs`}>
+	{squares.map(({ x, y, order }) => <rect x={x} y={y} width={PITCH - 1.4} height={PITCH - 1.4} rx="0.9" style={`--order: ${order}`} />)}
+</svg>

@@ -1,11 +1,17 @@
 ---
 import CopyCommand from './CopyCommand.astro';
+import { parts } from '../../data/parts';
 
 const cmd = 'lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --races';
+// The hero draws this part, with the SMs its GPCs have.
+const drawn = parts.find((part) => part.key === 'b200')!;
 ---
 
-<section class="hero" data-hero>
-	<div class="hero-stage" aria-hidden="true"></div>
+<section class="hero" data-hero data-gpc-sms={drawn.gpcSMs.join()}>
+	<div class="hero-stage" aria-hidden="true">
+		<div class="hero-still"></div>
+		<canvas></canvas>
+	</div>
 	<div class="hero-copy">
 		<h1 id="_top">NVIDIA GPU simulator from Ampere to&nbsp;Blackwell.</h1>
 		<p class="hero-lede">
@@ -23,8 +29,12 @@ const cmd = 'lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --races';
 </section>
 
 <script>
+	import { startHero } from '../../hero/hero';
+
 	const hero = document.querySelector<HTMLElement>('[data-hero]');
 	if (hero) {
+		void startHero(hero);
+		// The header is clear over the hero and solid below it.
 		const root = document.documentElement;
 		const onScroll = () => root.toggleAttribute('data-past-hero', scrollY > hero.offsetHeight - 72);
 		addEventListener('scroll', onScroll, { passive: true });

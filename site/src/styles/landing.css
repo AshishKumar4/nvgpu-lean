@@ -30,7 +30,7 @@ html[data-has-hero][data-past-hero] header.header {
 	border-bottom-color: var(--sl-color-hairline-shade);
 }
 
-/* Hero */
+/* The hero. */
 
 .hero {
 	position: relative;
@@ -38,10 +38,13 @@ html[data-has-hero][data-past-hero] header.header {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
 	align-items: end;
-	min-height: 76svh;
+	min-height: 100vh;
+	min-height: 100svh;
 	margin-top: calc(-1 * var(--sl-nav-height));
 	margin-inline: calc(50% - 50vw);
-	padding: calc(var(--sl-nav-height) + 4rem) clamp(1.25rem, 5vw, 4.5rem) clamp(3rem, 8vh, 5.5rem);
+	padding: calc(var(--sl-nav-height) + 2rem) clamp(1.25rem, 5vw, 4.5rem)
+		calc(clamp(1.25rem, 4vh, 2.5rem) + 12vh);
+	padding-bottom: calc(clamp(1.25rem, 4vh, 2.5rem) + 12svh);
 }
 
 .hero-stage {
@@ -49,28 +52,79 @@ html[data-has-hero][data-past-hero] header.header {
 	inset: 0;
 	z-index: -1;
 	overflow: hidden;
-	background:
-		radial-gradient(ellipse 75% 65% at 80% 18%, color-mix(in srgb, var(--sl-color-accent) 18%, transparent), transparent 68%),
-		radial-gradient(ellipse 60% 55% at 15% 85%, color-mix(in srgb, var(--nvgpu-accent-fill) 14%, transparent), transparent 70%),
-		var(--sl-color-black);
+	background: var(--sl-color-black);
 }
 
+.hero-stage canvas,
+.hero-still {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	display: block;
+	opacity: 0;
+}
+
+.hero-stage canvas {
+	transition: opacity 900ms ease;
+}
+
+.hero[data-mode='live'] canvas {
+	opacity: 1;
+}
+
+.hero-still {
+	background-size: cover;
+	background-position: center;
+	transition: opacity 400ms ease;
+}
+
+.hero[data-mode='still'] .hero-still {
+	opacity: 1;
+}
+
+/* The still frames, one per theme and orientation (public/hero/),
+   fetched only when the hero falls back to one. */
+.hero[data-mode='still'] .hero-still {
+	background-image: url('/hero/die-dark-wide.webp');
+}
+:root[data-theme='light'] .hero[data-mode='still'] .hero-still {
+	background-image: url('/hero/die-light-wide.webp');
+}
+@media (orientation: portrait) {
+	.hero[data-mode='still'] .hero-still {
+		background-image: url('/hero/die-dark-tall.webp');
+	}
+	:root[data-theme='light'] .hero[data-mode='still'] .hero-still {
+		background-image: url('/hero/die-light-tall.webp');
+	}
+}
+
+/* The hero fades into the page, and a soft shade keeps the words readable. */
 .hero-stage::after {
 	content: '';
 	position: absolute;
 	inset: 0;
-	background: linear-gradient(to bottom, transparent 70%, var(--sl-color-black));
+	background:
+		radial-gradient(ellipse 66% 62% at 12% 80%, color-mix(in srgb, var(--sl-color-black) 88%, transparent), transparent 74%),
+		linear-gradient(to bottom, transparent 74%, var(--sl-color-black));
 	pointer-events: none;
 }
 
+@media (orientation: portrait) {
+	.hero-stage::after {
+		background: linear-gradient(to bottom, transparent 24%, color-mix(in srgb, var(--sl-color-black) 74%, transparent) 48%, var(--sl-color-black) 84%);
+	}
+}
+
 .hero-copy {
-	max-width: 48rem;
+	max-width: 52rem;
 }
 
 .hero-copy h1 {
 	margin: 0;
 	font-family: var(--nvgpu-font-display);
-	font-size: clamp(2.6rem, 6vw, 4.75rem);
+	font-size: clamp(2.6rem, 5vw, 4.3rem);
 	line-height: 1;
 	font-weight: 620;
 	letter-spacing: -0.04em;
@@ -201,7 +255,7 @@ html[data-has-hero][data-past-hero] header.header {
 /* Content bands */
 
 .landing .band {
-	padding-block: clamp(1.75rem, 4vh, 3.25rem);
+	padding-block: clamp(2.25rem, 6vh, 4.5rem);
 	border-top: 1px solid var(--nvgpu-rule);
 }
 
@@ -209,11 +263,11 @@ html[data-has-hero][data-past-hero] header.header {
 	border-top: 0;
 }
 
-.band-title {
+.landing .band-title {
 	margin: 0 0 1.5rem;
 	font-family: var(--nvgpu-font-display);
-	font-size: clamp(1.75rem, 3.2vw, 2.5rem);
-	line-height: 1.08;
+	font-size: clamp(1.9rem, 3.4vw, 2.8rem);
+	line-height: 1.05;
 	font-weight: 620;
 	letter-spacing: -0.035em;
 	color: var(--sl-color-white);
@@ -265,11 +319,12 @@ html[data-has-hero][data-past-hero] header.header {
 	margin: 0;
 }
 
-.try-link,
-.tutorial-link,
+.landing .try-link,
+.landing .tutorial-link,
 .stage-card {
 	display: grid;
 	grid-template-columns: minmax(0, 1fr);
+	align-content: start;
 	gap: 0.35rem;
 	height: 100%;
 	padding: 1.05rem 1.15rem;
@@ -287,7 +342,7 @@ html[data-has-hero][data-past-hero] header.header {
 	color: var(--sl-color-white);
 }
 
-.tutorial-link {
+.landing .tutorial-link {
 	grid-template-columns: auto 1fr;
 	align-items: baseline;
 	gap: 0.85rem;
@@ -311,46 +366,102 @@ html[data-has-hero][data-past-hero] header.header {
 	color: var(--sl-color-gray-2);
 }
 
-.stage-card code {
+.landing .stage-card code {
+	padding: 0;
+	border: 0;
+	background: none;
 	font-size: 0.82rem;
 	color: var(--nvgpu-accent-text);
 }
 
-/* Tables */
+/* The GPUs, drawn to one scale. */
 
-.table-wrap {
-	overflow-x: auto;
+.part-list {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 14.5rem), 1fr));
+	gap: 0.75rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
 }
 
-.clean-table {
+.part {
+	display: grid;
+	align-content: start;
+	gap: 0.3rem;
+	margin: 0;
+	padding: 1.1rem 1.15rem 1.15rem;
+	border: 1px solid var(--nvgpu-rule);
+	border-radius: 0.6rem;
+	background: var(--nvgpu-surface);
+	font-size: 0.84rem;
+	line-height: 1.5;
+	color: var(--sl-color-gray-2);
+	transition: border-color 150ms ease;
+}
+
+.part:hover {
+	border-color: color-mix(in srgb, var(--nvgpu-accent-fill) 60%, var(--nvgpu-rule));
+}
+
+.floorplan {
 	width: 100%;
-	border-collapse: collapse;
-	font-size: 0.9rem;
+	height: auto;
+	margin-bottom: 0.6rem;
+}
+
+.floorplan rect {
+	fill: color-mix(in srgb, var(--nvgpu-accent-fill) 62%, var(--nvgpu-surface));
+}
+
+.part-name {
+	font-weight: 560;
+	font-size: 0.98rem;
+	letter-spacing: -0.01em;
+	color: var(--sl-color-white);
+}
+
+.part-keys {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.15rem 0.7rem;
+}
+
+.landing .part-keys code {
+	padding: 0;
+	border: 0;
+	background: none;
+	font-family: var(--sl-font-mono);
+	font-size: 0.78rem;
+	color: var(--nvgpu-accent-text);
+}
+
+.part-facts {
 	font-variant-numeric: tabular-nums;
 }
 
-.clean-table th,
-.clean-table td {
-	text-align: left;
-	padding: 0.7rem 1rem 0.7rem 0;
-	border-bottom: 1px solid var(--nvgpu-rule);
-	vertical-align: top;
+.part-notes {
+	color: var(--nvgpu-muted);
 }
 
-.clean-table th {
-	color: var(--sl-color-white);
-	font-weight: 600;
-	border-bottom-color: var(--sl-color-gray-4);
+@keyframes dispatch {
+	0%,
+	60%,
+	100% {
+		fill: color-mix(in srgb, var(--nvgpu-accent-fill) 62%, var(--nvgpu-surface));
+	}
+	12% {
+		fill: var(--sl-color-accent-high);
+	}
 }
 
-.clean-table td {
-	color: var(--sl-color-gray-2);
-}
-
-.clean-table code {
-	font-family: var(--sl-font-mono);
-	font-size: 0.82rem;
-	color: var(--sl-color-white);
+@media (prefers-reduced-motion: no-preference) {
+	.is-in .floorplan rect {
+		animation: dispatch 1.4s ease-out calc(var(--order) * 9ms + 300ms) both;
+	}
+	.part:hover .floorplan rect {
+		animation: dispatch 2.2s ease-out calc(var(--order) * 9ms) infinite;
+	}
 }
 
 /* Footer */
@@ -376,6 +487,20 @@ html[data-has-hero][data-past-hero] header.header {
 
 .landing-footer a:hover {
 	color: var(--sl-color-white);
+}
+
+/* Sections rise into place as they come into view (index.astro sets
+   data-reveal only when motion is welcome). */
+
+:root[data-reveal] [data-reveal]:not(.is-in) {
+	opacity: 0;
+	translate: 0 1.5rem;
+}
+
+:root[data-reveal] [data-reveal] {
+	transition:
+		opacity 700ms ease,
+		translate 700ms cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 @media (max-width: 30rem) {
