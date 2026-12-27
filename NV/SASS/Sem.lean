@@ -1242,6 +1242,11 @@ def decodeMem (d : Dec) : Option Run :=
     -- `REDG.E.op[.type] [addr], Rb`.
     let red := i.opcode.startsWith "RED"
     let sp := if i.opcode == "ATOMS" then Space.shared else .global
+    -- `ATOM`/`RED` (`ATOM.E.op`, sm_80's `RED.E.op`) take a generic address: each lane's resolved through the
+    -- windows at issue (`genericTarget`), as `LD`'s, so an atomic by a pointer to shared memory (`atomicAnd(p, m)`
+    -- where the compiler cannot see `p` is shared's) is one on the CTA's shared memory. The lanes in one space,
+    -- shared or global; others are not modelled.
+    let generic := i.opcode == "ATOM" || i.opcode == "RED"
     -- The address is the first memory operand: `ATOMS.CAST.SPIN P1, [R8], R2, R3` (sm_120a)
     -- has a predicate destination where sm_90a's form has a register.
     let a0 := ((List.range i.operands.size).find? (isAddr ∘ d.o)).getD (if red then 0 else 1)
@@ -1289,7 +1294,21 @@ def decodeMem (d : Dec) : Option Run :=
           | o => fun resp => load o 1 id x.on
             ((Array.range 32).map fun l => if resp[l]! == cmpv[l]! then 1 else 0)
         else load (d.o (a0 - 1)) k id x.on
-      .mem (req x.on) (x.fin x.w) wb
+      if !generic then .mem (req x.on) (x.fin x.w) wb else
+      let at_ (w' : View) (l : Nat) : Option (Space × UInt64) :=
+        if Warp.laneOn x.on l then (addr w' l a).map (genericTarget x.env d.k.sm) else none
+      match (List.range 32).filterMap (at_ x.v) with
+      | [] => .next (x.fin x.w)
+      | (s0, _) :: rest =>
+        if rest.any (·.1 != s0) || !(s0 == .global || s0 == .shared) then
+          .fault s!"{i.full} at {i.pc}: a generic atomic's lanes address shared and global memory together, or another space (not modelled)"
+        else
+          .mem (fun w' => { req x.on w' with
+            space := s0, scope := strong.getD (if s0 == .global then .gpu else .cta),
+            addrs := (List.range 32).toArray.map fun l => match at_ w' l with
+              | some (s, b) => if s == s0 then some b else none
+              | none => none })
+            (x.fin x.w) wb
   | "LDC" | "ULDC" | "LDCU" =>
     -- Constant reads are register results: `LDC` releases a counter like a load, and so does
     -- `LDCU` (sm_100 on: into uniform registers through the load path). Bank 0 is the launch's

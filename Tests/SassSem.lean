@@ -393,6 +393,25 @@ def shuffleBehindLoad : Kernel :=
     ins 0xa0 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0xb0 "EXIT" #[] #[] (ctrl 5)] }
 
+/-- `out[t] = 32`: each of a warp's lanes adds 1 by `ATOM.E.ADD` to the shared word at 0x40, named by its generic
+address (`SR_SWINHI` over it, as `cvta.shared` makes one), then loads the word back with `LDS`: a generic atomic
+on a shared-window address is one on the CTA's shared memory (PTX ISA §6.4.1.1), as a lifted kernel's chunk
+functions' `atomicAnd` on the warp's live mask is. -/
+def genericAtomicShared : Kernel :=
+  let sh (i : Nat) : Operand := .mem (some ⟨.r, i⟩) false none none 0
+  { name := "atomgeneric", regs := 16, sharedBytes := 4096, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "S2R" #[] #[r 9, .name "SR_SWINHI"] (ctrl 1 (some 2)),
+    ins 0x30 "IADD3" #[] #[r 8, .reg Reg.RZ, .imm 0x40, .reg Reg.RZ] (ctrl 1),
+    ins 0x40 "IADD3" #[] #[r 6, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4 none 0b100),
+    ins 0x50 "ATOM" #["E", "ADD", "STRONG", "GPU"] #[.reg ⟨.p, 7⟩, r 10, .mem (some ⟨.r, 8⟩) true none none 0, r 6]
+      (ctrl 1 (some 3)),
+    ins 0x60 "LDS" #[] #[r 3, sh 8] (ctrl 1 (some 4) 0b1000),
+    ins 0x70 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10011),
+    ins 0x80 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
+    ins 0x90 "EXIT" #[] #[] (ctrl 5)] }
+
 /-- `out[t] = 100 + t`: lane `t` stores `100 + t` to shared memory at `128 t` with an `STS` that
 reads its address on a read counter, and the next instruction, a `SHFL`, overwrites the address
 register without waiting on it: the shuffle leaves the MIO after the store, so the store reads its
@@ -629,6 +648,9 @@ def checkTiming : IO (List String) := do
   | .ok (bs, c) =>
     out := out ++ compare "writes landing in one cycle" bs[0]! ((List.range n).map fun t => (t, 100 + t))
     if c.hazards != 0 then out := out ++ [s!"writes landing in one cycle: {c.hazards} hazards"]
+  match ← run genericAtomicShared 1 32 [Array.replicate 32 0] with
+  | .error e => out := out ++ [s!"a generic atomic on shared memory: {e}"]
+  | .ok bs => out := out ++ compare "a generic atomic on shared memory" bs[0]! ((List.range 32).map fun t => (t, 32))
   match ← run shuffleBehindLoad 1 n [Array.replicate n 0] with
   | .error e => out := out ++ [s!"shuffle behind a shared load: {e}"]
   | .ok bs => out := out ++ compare "shuffle behind a shared load" bs[0]! ((List.range n).map fun t => (t, 100 + t))
