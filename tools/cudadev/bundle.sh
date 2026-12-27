@@ -55,7 +55,7 @@ export PATH="$here/bin:$here/cuda/bin:$PATH"
 export PYTHONPATH="$here/python${PYTHONPATH:+:$PYTHONPATH}"
 export NVGPU_LEAN_GPU="${NVGPU_LEAN_GPU:-h100x2}"
 # The host's GPUs as the process starts, kept before a program names its emulated devices in CUDA_VISIBLE_DEVICES: the
-# accelerated mode's harness runs on one of these (harness.h's `hostVisible`).
+# accelerated mode's harness runs on one of these (harness.h's `hostSelect`).
 # Set only where the variable is (an empty one allows no GPU, an unset one every GPU).
 # The variable itself then goes: the program's devices are the emulated ones, which it would otherwise number by the
 # host's list (a host's 3,5 left an emulated h100x2 none to a launcher that reads it).

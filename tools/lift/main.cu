@@ -748,7 +748,33 @@ static long long helpersDefault() {
   return strcmp(v, "all") == 0 ? -1 : atoll(v);
 }
 
+// `--serve`'s device among those CUDA shows it (NVGPU_LEAN_HOST_SELECT, harness.h's `hostSelect`): a number modulo their
+// count, or the one whose UUID it names (the first where none does).
+static void selectDevice() {
+  const char* v = getenv("NVGPU_LEAN_HOST_SELECT");
+  int n = 0;
+  if (!v || !*v || cudaGetDeviceCount(&n) != cudaSuccess || n <= 0) return;
+  int pick = 0;
+  if (!strncmp(v, "GPU-", 4) || !strncmp(v, "MIG-", 4)) {
+    for (int d = 0; d < n; d++) {
+      cudaDeviceProp prop;
+      if (cudaGetDeviceProperties(&prop, d) != cudaSuccess) continue;
+      const unsigned char* u = (const unsigned char*)prop.uuid.bytes;
+      char id[64];
+      snprintf(id, sizeof id, "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", u[0], u[1], u[2],
+               u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+      if (!strncmp(v, id, strlen(id))) { pick = d; break; }
+    }
+  } else {
+    char* end = nullptr;
+    const long k = strtol(v, &end, 10);
+    if (end != v && !*end && k >= 0) pick = (int)(k % n);
+  }
+  cudaSetDevice(pick);
+}
+
 int main(int argc, char** argv) {
+  selectDevice();
   CK(cudaFree(nullptr));  // the primary context, which the driver calls below share
   if (argc == 2 && std::string(argv[1]) == "--serve") {
     std::map<std::string, Kernel> kernels;

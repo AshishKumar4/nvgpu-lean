@@ -106,90 +106,17 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
   return 1;
 }
 
-// The entry `i` of comma-separated `list` (malloc'd), and whether `list` holds `name` (helpers of `hostVisible`).
-static char *listEntry(const char *list, long i) {
-  while (i-- > 0 && strchr(list, ',')) list = strchr(list, ',') + 1;
-  return strndup(list, strcspn(list, ","));
-}
-static long listLength(const char *list) {
-  long n = 1;
-  for (; *list; list++) n += *list == ',';
-  return n;
-}
-static int listHolds(const char *list, const char *name) {
-  const size_t n = strlen(name);
-  for (const char *at = list;; at = strchr(at, ',') + 1) {
-    if (strcspn(at, ",") == n && !strncmp(at, name, n)) return 1;
-    if (!strchr(at, ',')) return 0;
-  }
-}
-
-// The GPUs /proc/driver/nvidia/gpus lists (0 where it cannot be read).
-static long hostGpus(void) {
-  long gpus = 0;
-  DIR *d = opendir("/proc/driver/nvidia/gpus");
-  for (struct dirent *e; d && (e = readdir(d));) gpus += e->d_name[0] != '.';
-  if (d) closedir(d);
-  return gpus;
-}
-
-// The host's list as CUDA reads it (malloc'd): its entries up to the first invalid one (not a GPU's or MIG's UUID,
-// not an index of a GPU the host has), which CUDA ignores with every one after it (2,-1,0 is GPU 2 alone).
-static char *hostList(const char *host) {
-  const long gpus = hostGpus();
-  size_t keep = 0;
-  for (const char *at = host;;) {
-    const size_t n = strcspn(at, ",");
-    char *end = NULL;
-    const long k = strtol(at, &end, 10);
-    const int uuid = !strncmp(at, "GPU-", 4) || !strncmp(at, "MIG-", 4);
-    const int index = n > 0 && end == at + n && at[0] != '-' && at[0] != '+' && (gpus <= 0 || k < gpus);
-    if (!uuid && !index) break;
-    keep = (size_t)(at + n - host);
-    if (!at[n]) break;
-    at += n + 1;
-  }
-  return strndup(host, keep);
-}
-
-static char *hostVisibleIn(const char *host, const char *v);
-
-// The host's GPUs the harness may run on, as its CUDA_VISIBLE_DEVICES (malloc'd; NULL: left unset), set in its
-// environment itself (`accelServer`). The program's own names emulated devices (a launcher's rank 1 given "1"), which
-// on a host of fewer GPUs names none and the harness's first CUDA call fails (rank 1's harness on one A10). The host's
-// own allow-list is the one kept (up to its first invalid entry, `hostList`) before the program ran (NVGPU_LEAN_HOST_DEVICES: env.sh's, the Python emulator's),
-// else every GPU /proc/driver/nvidia/gpus lists, and it is authoritative: an empty list allows none; a program that
-// left the variable as it was gives the harness the whole list; one that names a device by number gives it that
-// entry (modulo the list's length: a host allowing 3,5 runs rank 1's harness on 5); by a UUID, that GPU where the
-// list holds it, else the list's first.
-static char *hostVisible(void) {
-  const char *v = getenv("CUDA_VISIBLE_DEVICES");
-  char *list = getenv("NVGPU_LEAN_HOST_DEVICES") ? hostList(getenv("NVGPU_LEAN_HOST_DEVICES")) : NULL;
-  char *visible = hostVisibleIn(list, v);
-  free(list);
-  return visible;
-}
-
-// `hostVisible` for the host's list `host` (NULL: none kept) and the program's CUDA_VISIBLE_DEVICES `v`.
-static char *hostVisibleIn(const char *host, const char *v) {
-  if (host && !*host) return strdup("");
-  if (!v || (host && !strcmp(v, getenv("NVGPU_LEAN_HOST_DEVICES")))) return host ? strdup(host) : NULL;
-  char *first = listEntry(v, 0);
-  if (!strncmp(first, "GPU-", 4) || !strncmp(first, "MIG-", 4)) {
-    if (!host || listHolds(host, first)) return first;
-    free(first);
-    return listEntry(host, 0);
-  }
-  char *end = NULL;
-  const long n = strtol(first, &end, 10);
-  const int number = first[0] && !*end && n >= 0;
-  free(first);
-  if (!number) return host ? listEntry(host, 0) : NULL;
-  if (host) return listEntry(host, n % listLength(host));
-  const long gpus = hostGpus();
-  char *out = NULL;
-  if (gpus > 0 && asprintf(&out, "%ld", n % gpus) < 0) out = NULL;
-  return out;
+// The harness's GPU, chosen by CUDA itself: its CUDA_VISIBLE_DEVICES is the host's list as the process started
+// (NVGPU_LEAN_HOST_DEVICES, which env.sh and the Python emulator keep before the program names its emulated devices;
+// unset where none was kept), unchanged, so UUIDs, MIG instances, a list's invalid tail and a container's mask mean
+// what CUDA makes of them; and NVGPU_LEAN_HOST_SELECT names which of the devices it then sees the harness takes (main.cu
+// `--serve`): the program's first device, by number (modulo the harness's device count: rank 1's harness on one A10 is
+// on its GPU 0, on a host allowing 3,5 on 5) or by UUID (the first device where none matches). The program's own list
+// names emulated devices, which on a host of fewer GPUs names none: its harness's first CUDA call failed.
+static void hostSelect(char **visible, char **select) {
+  const char *host = getenv("NVGPU_LEAN_HOST_DEVICES"), *v = getenv("CUDA_VISIBLE_DEVICES");
+  *visible = host ? strdup(host) : NULL;
+  *select = v && (!host || strcmp(v, host) != 0) ? strndup(v, strcspn(v, ",")) : NULL;
 }
 
 static int accelServer(void) {
@@ -232,21 +159,27 @@ static int accelServer(void) {
   posix_spawnattr_setsigmask(&sa, &mask);
   posix_spawnattr_setflags(&sa, POSIX_SPAWN_SETSIGMASK);
   char *argv[] = {"/bin/sh", "-c", cmd, NULL};
-  // The process's environment with the harness's CUDA_VISIBLE_DEVICES (`hostVisible`) in place of the program's.
+  // The process's environment with the harness's CUDA_VISIBLE_DEVICES and NVGPU_LEAN_HOST_SELECT (`hostSelect`) in place
+  // of the program's.
   extern char **environ;
   size_t nenv = 0;
   while (environ[nenv]) nenv++;
-  char **envp = calloc(nenv + 2, sizeof *envp), *visible = hostVisible(), *visibleVar = NULL;
+  char **envp = calloc(nenv + 3, sizeof *envp), *visible, *select, *visibleVar = NULL, *selectVar = NULL;
   if (!envp) return 0;
+  hostSelect(&visible, &select);
   size_t at = 0;
   for (size_t i = 0; i < nenv; i++)
-    if (strncmp(environ[i], "CUDA_VISIBLE_DEVICES=", 21) != 0) envp[at++] = environ[i];
+    if (strncmp(environ[i], "CUDA_VISIBLE_DEVICES=", 21) != 0 && strncmp(environ[i], "NVGPU_LEAN_HOST_SELECT=", 23) != 0)
+      envp[at++] = environ[i];
   if (visible && asprintf(&visibleVar, "CUDA_VISIBLE_DEVICES=%s", visible) >= 0) envp[at++] = visibleVar;
+  if (select && asprintf(&selectVar, "NVGPU_LEAN_HOST_SELECT=%s", select) >= 0) envp[at++] = selectVar;
   envp[at] = NULL;
   int e = posix_spawn(&server.pid, "/bin/sh", &fa, &sa, argv, envp);
   free(envp);
   free(visible);
+  free(select);
   free(visibleVar);
+  free(selectVar);
   posix_spawn_file_actions_destroy(&fa);
   posix_spawnattr_destroy(&sa);
   close(toServer[0]);
