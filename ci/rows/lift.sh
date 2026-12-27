@@ -111,11 +111,13 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
   LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA="$HOME/cuda" \
     NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" "$one/lift-run" "$d/$arch.cubin" "$d" 1 > "$ga/run.txt" 2>&1 || true
   grep -q "BIT-EXACT" "$ga/run.txt" || {
-    echo "lift-run on the emulated $gpu: $spec not bit-exact"; grep -v '^  *[0-9.]* ms' "$ga/run.txt" | tail -14
-    # The lifted atomics' source and the compiled kernel's memory instructions and branches around them.
-    grep -n 'atomic\|_p\b' "$d/lifted.cu" | head -12
-    "$HOME/cuda/bin/cuobjdump" -sass "$d/$arch.cubin" 2>/dev/null | grep -E '^\s+/\*[0-9a-f]{4}\*/' |
-      grep -E 'QSPC|ATOM|RED|BRA|BSSY|BSYNC|LD|ST|CAS|EXIT|YIELD' | head -60
+    echo "lift-run on the emulated $gpu: $spec not bit-exact"
+    # Kept as the row's artifacts (the row's log keeps its last lines): the run, the lifted source, the compiled
+    # kernel's listing; here its differing bytes and the compiled atomics, address-space tests and branches.
+    "$HOME/cuda/bin/cuobjdump" -sass "$d/$arch.cubin" > "$ga/lifted.sass" 2>&1 || true
+    [ -z "${ARMADA_ARTIFACTS:-}" ] || cp "$ga/run.txt" "$d/lifted.cu" "$ga/lifted.sass" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
+    grep -E -o '/\*[0-9a-f]{4}\*/ +[^;]*(QSPC|ATOM|RED|CAS|BRA|BSSY|BSYNC|YIELD)[^;]*;' "$ga/lifted.sass" | head -40
+    grep 'differs at\|bytes differing' "$ga/run.txt"
     exit 1; }
   echo "lift-run: $spec bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
 done
