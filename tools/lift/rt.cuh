@@ -1282,6 +1282,22 @@ __device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint3
   return need;
 }
 
+// `bsync` in chunks: 0 (park: lift.py's print_chunked) as soon as a lane it waits for is not in the current chunk's
+// call (`in`), which cannot run until the call returns; else as `bsync`.
+__device__ inline uint32_t bsyncIn(uint32_t* bar, uint32_t m, const volatile uint32_t* live, uint32_t lane,
+                                   const uint32_t* inw) {
+  atomicOr(&bar[0], 1u << lane);
+  uint32_t need;
+  for (unsigned ns = 8;; ns = min(2 * ns, 256u)) {
+    need = m & *live & ~*(volatile uint32_t*)&bar[1];
+    if (need & ~*(const volatile uint32_t*)inw) return 0u;
+    if ((*(volatile uint32_t*)&bar[0] & need) == need) break;
+    __nanosleep(ns);
+  }
+  __syncwarp(need);
+  return need;
+}
+
 // `.SAT` on a binary32 result (`NV.Num.satUnit`): NaN and negatives (-0 too) to +0, above one to one.
 __device__ __forceinline__ uint32_t sat32(uint32_t u) {
   if ((u & 0x7fffffffu) > 0x7f800000u || (u >> 31)) return 0u;
@@ -2717,7 +2733,11 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 
 #define EPILOGUE return;
 // A thread's exit; the warp's last lane out takes the warp out of the live warps (`warpExit`).
-#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx, cgaArrived ? cgaPhase : 0xffffffffu); return; }
+// In chunks (lift.py's print_chunked) a lane leaving a chunk's call takes itself out of the call's lanes; else nothing.
+#ifndef LIFT_LEAVE
+#define LIFT_LEAVE
+#endif
+#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx, cgaArrived ? cgaPhase : 0xffffffffu); LIFT_LEAVE return; }
 
 // Uniform registers and predicates: each thread's own copy, written by every executing lane with
 // the same value (a lane that does not execute a uniform write keeps its old value).
