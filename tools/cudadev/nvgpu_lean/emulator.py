@@ -81,6 +81,9 @@ class Emulator:
         env = dict(os.environ, NVGPU_LEAN_GPU=self.part)
         # The program's environment is the emulated device's (env.sh), not this process's platform.
         env.pop("JAX_PLATFORMS", None)
+        # The host's GPUs kept for the accelerated mode's harness (harness.h's `hostVisible`) before they go.
+        if "CUDA_VISIBLE_DEVICES" in env:
+            env.setdefault("NVGPU_LEAN_HOST_DEVICES", env["CUDA_VISIBLE_DEVICES"])
         env.pop("CUDA_VISIBLE_DEVICES", None)
         # env.sh finds its bundle as ./nvgpu-lean where its shell names no file of its own (sh's `.`).
         bundle = os.path.dirname(PYTHON)
