@@ -501,11 +501,10 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
       char byPtx[700];
       snprintf(byPtx, sizeof byPtx, "%s/accel/cubins/ptx-%016llx.cubin", cacheDir, (unsigned long long)p);
       if (stat(byPtx, &st) != 0) {
-        // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same.
-        // A first build's two caps, each on its own: its time (NVGPU_LEAN_ACCEL_FIRST_SECONDS) and its memory
-        // (NVGPU_LEAN_ACCEL_FIRST_KB), either 0 for none.
-        // The caps watch the assembly itself (`runCapped`: nvcc and the ptxas it runs, their resident memory read
-        // here), so what stopped it is known, not read from ptxas's words.
+        // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same. A
+        // first build's two caps, each on its own (either 0 for none): its time (NVGPU_LEAN_ACCEL_FIRST_SECONDS) and
+        // its memory (NVGPU_LEAN_ACCEL_FIRST_KB), watched on the assembly itself (`runCapped`: nvcc and the ptxas it
+        // runs), so what stopped it is known, not read from ptxas's words.
         const int first = attempt == 0 && !optimized;
         const int timed = first && limit > 0;
         const unsigned long kb = first ? firstKB() : 0;
