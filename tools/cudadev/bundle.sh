@@ -56,7 +56,10 @@ export PYTHONPATH="$here/python${PYTHONPATH:+:$PYTHONPATH}"
 export NVGPU_LEAN_GPU="${NVGPU_LEAN_GPU:-h100x2}"
 # The host's GPUs as the process starts, kept before a program names its emulated devices in CUDA_VISIBLE_DEVICES: the
 # accelerated mode's harness runs on one of these (harness.h's `hostVisible`).
-export NVGPU_LEAN_HOST_DEVICES="${NVGPU_LEAN_HOST_DEVICES-${CUDA_VISIBLE_DEVICES-}}"
+# Set only where the variable is (an empty one allows no GPU, an unset one every GPU).
+if [ -z "${NVGPU_LEAN_HOST_DEVICES+x}" ] && [ -n "${CUDA_VISIBLE_DEVICES+x}" ]; then
+  export NVGPU_LEAN_HOST_DEVICES="$CUDA_VISIBLE_DEVICES"
+fi
 export JAX_SKIP_CUDA_CONSTRAINTS_CHECK=1  # JAX checks its CUDA libraries' versions; the bundle's libcupti is no NVIDIA release
 # The device's memory is the host's, taken as written: XLA's default of taking most of it at the start
 # (and its collectives' pool beside) asks for more than a B200's 180 GB and fails.

@@ -114,9 +114,11 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
 // length: a host allowing 3,5 runs rank 1's harness on 5), by a GPU's UUID that GPU.
 static void hostVisible(char *env, size_t size) {
   const char *host = getenv("NVGPU_LEAN_HOST_DEVICES"), *v = getenv("CUDA_VISIBLE_DEVICES");
-  const int hostSet = host && *host && !strchr(host, '\'');
-  snprintf(env, size, hostSet ? "CUDA_VISIBLE_DEVICES='%s'" : "-u CUDA_VISIBLE_DEVICES", hostSet ? host : "");
-  if (!v || (host && !strcmp(v, host))) return;
+  if (host && strchr(host, '\'')) host = NULL;
+  snprintf(env, size, host ? "CUDA_VISIBLE_DEVICES='%s'" : "-u CUDA_VISIBLE_DEVICES", host ? host : "");
+  // A host that allows no GPU (an empty list) allows the harness none.
+  if (!v || (host && (!*host || !strcmp(v, host)))) return;
+  const int hostSet = host != NULL;
   char first[128];
   snprintf(first, sizeof first, "%.*s", (int)strcspn(v, ","), v);
   if (!strncmp(first, "GPU-", 4) || !strncmp(first, "MIG-", 4)) {
