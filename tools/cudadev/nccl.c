@@ -396,9 +396,16 @@ static void shareLeave(Clique *c, int rank);
 
 // The context failed (`nvgpuLeanOnFailure`): every clique of this process aborted, its peers told. Its host work,
 // a collective's included, is skipped from here (in a graph's replay too), and its peers would wait for it for ever.
+// Latched under cliqueLock: a clique made after it starts aborted (`cliqueOf`).
+static int contextFailed;
 static void cliquesFail(CUresult r) {
+  // The list's head read with the failure latched, then each clique's lock taken with cliqueLock let go (a split holds
+  // its parent's lock while it makes a clique): cliques are only ever added at the head, and never freed.
   pthread_mutex_lock(&cliqueLock);
-  for (Clique *c = cliques; c; c = c->next) {
+  contextFailed = 1;
+  Clique *head = cliques;
+  pthread_mutex_unlock(&cliqueLock);
+  for (Clique *c = head; c; c = c->next) {
     pthread_mutex_lock(&c->lock);
     c->aborted = 1;
     pthread_cond_broadcast(&c->changed);
@@ -406,7 +413,6 @@ static void cliquesFail(CUresult r) {
     pthread_mutex_unlock(&c->lock);
     if (!local) shareAbort(c);
   }
-  pthread_mutex_unlock(&cliqueLock);
   fprintf(stderr, "nvgpu-lean NCCL: the context failed (%d); every communicator's clique aborted\n", (int)r);
 }
 
@@ -430,6 +436,7 @@ static Clique *cliqueOf(const ncclUniqueId *id, int nranks) {
     snprintf(c->dir, sizeof c->dir, "%s/nvgpu-lean-nccl-%016llx-%d", shareBase(), (unsigned long long)idDigest(id), nranks);
     pthread_mutex_init(&c->lock, NULL);
     pthread_cond_init(&c->changed, NULL);
+    c->aborted = contextFailed;  // its process's context failed already: its peers told as it registers
     c->next = cliques;
     cliques = c;
   }
@@ -706,6 +713,7 @@ static void shareAbort(Clique *c) {
 // could not be written: the clique aborted, so no peer waits for it.
 static int shareRegister(Clique *c, int rank) {
   mkdir(c->dir, 0700);
+  if (__atomic_load_n(&c->aborted, __ATOMIC_ACQUIRE)) shareAbort(c);
   char path[700], pid[32];
   snprintf(path, sizeof path, "%s/rank-%d", c->dir, rank);
   const int n = snprintf(pid, sizeof pid, "%d\n", (int)getpid());
