@@ -704,15 +704,18 @@ static void accelPrebuildOne(CUfunction g, unsigned threads, int jobs) {
                                                  lean_mk_string(""), 1, lean_io_mk_world()));
   const int exported = msg && lean_string_size(msg) == 1;
   if (msg) lean_dec(msg);
+  if (!exported) {
+    accelRemove(dir);
+    return;
+  }
   struct stat st;
-  const uint64_t kh = exported ? accelKernelDigest(gcur, kid, dir) : 0;
-  const uint64_t h =
-      exported ? accelCubinPaths(kh, threads, lift, accelOptimized(), kdir, sizeof kdir, cubin, sizeof cubin) : 0;
+  const uint64_t kh = accelKernelDigest(gcur, kid, dir);
+  const uint64_t h = accelCubinPaths(kh, threads, lift, accelOptimized(), kdir, sizeof kdir, cubin, sizeof cubin);
   snprintf(path, sizeof path, "%s/failed", kdir);
   char built[700];
-  const int warm = exported && accelBuiltCubin(kh, threads, lift, accelOptimized(), built, sizeof built, NULL);
+  const int warm = accelBuiltCubin(kh, threads, lift, accelOptimized(), built, sizeof built, NULL);
   pthread_mutex_lock(&buildLock);
-  if (!exported || warm || stat(path, &st) == 0 || buildFind(h)) {
+  if (warm || stat(path, &st) == 0 || buildFind(h)) {
     pthread_mutex_unlock(&buildLock);
     accelRemove(dir);
     return;
