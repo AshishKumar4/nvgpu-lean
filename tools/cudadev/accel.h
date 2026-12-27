@@ -79,35 +79,57 @@ static int accelRun(const char *what, const char *cmd, const char *log) {  // `w
 // `argv` run with its output to `log`, stopped (SIGKILL) once it has run `limitS` seconds (0: no limit) or its resident memory
 // passes `kb` KiB (0: no limit), as this process watches it: 1 if it exited 0; `*why` 1 where stopped for its time, 2
 // for its memory, else 0. What stopped it is this process's own reading, not the program's words for it.
-static int runCapped(char *const argv[], const char *log, int limitS, unsigned long kb, int *why) {
+// The resident memory of process `pid` and its descendants, in KiB (/proc's VmRSS of each, the children each thread
+// started): nvcc's and the ptxas it runs.
+static unsigned long treeRss(pid_t pid, int depth) {
+  char path[96], line[128];
+  unsigned long rss = 0;
+  snprintf(path, sizeof path, "/proc/%d/status", (int)pid);
+  FILE *f = fopen(path, "r");
+  while (f && fgets(line, sizeof line, f))
+    if (sscanf(line, "VmRSS: %lu kB", &rss) == 1) break;
+  if (f) fclose(f);
+  if (depth > 8) return rss;
+  snprintf(path, sizeof path, "/proc/%d/task", (int)pid);
+  DIR *tasks = opendir(path);
+  for (struct dirent *t; tasks && (t = readdir(tasks));) {
+    if (t->d_name[0] == '.') continue;
+    char kids[160];
+    snprintf(kids, sizeof kids, "/proc/%d/task/%s/children", (int)pid, t->d_name);
+    FILE *k = fopen(kids, "r");
+    int child;
+    while (k && fscanf(k, "%d", &child) == 1) rss += treeRss((pid_t)child, depth + 1);
+    if (k) fclose(k);
+  }
+  if (tasks) closedir(tasks);
+  return rss;
+}
+
+// The shell command `cmd` run with its output to `log`, in a process group of its own, stopped (SIGKILL to the group)
+// once it has run `limitS` seconds (0: no limit) or its processes' resident memory passes `kb` KiB (0: no limit), as
+// this process watches them: 1 if it exited 0; `*why` 1 where stopped for its time, 2 for its memory, else 0. What
+// stopped it is this process's own reading, not the program's words for it.
+static int runCapped(const char *cmd, const char *log, int limitS, unsigned long kb, int *why) {
   *why = 0;
   const pid_t pid = fork();
   if (pid < 0) return 0;
   if (pid == 0) {
+    setpgid(0, 0);
     const int fd = open(log, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (fd >= 0) dup2(fd, 1), dup2(fd, 2), close(fd);
-    execvp(argv[0], argv);
+    execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
     _exit(127);
   }
+  setpgid(pid, pid);
   const double t0 = seconds();
-  char status[64];
-  snprintf(status, sizeof status, "/proc/%d/status", (int)pid);
   for (;;) {
     int st = 0;
     const pid_t r = waitpid(pid, &st, WNOHANG);
     if (r == pid) return *why == 0 && WIFEXITED(st) && WEXITSTATUS(st) == 0;
     if (r < 0) return 0;
     if (!*why && limitS > 0 && seconds() - t0 >= limitS) *why = 1;
-    if (!*why && kb) {
-      FILE *f = fopen(status, "r");
-      char line[128];
-      unsigned long rss = 0;
-      while (f && fgets(line, sizeof line, f))
-        if (sscanf(line, "VmRSS: %lu kB", &rss) == 1) break;
-      if (f) fclose(f);
-      if (rss > kb) *why = 2;
-    }
-    if (*why) kill(pid, SIGKILL);
+    if (!*why && kb && treeRss(pid, 0) > kb) *why = 2;
+    if (*why) kill(-pid, SIGKILL);
     usleep(50000);
   }
 }
@@ -319,13 +341,20 @@ static unsigned long long cgroupMemory(void) {
 static unsigned long firstKB(void) {
   const char *v = getenv("NVGPU_LEAN_ACCEL_FIRST_KB");
   if (v) return strtoul(v, NULL, 10);
-  unsigned long long total = cgroupMemory();
-  FILE *f;
-  if (!total && (f = fopen("/proc/meminfo", "r"))) {
+  // The least of the machine's memory, the cgroup's limit and the budget a scheduler gives the process
+  // (NVGPU_LEAN_MEMORY_BYTES: a fleet task's reservation, whose scope's cgroup sets no limit).
+  unsigned long long total = 0;
+  FILE *f = fopen("/proc/meminfo", "r");
+  if (f) {
     unsigned long long kb = 0;
     if (fscanf(f, "MemTotal: %llu kB", &kb) == 1) total = kb * 1024;
     fclose(f);
   }
+  const unsigned long long cg = cgroupMemory();
+  if (cg && (!total || cg < total)) total = cg;
+  const char *reserved = getenv("NVGPU_LEAN_MEMORY_BYTES");
+  const unsigned long long rb = reserved ? strtoull(reserved, NULL, 10) : 0;
+  if (rb && (!total || rb < total)) total = rb;
   const int jobs = accelJobs() > 0 ? accelJobs() : 0;
   return (unsigned long)(total / 1024 / (unsigned long long)(jobs + 1));
 }
@@ -352,7 +381,8 @@ static uint64_t accelCubinPaths(uint64_t kh, unsigned threads, const char *lift,
 // `cubin`; a failure noted unless `quiet` (a background build's: its launch, if one comes, builds again
 // and says why).
 static int accelBuild(const char *name, const char *dir, const char *lifted, unsigned threads, int optimized,
-                      const char *kdir, const char *cubin, int quiet) {
+                      uint64_t kh, const char *kdir, const char *cubin, char *out, size_t outSize, int quiet) {
+  if (out && out != cubin) snprintf(out, outSize, "%s", cubin);
   const char *lift = getenv("NVGPU_LEAN_LIFT");
   const char *nvcc = getenv("NVGPU_LEAN_ACCEL_NVCC") ? getenv("NVGPU_LEAN_ACCEL_NVCC") : "nvcc";
   const char *flags = getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") ? getenv("NVGPU_LEAN_ACCEL_NVCC_FLAGS") : "";
@@ -416,9 +446,9 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     char kept[700];
     struct stat st;
     snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c);
-    // A first build's ptxas stopped at a cap: the kernel built optimized, that compile kept under its own key
-    // (`kept` again from the optimizers' flags), and the launch's key marked as holding it (`lifted.cubin.optimized`,
-    // so its optimized build is not queued again). NVGPU_LEAN_ACCEL_OPTIMIZE=0 (never) refuses the kernel instead.
+    // A first build's assembly stopped at a cap: the kernel built optimized, that compile kept under its own key
+    // (`kept` again from the optimizers' flags) and published under the optimized build's launch key alone, whose
+    // path is `out`. NVGPU_LEAN_ACCEL_OPTIMIZE=0 (never) refuses the kernel instead.
     const char *never = getenv("NVGPU_LEAN_ACCEL_OPTIMIZE");
     const int neverOptimize = never && !strcmp(never, "0");
     int fellBack = 0;
@@ -446,31 +476,27 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
         // Keyed by ptxas's level too: NVVM optimizing a first build and a rebuild alike, their PTX is the same.
         // A first build's two caps, each on its own: its time (NVGPU_LEAN_ACCEL_FIRST_SECONDS) and its memory
         // (NVGPU_LEAN_ACCEL_FIRST_KB), either 0 for none.
-        // The caps watch ptxas itself (`runCapped`: run directly, as nvcc runs it for -cubin, its resident memory
-        // read here), so what stopped it is known, not read from its words; NVGPU_LEAN_ACCEL_NVCC_FLAGS, which are
-        // nvcc's, keep the uncapped nvcc assembly.
-        const int first = attempt == 0 && !optimized && !flags[0];
+        // The caps watch the assembly itself (`runCapped`: nvcc and the ptxas it runs, their resident memory read
+        // here), so what stopped it is known, not read from ptxas's words.
+        const int first = attempt == 0 && !optimized;
         const int timed = first && limit > 0;
         const unsigned long kb = first ? firstKB() : 0;
         const int capped = timed || kb > 0;
         snprintf(what, sizeof what, "assembling lifted kernel %s", name);
+        snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
+                 nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
         int assembled, why = 0;
         tAt = seconds();
         if (capped) {
-          char ptxas[700], arch[64], out[760], in[760];
-          const char *slash = strrchr(nvcc, '/');
-          if (slash) snprintf(ptxas, sizeof ptxas, "%.*s/ptxas", (int)(slash - nvcc), nvcc);
-          else snprintf(ptxas, sizeof ptxas, "ptxas");
-          snprintf(arch, sizeof arch, "-arch=%s", accelArch());
-          snprintf(out, sizeof out, "%s/ptx.cubin", work);
-          snprintf(in, sizeof in, "%s/lifted.ptx", work);
-          char *argv[] = {ptxas, arch, (char *)"-m64", (char *)"-O0", (char *)"--fmad=false", (char *)"-o", out, in, NULL};
-          assembled = runCapped(argv, log, timed ? limit : 0, kb, &why) && rename(out, byPtx) == 0;
-        } else {
-          snprintf(cmd, sizeof cmd, "'%s' -arch=%s -fmad=false %s %s -cubin -o '%s/ptx.cubin' '%s/lifted.ptx' && mv '%s/ptx.cubin' '%s'",
-                   nvcc, accelArch(), asmOpt, flags, work, work, work, byPtx);
-          assembled = accelRun(quiet ? NULL : what, cmd, log);
-        }
+          assembled = runCapped(cmd, log, timed ? limit : 0, kb, &why);
+          if (!assembled && !why && !quiet) {  // noted as accelRun would have: the log's end
+            size_t n = 0;
+            char *o = slurp(log, &n);
+            const size_t from = n > 600 ? n - 600 : 0;
+            note("%s failed: %.*s", what, (int)(n - from), o ? o + from : "");
+            free(o);
+          }
+        } else assembled = accelRun(quiet ? NULL : what, cmd, log);
         tPtxas += seconds() - tAt;
         if (!assembled && why) {
           char past[96];
@@ -495,29 +521,25 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
           snprintf(kept, sizeof kept, "%s/accel/cubins/%016llx.cubin", cacheDir, (unsigned long long)c2);
           continue;
         }
-        if (!assembled) {
-          if (capped && !quiet) {  // noted here, as accelRun would have: the log's end
-            size_t n = 0;
-            char *out = slurp(log, &n);
-            const size_t from = n > 600 ? n - 600 : 0;
-            note("%s failed: %.*s", what, (int)(n - from), out ? out + from : "");
-            free(out);
-          }
-          goto done;
-        }
+        if (!assembled) goto done;
       }
       snprintf(cmd, sizeof cmd, "cp '%s' '%s/kept.cubin' && mv '%s/kept.cubin' '%s'", byPtx, work, work, kept);
       if (system(cmd) != 0) goto done;
     }
-    // The launch's key names the kept compile (a copy: the cache's directories are removed whole), marked where it is
-    // the optimized one.
-    snprintf(cmd, sizeof cmd, "cp '%s' '%s/lifted.cubin' && mv '%s/lifted.cubin' '%s'", kept, work, work, cubin);
-    ok = system(cmd) == 0;
-    if (ok && fellBack) {
-      snprintf(path, sizeof path, "%s.optimized", cubin);
-      FILE *mark = fopen(path, "w");
-      if (mark) fclose(mark);
+    // The launch's key names the kept compile (a copy: the cache's directories are removed whole). A fallback's
+    // optimized compile goes to the optimized build's key alone (`accelCubinPaths`, optimized), whose path the caller
+    // takes (`out`): the first build's key never holds it, and a process that will not optimize never reads it.
+    char okdir[600], ocubin[700];
+    const char *to = cubin;
+    if (fellBack) {
+      accelCubinPaths(kh, threads, lift, 1, okdir, sizeof okdir, ocubin, sizeof ocubin);
+      snprintf(cmd, sizeof cmd, "mkdir -p '%s'", okdir);
+      if (system(cmd) != 0) goto done;
+      to = ocubin;
     }
+    snprintf(cmd, sizeof cmd, "cp '%s' '%s/lifted.cubin' && mv '%s/lifted.cubin' '%s'", kept, work, work, to);
+    ok = system(cmd) == 0;
+    if (ok && out && out != to) snprintf(out, outSize, "%s", to);
   }
 done:
   if (getenv("NVGPU_LEAN_VERBOSE"))
@@ -582,7 +604,7 @@ static void *buildWorker(void *arg) {
     pthread_mutex_unlock(&buildLock);
     char kdir[600], cubin[700];
     accelCubinPaths(b->kh, b->threads, lift, b->optimized, kdir, sizeof kdir, cubin, sizeof cubin);
-    accelBuild(b->name, b->dir, b->lifted, b->threads, b->optimized, kdir, cubin, 1);
+    accelBuild(b->name, b->dir, b->lifted, b->threads, b->optimized, b->kh, kdir, cubin, NULL, 0, 1);
     pthread_mutex_lock(&buildLock);
     if (b->lifted) tierDone++;
     buildDone(b);
@@ -713,8 +735,8 @@ static void accelPrebuildGraph(CUgraph g) {
   }
 }
 
-static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, const char *kdir,
-                          const char *cubin);
+static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, uint64_t kh,
+                          const char *kdir, char *cubin, size_t cubinSize);
 
 // An -O0 kernel's launch counted (the lock held): at the `accelTier`-th, its optimized build queued from its
 // lifted source (keyed by its -O0 key with the top bit flipped, apart from that build's own); its
@@ -765,6 +787,7 @@ static int accelCubin(const char *name, const char *dir, int kid, unsigned threa
   struct stat st;
   int optimized = accelOptimized(), ok = 0;
   uint64_t h = 0;
+  char firstCubin[700] = "";
   if (tier) {
     // Its optimized build, where one is there.
     accelCubinPaths(kh, threads, lift, 1, kdir, sizeof kdir, cubin, cubinSize);
@@ -774,6 +797,7 @@ static int accelCubin(const char *name, const char *dir, int kid, unsigned threa
     h = accelCubinPaths(kh, threads, lift, optimized, kdir, sizeof kdir, cubin, cubinSize);
     ok = stat(cubin, &st) == 0;
   }
+  snprintf(firstCubin, sizeof firstCubin, "%s", cubin);
   if (!ok) {
     // Built with the device lock (`lock`, which every caller holds) let go: the lift and compile read
     // only the launch's own directory, and meanwhile the other streams and devices launch, copy and
@@ -781,15 +805,14 @@ static int accelCubin(const char *name, const char *dir, int kid, unsigned threa
     // through their compiles (a frontier fit: 960 builds, one at a time, the NCCL workers waiting).
     const uint64_t t0 = nvgpuProfNow();
     pthread_mutex_unlock(&lock);
-    ok = accelCubinMake(name, dir, threads, h, kdir, cubin);
+    ok = accelCubinMake(name, dir, threads, h, kh, kdir, cubin, cubinSize);
     pthread_mutex_lock(&lock);
     profBuilt += nvgpuProfNow() - t0;
   }
   if (!ok) return 0;
-  // A first build its cap sent to the optimizers (`accelBuild`) holds the optimized cubin: no optimized build queued.
-  char mark[760];
-  snprintf(mark, sizeof mark, "%s.optimized", cubin);
-  if (stat(mark, &st) == 0) optimized = 1;
+  // A first build its cap sent to the optimizers (`accelBuild`) names the optimized build's cubin: no optimized build
+  // queued for it.
+  if (strcmp(cubin, firstCubin) != 0) optimized = 1;
   pthread_mutex_lock(&buildLock);
   KernelCubin **at = kernelCubinAt(gcur, kid, threads);
   if (!*at && (*at = calloc(1, sizeof **at))) {
@@ -804,8 +827,8 @@ static int accelCubin(const char *name, const char *dir, int kid, unsigned threa
 }
 
 // `accelCubin`'s kernel not built yet: built here, or waited for where a background build has it.
-static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, const char *kdir,
-                          const char *cubin) {
+static int accelCubinMake(const char *name, const char *dir, unsigned threads, uint64_t h, uint64_t kh,
+                          const char *kdir, char *cubin, size_t cubinSize) {
   struct stat st;
   // A kernel this key failed to lift before fails again at once (the build is a function of the key):
   // its build.log says why. Each launch of an unliftable kernel retried the whole build.
@@ -849,7 +872,7 @@ static int accelCubinMake(const char *name, const char *dir, unsigned threads, u
     buildsEnd = &b->next;
   }
   pthread_mutex_unlock(&buildLock);
-  const int ok = accelBuild(name, dir, NULL, threads, accelOptimized(), kdir, cubin, 0);
+  const int ok = accelBuild(name, dir, NULL, threads, accelOptimized(), kh, kdir, cubin, cubin, cubinSize, 0);
   if (b) {
     pthread_mutex_lock(&buildLock);
     buildDone(b);

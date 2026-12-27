@@ -971,11 +971,22 @@ static void profCopy(const Op *o, uint32_t corr, uint64_t began) {
   h->copy(&c);
 }
 
+// The stall report's clock (workLock held): operations queued or running (`busyOps`), and when the work last moved
+// (`workSince`): an operation finished, or work arrived with none before it.
+static uint64_t busyOps;
+static double workSince;
+static double wallNow(void);
+static void busyAdd(int d) {
+  if (d > 0 && busyOps == 0) workSince = wallNow();
+  busyOps += (uint64_t)(int64_t)d;
+}
+
 // Work done: the device's failure kept, every waiter told.
 static void finished(CUresult r) {
   pthread_mutex_lock(&workLock);
   if (r != CUDA_SUCCESS && !sticky) sticky = r;
   epoch++;
+  workSince = wallNow();
   pthread_cond_broadcast(&workCv);
   pthread_mutex_unlock(&workLock);
 }
@@ -1033,23 +1044,17 @@ static void *stallWatch(void *arg) {
   const char *v = getenv("NVGPU_LEAN_STALL_SECONDS");
   const double limit = v ? atof(v) : 300;
   if (limit <= 0) return NULL;
-  uint64_t seen = ~0ull;
-  double since = wallNow();
-  int told = 0;
+  double toldFor = -1;
   for (;;) {
     sleep(limit < 60 ? 1 : 15);
     pthread_mutex_lock(&workLock);
     const double now = wallNow();
-    if (epoch != seen) seen = epoch, since = now, told = 0;
-    int waiting = 0;
-    for (struct CUstream_st *s = streams; s && !waiting; s = s->nextStream) waiting = s->head != NULL;
-    for (int i = 0; i < RUNNING_MAX && !waiting; i++) waiting = running[i].o != NULL;
-    // Idle time is no stall: the clock starts again from the first work after it.
-    if (!waiting) since = now, told = 0;
+    // Since the work last moved (`busyAdd`, `finished`, `runSubmitted`): idle time before it counts for nothing.
+    const double since = workSince;
     int report = 0;
-    if (waiting && !told && now - since >= limit) {
+    if (busyOps > 0 && now - since >= limit && toldFor != since) {
       report = 1;
-      told = 1;
+      toldFor = since;
       fprintf(stderr, "nvgpu-lean: no stream operation has finished in %.0f s; what is waiting:\n", now - since);
       for (int i = 0; i < RUNNING_MAX; i++)
         if (running[i].o) {
@@ -1124,6 +1129,7 @@ static CUresult runSubmitted(Op *o) {
   o->completion->done = 1;
   if (o->profCounted) profPending--;
   epoch++;
+  workSince = wallNow();
   pthread_cond_broadcast(&workCv);
   pthread_mutex_unlock(&workLock);
   return r;
@@ -1143,6 +1149,7 @@ static void *streamThread(void *arg) {
     s->head = o->next;
     if (!s->head) s->tail = NULL;
     s->running = 0;
+    busyAdd(-1);
     pthread_cond_broadcast(&workCv);
     pthread_mutex_unlock(&workLock);
     opFree(o);
@@ -1195,8 +1202,12 @@ static CUresult submit(CUstream s, Op *o) {
   if (o->kind == OP_WAIT) o->seq = o->ev->recorded;
   if (o->kind == OP_GRAPH) armLaunch(o);
   if (isLegacy(s)) {
+    busyAdd(1);
     pthread_mutex_unlock(&workLock);
     CUresult r = runSubmitted(o);
+    pthread_mutex_lock(&workLock);
+    busyAdd(-1);
+    pthread_mutex_unlock(&workLock);
     opFree(o);
     return r;
   }
@@ -1204,6 +1215,7 @@ static CUresult submit(CUstream s, Op *o) {
   if (s->tail) s->tail->next = o;
   else s->head = o;
   s->tail = o;
+  busyAdd(1);
   if (!s->started) {
     s->started = 1;
     pthread_create(&s->thread, NULL, streamThread, s);
