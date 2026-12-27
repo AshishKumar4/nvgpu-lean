@@ -412,6 +412,29 @@ def genericAtomicShared : Kernel :=
     ins 0x80 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0x90 "EXIT" #[] #[] (ctrl 5)] }
 
+/-- `out[t] = 16` and `out[32] = 16`: one `ATOM.E.ADD` adds 1 from every lane of a warp, its first sixteen lanes to the
+shared word at 0x40 by its generic address and the rest to the global word `out[32]`: lanes into shared and global
+memory at once are one request, as a generic load's are; then each lane stores the shared word. -/
+def genericAtomicMixed : Kernel :=
+  let sh (i : Nat) : Operand := .mem (some ⟨.r, i⟩) false none none 0
+  let pr (i : Nat) : Operand := .reg ⟨.p, i⟩
+  { name := "atommixed", regs := 16, sharedBytes := 4096, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "S2R" #[] #[r 9, .name "SR_SWINHI"] (ctrl 1 (some 2)),
+    ins 0x30 "IADD3" #[] #[r 8, .reg Reg.RZ, .imm 0x40, .reg Reg.RZ] (ctrl 1),
+    ins 0x40 "IADD3" #[] #[r 12, .reg Reg.RZ, .imm 0x40, .reg Reg.RZ] (ctrl 1),
+    ins 0x50 "IADD3" #[] #[r 10, .reg Reg.RZ, .imm 32, .reg Reg.RZ] (ctrl 1),
+    ins 0x60 "IADD3" #[] #[r 6, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4 none 0b111),
+    ins 0x70 "ISETP" #["GE", "U32", "AND"] #[pr 0, .reg Reg.PT, r 0, .imm 16, .reg Reg.PT] (ctrl 4),
+    { (ins 0x80 "IMAD" #["WIDE", "U32"] #[r 8, r 10, .imm 4, r 4] (ctrl 4)) with guard := some (⟨.p, 0⟩, false) },
+    ins 0x90 "ATOM" #["E", "ADD", "STRONG", "GPU"] #[.reg ⟨.p, 7⟩, r 11, .mem (some ⟨.r, 8⟩) true none none 0, r 6]
+      (ctrl 1 (some 3)),
+    ins 0xa0 "LDS" #[] #[r 3, sh 12] (ctrl 1 (some 4) 0b1000),
+    ins 0xb0 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10000),
+    ins 0xc0 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
+    ins 0xd0 "EXIT" #[] #[] (ctrl 5)] }
+
 /-- `out[t] = 100 + t`: lane `t` stores `100 + t` to shared memory at `128 t` with an `STS` that
 reads its address on a read counter, and the next instruction, a `SHFL`, overwrites the address
 register without waiting on it: the shuffle leaves the MIO after the store, so the store reads its
@@ -648,6 +671,10 @@ def checkTiming : IO (List String) := do
   | .ok (bs, c) =>
     out := out ++ compare "writes landing in one cycle" bs[0]! ((List.range n).map fun t => (t, 100 + t))
     if c.hazards != 0 then out := out ++ [s!"writes landing in one cycle: {c.hazards} hazards"]
+  match ← run genericAtomicMixed 1 32 [Array.replicate 33 0] with
+  | .error e => out := out ++ [s!"a generic atomic on shared and global memory at once: {e}"]
+  | .ok bs => out := out ++ compare "a generic atomic on shared and global memory at once" bs[0]!
+      ((List.range 33).map fun t => (t, 16))
   match ← run genericAtomicShared 1 32 [Array.replicate 32 0] with
   | .error e => out := out ++ [s!"a generic atomic on shared memory: {e}"]
   | .ok bs => out := out ++ compare "a generic atomic on shared memory" bs[0]! ((List.range 32).map fun t => (t, 32))

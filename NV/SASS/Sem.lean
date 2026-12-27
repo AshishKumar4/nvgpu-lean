@@ -1244,8 +1244,8 @@ def decodeMem (d : Dec) : Option Run :=
     let sp := if i.opcode == "ATOMS" then Space.shared else .global
     -- `ATOM`/`RED` (`ATOM.E.op`, sm_80's `RED.E.op`) take a generic address: each lane's resolved through the
     -- windows at issue (`genericTarget`), as `LD`'s, so an atomic by a pointer to shared memory (`atomicAnd(p, m)`
-    -- where the compiler cannot see `p` is shared's) is one on the CTA's shared memory. The lanes in one space,
-    -- shared or global; others are not modelled.
+    -- where the compiler cannot see `p` is shared's) is one on the CTA's shared memory; lanes into shared and global
+    -- memory at once are one request, as `LD`'s. Other spaces are not modelled.
     let generic := i.opcode == "ATOM" || i.opcode == "RED"
     -- The address is the first memory operand: `ATOMS.CAST.SPIN P1, [R8], R2, R3` (sm_120a)
     -- has a predicate destination where sm_90a's form has a register.
@@ -1297,17 +1297,26 @@ def decodeMem (d : Dec) : Option Run :=
       if !generic then .mem (req x.on) (x.fin x.w) wb else
       let at_ (w' : View) (l : Nat) : Option (Space × UInt64) :=
         if Warp.laneOn x.on l then (addr w' l a).map (genericTarget x.env d.k.sm) else none
-      match (List.range 32).filterMap (at_ x.v) with
+      -- As `LD`/`ST`'s: lanes into the CTA's shared memory and global memory are one request, its shared lanes the
+      -- request's `sharedPart`.
+      let targets := (List.range 32).filterMap (at_ x.v)
+      let others := targets.filter (·.1 != .shared)
+      match targets with
       | [] => .next (x.fin x.w)
-      | (s0, _) :: rest =>
-        if rest.any (·.1 != s0) || !(s0 == .global || s0 == .shared) then
-          .fault s!"{i.full} at {i.pc}: a generic atomic's lanes address shared and global memory together, or another space (not modelled)"
+      | (sp0, _) :: _ =>
+        let sp := (others.head?.map (·.1)).getD sp0
+        if others.any (·.1 != sp) || !(sp == .global || sp == .shared) then
+          .fault s!"{i.full} at {i.pc}: a generic atomic's lanes address a space other than shared and global memory (not modelled)"
         else
+          let mixed := sp != .shared && targets.any (·.1 == .shared)
           .mem (fun w' => { req x.on w' with
-            space := s0, scope := strong.getD (if s0 == .global then .gpu else .cta),
+            space := sp, scope := strong.getD (if sp == .global then .gpu else .cta),
             addrs := (List.range 32).toArray.map fun l => match at_ w' l with
-              | some (s, b) => if s == s0 then some b else none
-              | none => none })
+              | some (s, b) => if s == sp then some b else none
+              | none => none,
+            sharedPart := if !mixed then #[] else (List.range 32).toArray.map fun l => match at_ w' l with
+              | some (.shared, b) => some b
+              | _ => none })
             (x.fin x.w) wb
   | "LDC" | "ULDC" | "LDCU" =>
     -- Constant reads are register results: `LDC` releases a counter like a load, and so does

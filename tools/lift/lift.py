@@ -1118,13 +1118,16 @@ def f_hfma2(i):
     return wr(o[0], f"{back}({f}({args}))")
 
 
-@form("ATOMG", "ATOMS", "RED", "REDG")
+@form("ATOMG", "ATOMS", "RED", "REDG", "ATOM")
 def f_atom(i):
     # `ATOMG.E.op[.type][.STRONG.scope] [Pd,] Rd, [addr], Rb[, Rc]`, `REDG.E.op[.type] [addr], Rb`:
-    # each executing thread's atomic, as the memory system performs it per lane.
+    # each executing thread's atomic, as the memory system performs it per lane. `ATOM`/`RED` (sm_80's `RED.E.op`)
+    # take a generic address, each lane's resolved through the windows (`GEN`, Sem's `genericTarget`).
     ops = i["ops"]
     mods = i["mods"]
     red = i["op"].startswith("RED")
+    generic = i["op"] in ("ATOM", "RED")
+    space = (lambda a: f"GEN({a})") if generic else (lambda a: f"G({a})")
     a0 = next(k for k, x in enumerate(ops) if x["k"] in ("mem", "scaled"))
     if i["op"] == "ATOMS" and "CAST" in mods and "SPIN" in mods and "64" not in mods:
         # `ATOMS.CAST.SPIN {Pd|Rd}, [addr], cmp, new`: a 32-bit compare and store, the destination
@@ -1155,7 +1158,7 @@ def f_atom(i):
         # `ATOMS.POPC.INC.32 Rd, [addr]` (Sem's `popcInc`): each executing lane adds one; no source.
         if op != "INC" or "64" in mods or red:
             raise Lift(f"{i['op']} {mods}")
-        ptr = f"(unsigned*)(SH((uint32_t){addr(ops[a0])}))" if i["op"] == "ATOMS" else f"(unsigned*)G({addr(ops[a0])})"
+        ptr = f"(unsigned*)(SH((uint32_t){addr(ops[a0])}))" if i["op"] == "ATOMS" else f"(unsigned*){space(addr(ops[a0]))}"
         d = ops[a0 - 1]
         call = f"atomicAdd({ptr}, 1u)"
         return f"{call};" if d["k"] == "reg" and d["r"]["i"] == 255 else wr(d, f"(uint32_t){call}")
@@ -1172,7 +1175,7 @@ def f_atom(i):
     else:
         ty = "int" if "S32" in mods else "unsigned"
         cast = lambda v: f"({ty}){v}"
-    ptr = f"({ty}*)(SH((uint32_t){addr(ops[a0])}))" if i["op"] == "ATOMS" else f"({ty}*)G({addr(ops[a0])})"
+    ptr = f"({ty}*)(SH((uint32_t){addr(ops[a0])}))" if i["op"] == "ATOMS" else f"({ty}*){space(addr(ops[a0]))}"
     def src(k):
         x = ops[k]
         if wide:
