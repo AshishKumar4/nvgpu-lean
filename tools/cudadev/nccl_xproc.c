@@ -55,7 +55,8 @@ static int rankMain(int rank, ncclUniqueId id) {
   CUstream st;
   CK(cuInit(0));
   CK(cuDeviceGet(&dev, 0));
-  CK(cuCtxCreate(&ctx, 0, dev));
+  CK(cuDevicePrimaryCtxRetain(&ctx, dev));
+  CK(cuCtxSetCurrent(ctx));
   CK(cuStreamCreate(&st, CU_STREAM_NON_BLOCKING));
   ncclComm_t comm, half;
   CK(ncclCommInitRank(&comm, 2, id, rank));

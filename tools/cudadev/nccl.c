@@ -844,7 +844,7 @@ static ncclResult_t runShared(Task *t) {
     if (h && k != me) {
       char link_[760];
       snprintf(link_, sizeof link_, "%s.read-%d", peer, me);
-      link(peer, link_);
+      if (link(peer, link_) != 0 && errno != EEXIST) r = ncclSystemError;
     }
     if (!h || sizes[k] < sizeof *h || sizes[k] != sizeof *h + h->bytes) r = ncclSystemError;
     else if (h->kind != head.kind || h->type != head.type || h->count != head.count || h->root != head.root ||
