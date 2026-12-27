@@ -292,6 +292,11 @@ struct ncclComm {
   char **staged;
   int nstaged;
   pthread_mutex_t stagedLock;
+  // Its work enqueued and not yet run (`launch`, `runTask`), and whether it is destroyed: freed once both say so, so a
+  // destroy (an abort's) while its collectives still wait on their streams frees nothing they use.
+  int inflight, destroyed;
+  // Its registration failed (`shareRegister`): its peers told (`shareAbort`), its init an error.
+  int unregistered;
 };
 typedef struct ncclComm *ncclComm_t;
 #define CAPTURED_SEQ (1ull << 63)
@@ -377,7 +382,10 @@ static uint64_t ids;
 
 static const char *shareBase(void);
 static uint64_t idDigest(const ncclUniqueId *id);
-static void shareRegister(Clique *c, int rank);
+static int shareRegister(Clique *c, int rank);
+static void shareAbort(Clique *c);
+static void commRelease(ncclComm_t comm);
+ncclResult_t ncclCommDestroy(ncclComm_t comm);
 static void shareLeave(Clique *c, int rank);
 
 static Clique *cliqueOf(const ncclUniqueId *id, int nranks) {
@@ -411,7 +419,7 @@ static ncclComm_t commNew(Clique *c, int rank) {
   m->runRecvSeq = calloc((size_t)c->nranks, sizeof *m->runRecvSeq);
   pthread_mutex_init(&m->stagedLock, NULL);
   // Registered in the clique's directory, where ranks in other processes find it (`cliqueMode`).
-  shareRegister(c, rank);
+  m->unregistered = !shareRegister(c, rank);
   return m;
 }
 
@@ -641,13 +649,26 @@ static void shareLeave(Clique *c, int rank) {
   pthread_mutex_unlock(&ownedLock);
 }
 
-// Rank `rank` of `c` registered in its directory: its process's id, which its peers read (`cliqueMode`).
-static void shareRegister(Clique *c, int rank) {
+// The clique ended for every rank (its `aborted` file, which their waits read: `waitFiles`): an abort's, or a rank's
+// that cannot write what its peers would wait for.
+static void shareAbort(Clique *c) {
+  char path[700];
+  snprintf(path, sizeof path, "%s/aborted", c->dir);
+  int fd = open(path, O_WRONLY | O_CREAT, 0600);
+  if (fd >= 0) close(fd);
+}
+
+// Rank `rank` of `c` registered in its directory: its process's id, which its peers read (`cliqueMode`). 0 where it
+// could not be written: the clique aborted, so no peer waits for it.
+static int shareRegister(Clique *c, int rank) {
   mkdir(c->dir, 0700);
   char path[700], pid[32];
   snprintf(path, sizeof path, "%s/rank-%d", c->dir, rank);
   const int n = snprintf(pid, sizeof pid, "%d\n", (int)getpid());
-  if (!writeWhole(path, pid, (size_t)n, NULL, 0)) return;
+  if (!writeWhole(path, pid, (size_t)n, NULL, 0)) {
+    shareAbort(c);
+    return 0;
+  }
   pthread_mutex_lock(&ownedLock);
   static int registered;
   if (!registered) registered = atexit(shareExit) == 0;
@@ -660,6 +681,7 @@ static void shareRegister(Clique *c, int rank) {
     owned = o;
   }
   pthread_mutex_unlock(&ownedLock);
+  return 1;
 }
 
 static double nowSeconds(void) {
@@ -803,6 +825,8 @@ static ncclResult_t runShared(Task *t) {
       void *b = hostCopy(t->send, count * eb, &r);
       if (r == ncclSuccess && !writeWhole(path, b, count * eb, NULL, 0)) r = ncclSystemError;
       free(b);
+      // Its receiver would wait for ever on what it could not stage (a full NVGPU_LEAN_NCCL_DIR): the clique ends.
+      if (r != ncclSuccess) shareAbort(c);
       return r;
     }
     if ((r = waitFiles(c, prefix, from, NULL)) != ncclSuccess) return r;
@@ -831,7 +855,11 @@ static ncclResult_t runShared(Task *t) {
   snprintf(path, sizeof path, "%s/%s-%d", c->dir, prefix, me);
   if (r == ncclSuccess && !writeWhole(path, &head, sizeof head, mine, in * eb)) r = ncclSystemError;
   free(mine);
-  if (r != ncclSuccess) return r;
+  // Its peers would wait for ever on an input it could not stage (a full NVGPU_LEAN_NCCL_DIR): the clique ends.
+  if (r != ncclSuccess) {
+    shareAbort(c);
+    return r;
+  }
   if ((r = waitFiles(c, prefix, -1, NULL)) != ncclSuccess) return r;
   // Every rank's input, mapped, its header checked against this rank's.
   const char **data = calloc((size_t)n, sizeof *data);
@@ -983,7 +1011,10 @@ static void runTask(void *p) {
     m->asyncError = r;
     fprintf(stderr, "nvgpu-lean NCCL: rank %d: a collective failed (%d)\n", m->rank, r);
   }
-  if (!t->captured) free(t);
+  if (!t->captured) {
+    free(t);
+    commRelease(m);
+  }
 }
 
 // ---- Groups: a thread's calls between ncclGroupStart and ncclGroupEnd, enqueued at the end ----
@@ -1011,7 +1042,10 @@ static ncclResult_t launch(Task *t, CUstream s) {
   }
   ncclTrace("comm %p rank %d: %s enqueued on stream %p%s", (void *)t->comm, t->comm->rank, kindNames[t->kind],
             (void *)s, t->captured ? " (captured into its graph)" : "");
-  return cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS ? ncclSuccess : ncclUnhandledCudaError;
+  if (!t->captured) __atomic_add_fetch(&t->comm->inflight, 1, __ATOMIC_ACQ_REL);
+  if (cuLaunchHostFunc(s, runTask, t) == CUDA_SUCCESS) return ncclSuccess;
+  if (!t->captured) commRelease(t->comm);
+  return ncclUnhandledCudaError;
 }
 
 static ncclResult_t enqueue(Task *t, CUstream s) {
@@ -1109,6 +1143,11 @@ ncclResult_t ncclCommInitRank(ncclComm_t *comm, int nranks, ncclUniqueId id, int
   Clique *c = cliqueOf(&id, nranks);
   if (!c) return ncclInvalidUsage;
   *comm = commNew(c, rank);
+  if ((*comm)->unregistered) {
+    ncclCommDestroy(*comm);
+    *comm = NULL;
+    return ncclSystemError;
+  }
   ncclTrace("comm %p init: rank %d of %d, device %d", (void *)*comm, rank, nranks, (*comm)->device);
   return ncclSuccess;
 }
@@ -1156,9 +1195,20 @@ static void commFree(ncclComm_t comm) {
   free(comm->runRecvSeq);
   free(comm);
 }
+// Its work run, or it destroyed: freed once it is destroyed and none of its work is waiting to run.
+static void commRelease(ncclComm_t comm) {
+  if (__atomic_sub_fetch(&comm->inflight, 1, __ATOMIC_ACQ_REL) == 0 && __atomic_load_n(&comm->destroyed, __ATOMIC_ACQUIRE))
+    commFree(comm);
+}
+
 ncclResult_t ncclCommFinalize(ncclComm_t comm) { return comm ? ncclSuccess : ncclInvalidArgument; }
+// Destroyed now, freed once its enqueued work has run (an abort's comm, its collectives still waiting: `commRelease`).
 ncclResult_t ncclCommDestroy(ncclComm_t comm) {
-  if (comm) commFree(comm);
+  if (!comm) return ncclSuccess;
+  // Counted first, so no work's release frees it between the mark and this release.
+  __atomic_add_fetch(&comm->inflight, 1, __ATOMIC_ACQ_REL);
+  __atomic_store_n(&comm->destroyed, 1, __ATOMIC_RELEASE);
+  commRelease(comm);
   return ncclSuccess;
 }
 ncclResult_t ncclCommAbort(ncclComm_t comm) {
@@ -1167,14 +1217,11 @@ ncclResult_t ncclCommAbort(ncclComm_t comm) {
     pthread_mutex_lock(&c->lock);
     c->aborted = 1;
     pthread_cond_broadcast(&c->changed);
-    const int shared = c->mode == 2;
+    const int local = c->mode == 1;
     pthread_mutex_unlock(&c->lock);
-    // Its peers in other processes told too.
-    if (shared) {
-      char path[700];
-      snprintf(path, sizeof path, "%s/aborted", c->dir);
-      writeWhole(path, "", 0, NULL, 0);
-    }
+    // Its peers in other processes told too, whether or not any has been seen yet (a peer still waiting for the
+    // ranks to register ends too).
+    if (!local) shareAbort(c);
   }
   return ncclCommDestroy(comm);
 }
