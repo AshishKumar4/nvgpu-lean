@@ -1419,8 +1419,39 @@ static int accelLeanExport(Op *o, const char *dir, const char *extra, int withKe
 // ranges set: resident (`reuse`), into the thread's next run directory, its kept export used where it
 // fits; else into a fresh directory under the cache's accel/. 0 on failure (reported).
 
+static int accelExportRaw(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
+                          CUdeviceptr *mhi, int reuse);
+// Diagnostic: an export's const0.bin (its parameters zeroed) and meta.txt digested on the resident trace.
 static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
                        CUdeviceptr *mhi, int reuse) {
+  const int ok = accelExportRaw(o, dir, dirSize, lo, hi, mlo, mhi, reuse);
+  if (ok && resTrace()) {
+    char path[700];
+    uint64_t d[3] = {0xcbf29ce484222325ull, 0xcbf29ce484222325ull, 0xcbf29ce484222325ull};
+    size_t n = 0, mn = 0, kn = 0;
+    uint32_t base = 0;
+    snprintf(path, sizeof path, "%s/const0.bin", dir);
+    uint8_t *c0 = (uint8_t *)slurp(path, &n);
+    if (c0 && accelParamBase(dir, &base))
+      for (size_t i = base; i < n && i < base + o->paramBytes; i++) c0[i] = 0;
+    for (size_t i = 0; c0 && i < n; i++) d[0] = (d[0] ^ c0[i]) * 0x100000001b3ull;
+    snprintf(path, sizeof path, "%s/meta.txt", dir);
+    uint8_t *m = (uint8_t *)slurp(path, &mn);
+    for (size_t i = 0; m && i < mn; i++) d[1] = (d[1] ^ m[i]) * 0x100000001b3ull;
+    snprintf(path, sizeof path, "%s/kernel.jsonl", dir);
+    uint8_t *k = (uint8_t *)slurp(path, &kn);
+    for (size_t i = 0; k && i < kn; i++) d[2] = (d[2] ^ k[i]) * 0x100000001b3ull;
+    fprintf(stderr, "nvgpu-lean: res d%d export %s: const0 %zu bytes %016llx (base %u), meta %zu %016llx, kernel %zu %016llx\n",
+            gcur, o->f->name, n, (unsigned long long)d[0], base, mn, (unsigned long long)d[1], kn, (unsigned long long)d[2]);
+    if (m) fprintf(stderr, "nvgpu-lean: res d%d export %s meta: %.*s\n", gcur, o->f->name, (int)(mn < 600 ? mn : 600), (char *)m);
+    free(c0);
+    free(m);
+    free(k);
+  }
+  return ok;
+}
+static int accelExportRaw(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdeviceptr *hi, CUdeviceptr *mlo,
+                          CUdeviceptr *mhi, int reuse) {
   // The kernel's identity (`kernelId`), which its module's next load at its home keeps: what it kept
   // serves that load's launches too.
   const int kid = o->f->kid[gcur];
