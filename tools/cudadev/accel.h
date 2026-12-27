@@ -1429,6 +1429,14 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
   // and the export read zeros there (a cold top-k's raft warpsort, its bank's page dropped at the launch before,
   // took every row's indices alike).
   if (o->f->bank3Bytes && !resPull(o->f->bank3[gcur], o->f->bank3Bytes)) return 0;
+  if (o->f->bank3Bytes && resTrace()) {
+    lean_object *b3 = ioValue(nvgpu_read(lend(), o->f->bank3[gcur], o->f->bank3Bytes, lean_io_mk_world()));
+    uint64_t x = 0xcbf29ce484222325ull;
+    for (uint32_t j = 0; b3 && j < o->f->bank3Bytes; j++) x = (x ^ lean_sarray_cptr(b3)[j]) * 0x100000001b3ull;
+    fprintf(stderr, "nvgpu-lean: res d%d export %s: bank 3 at %#llx, %u bytes, digest %016llx\n", gcur, o->f->name,
+            (unsigned long long)o->f->bank3[gcur], o->f->bank3Bytes, (unsigned long long)x);
+    if (b3) lean_dec(b3);
+  }
   accelExtents(lo, hi, mlo, mhi);
   char extra[256], path[700];
   snprintf(extra, sizeof extra, "globalBase %llu\nglobalSize %llu\nmoduleBase %llu\nmoduleSize %llu",
