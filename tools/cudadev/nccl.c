@@ -1338,6 +1338,7 @@ typedef struct SplitCall {
   Split *split;
   uint64_t round;
   int shared;  // its parent's ranks in other processes too: met through split marks (`splitShared`)
+  ncclResult_t prepared;  // `splitPrepare`'s result, which `splitFinish` completes
   struct SplitCall *next;
 } SplitCall;
 
@@ -1357,9 +1358,22 @@ static ncclResult_t splitChild(SplitCall *s, Clique *nc, int rank) {
   return ncclSuccess;
 }
 
-// A split of a clique across processes: every rank's color and key read from its split mark, this rank's new clique
-// named by its parent's id, the split and the color, as each process names it.
+// A split of a clique across processes, in two steps, so a thread's group of splits (one a device of its process)
+// prepares every one before it waits on any (`resolveSplits`): its own ranks' readiness is what the others wait for.
+// Prepared: every rank's color and key read from its split mark, this rank's new clique named by its parent's id, the
+// split and the color, as each process names it, made and registered (none for no color), and its word on the parent
+// that it has. Finished: every other rank's word waited for. A rank that failed, at its marks or its child, aborts the
+// parent instead, which its peers, still in the parent (its directory kept until they leave), read there: each then
+// aborts the child it made, so no child waits for a rank that never comes. Past the wait every rank's child is
+// registered.
+static void splitFinish(SplitCall *s);
+static ncclResult_t splitPrepare(SplitCall *s);
 static ncclResult_t splitShared(SplitCall *s) {
+  s->prepared = splitPrepare(s);
+  splitFinish(s);
+  return s->prepared;
+}
+static ncclResult_t splitPrepare(SplitCall *s) {
   Clique *c = s->parent->clique;
   const int n = c->nranks, me = s->parent->rank;
   char prefix[64];
@@ -1375,10 +1389,6 @@ static ncclResult_t splitShared(SplitCall *s) {
     if (f) fclose(f);
   }
   *s->out = NULL;
-  // Its child made and registered (none for no color) first, then its word on the parent that it has, and every other
-  // rank's waited for. A rank that failed, at its marks or its child, aborts the parent instead, which its peers, still
-  // in the parent (its directory kept until they leave), read here: each then aborts the child it made, so no child
-  // waits for a rank that never comes. Past the wait every rank's child is registered.
   if (r == ncclSuccess && color[me] != NCCL_SPLIT_NOCOLOR) {
     int size = 0, rank = 0;
     for (int k = 0; k < n; k++)
@@ -1395,21 +1405,28 @@ static ncclResult_t splitShared(SplitCall *s) {
     else r = splitChild(s, nc, rank);
   }
   if (r == ncclSuccess) {
-    char ready[96], path[700];
-    snprintf(ready, sizeof ready, "%s-ready", prefix);
-    snprintf(path, sizeof path, "%s/%s-%d", c->dir, ready, me);
-    r = writeWhole(path, "", 0, NULL, 0) ? waitFiles(c, ready, -1, NULL) : ncclSystemError;
+    char path[700];
+    snprintf(path, sizeof path, "%s/%s-ready-%d", c->dir, prefix, me);
+    if (!writeWhole(path, "", 0, NULL, 0)) r = ncclSystemError;
   }
-  if (r != ncclSuccess) {
+  free(color);
+  free(key);
+  return r;
+}
+static void splitFinish(SplitCall *s) {
+  Clique *c = s->parent->clique;
+  if (s->prepared == ncclSuccess) {
+    char ready[96];
+    snprintf(ready, sizeof ready, "split-%016llx-ready", (unsigned long long)s->round);
+    s->prepared = waitFiles(c, ready, -1, NULL);
+  }
+  if (s->prepared != ncclSuccess) {
     shareAbort(c);
     if (*s->out) {
       ncclCommAbort(*s->out);
       *s->out = NULL;
     }
   }
-  free(color);
-  free(key);
-  return r;
 }
 static __thread SplitCall *splitCalls;
 
@@ -1461,12 +1478,22 @@ static ncclResult_t splitWait(SplitCall *s) {
   return r;
 }
 
+// A group's splits: every shared one prepared before any waits for its peers (`splitShared`), as the peers' wait
+// includes this thread's other ranks; then each finished, or a local one made (`splitWait`).
 static ncclResult_t resolveSplits(void) {
   ncclResult_t r = ncclSuccess;
+  for (SplitCall *s = splitCalls; s; s = s->next)
+    if (s->shared) s->prepared = splitPrepare(s);
   while (splitCalls) {
     SplitCall *s = splitCalls;
     splitCalls = s->next;
-    const ncclResult_t e = splitWait(s);
+    ncclResult_t e;
+    if (s->shared) {
+      splitFinish(s);
+      e = s->prepared;
+    } else {
+      e = splitWait(s);
+    }
     if (e != ncclSuccess && r == ncclSuccess) r = e;
     free(s);
   }
@@ -1496,7 +1523,7 @@ ncclResult_t ncclCommSplit(ncclComm_t comm, int color, int key, ncclComm_t *newc
   pthread_cond_broadcast(&c->changed);
   pthread_mutex_unlock(&c->lock);
   SplitCall *s = calloc(1, sizeof *s);
-  *s = (SplitCall){comm, newcomm, sp, round, 0, NULL};
+  *s = (SplitCall){.parent = comm, .out = newcomm, .split = sp, .round = round};
   // Ranks in other processes: this rank's color and key in its split mark, which theirs read.
   const int mode = cliqueMode(c);
   if (!mode) {
