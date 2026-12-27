@@ -763,11 +763,15 @@ static CUresult resolve(CUfunction f) {
         for (int i = 0; i < 3; i++) f->cluster[i] = (int)nvgpu_kernel_attr(lend(), k, 1 + i);
         f->sm = (int)nvgpu_kernel_attr(lend(), k, 4);
         f->sys = (int)nvgpu_kernel_attr(lend(), k, 5);
-        f->bank3Bytes = (uint32_t)nvgpu_kernel_attr(lend(), k, 7);
         f->known = 1;
       }
       f->k[gcur] = (int)k;
       f->kid[gcur] = kernelId(f);
+      // Its bank 3 (`__constant__` data) as its kernel has it, whether or not its numbers were known before: a lazily
+      // opened module's function is known from its ELF attributes alone (`describe`), and that left it with no bank 3,
+      // so a launch's export read the bank unpulled from a page the host's GPU alone held, as zeros (a cold top-k's
+      // raft warpsort, its indices wrong whenever that page had been sent and dropped before its launch).
+      f->bank3Bytes = (uint32_t)nvgpu_kernel_attr(lend(), k, 7);
       f->bank3[gcur] = nvgpu_kernel_attr(lend(), k, 6);
     }
   }
