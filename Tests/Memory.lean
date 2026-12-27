@@ -144,22 +144,22 @@ def tests : Except String T := do
                                       (8002, origin, req .global .ld [some farD] (hint := #[".cg"]))])
   t := t.check "a far load behind its thread's store on a busy link reads the store" (ds.back!.resp == #[11])
     s!"{ds.back!.resp}"
-  -- The far link's write-out table pruned at the event's time (past 4096 lines): 3582 lines written long before,
-  -- the same 512 stores on the link, then SM 0's stores to far lines B and A behind them (4096 entries), A stored
-  -- again (its start behind A's first, past B's end), and B loaded at once: pruned at A's delayed start, B's entry
-  -- went and the load passed B's store.
+  -- The far link's write-out table pruned at the event's time (past 4096 lines): SM 0's 3582 stores to far lines long
+  -- before, then its 512 stores of a whole far line each (a backlog on the link, its port faster), its stores to far
+  -- lines B and A behind them (4096 entries), A stored again (pruning; its start behind A's first, past B's end), and
+  -- B loaded at once, which moves no data on the link: pruned at A's delayed start, B's entry went and the load
+  -- passed B's store.
   let farLines := ((List.range 16000).map (base.toNat / cfg.lineBytes + size / cfg.lineBytes - 16000 + ·)).filter fun line =>
     spread line cfg.slices * cfg.partitions / cfg.slices != cfg.nearPartition[0]!
   let hist := (farLines.take 3582).map fun line => (100, origin, req .global .st [some (g line)] (data := #[1]))
-  let jam2 := (peers.take 64).flatMap fun s => (List.range 8).map fun i =>
-    (20000, origin s, req .global .st (lanes fun l => g (lineIn false (600 + 64 * (8 * s + i))) + 4 * l.toUInt64)
-      (data := Array.replicate 32 1))
-  let lineB := g farLines[3582]!
-  let lineA := g farLines[3583]!
-  let (_, ds) ← runAll fresh (hist ++ jam2 ++ [(20001, origin, req .global .st [some lineB] (data := #[11])),
+  let wave := ((farLines.drop 3582).take 512).map fun line =>
+    (20000, origin, req .global .st (lanes fun l => g line + 4 * l.toUInt64) (data := Array.replicate 32 1))
+  let lineB := g farLines[4094]!
+  let lineA := g farLines[4095]!
+  let (_, ds) ← runAll fresh (hist ++ wave ++ [(20001, origin, req .global .st [some lineB] (data := #[11])),
     (20001, origin, req .global .st [some lineA] (data := #[12])), (20002, origin, req .global .st [some lineA] (data := #[13])),
     (20003, origin, req .global .ld [some lineB] (hint := #[".cg"]))])
-  t := t.check "a far load after the write-out table's pruning reads its thread's store" (farLines.length ≥ 3584 && ds.back!.resp == #[11])
+  t := t.check "a far load after the write-out table's pruning reads its thread's store" (farLines.length ≥ 4096 && ds.back!.resp == #[11])
     s!"{farLines.length} far lines; {ds.back!.resp}"
   -- A slice serves hits under misses: an L2 hit behind 256 line misses to its slice (other SMs')
   -- is answered as on an idle slice, while the misses wait for DRAM.
