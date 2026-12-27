@@ -1444,6 +1444,20 @@ static int accelExport(Op *o, char *dir, size_t dirSize, CUdeviceptr *lo, CUdevi
     fprintf(stderr, "nvgpu-lean: res d%d export %s: const0 %zu bytes %016llx (base %u), meta %zu %016llx, kernel %zu %016llx\n",
             gcur, o->f->name, n, (unsigned long long)d[0], base, mn, (unsigned long long)d[1], kn, (unsigned long long)d[2]);
     if (m) fprintf(stderr, "nvgpu-lean: res d%d export %s meta: %.*s\n", gcur, o->f->name, (int)(mn < 600 ? mn : 600), (char *)m);
+    if (k) {
+      size_t h = 0;
+      while (h < kn && k[h] != '\n') h++;
+      fprintf(stderr, "nvgpu-lean: res d%d export %s header: %.*s\n", gcur, o->f->name, (int)(h < 6000 ? h : 6000), (char *)k);
+    }
+    if (c0) {
+      fprintf(stderr, "nvgpu-lean: res d%d export %s const0:", gcur, o->f->name);
+      for (size_t i = 0; i < n; i += 4) {
+        uint32_t w = 0;
+        memcpy(&w, c0 + i, n - i < 4 ? n - i : 4);
+        if (w) fprintf(stderr, " %zx=%x", i, w);
+      }
+      fprintf(stderr, "\n");
+    }
     free(c0);
     free(m);
     free(k);
