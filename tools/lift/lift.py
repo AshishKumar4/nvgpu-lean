@@ -1118,6 +1118,10 @@ def f_hfma2(i):
     return wr(o[0], f"{back}({f}({args}))")
 
 
+# The vector float atomics' per-element lift (`f_atom`), off until verified.
+LIFT_VECTOR_ATOMICS = False
+
+
 @form("ATOMG", "ATOMS", "RED", "REDG", "ATOM")
 def f_atom(i):
     # `ATOMG.E.op[.type][.STRONG.scope] [Pd,] Rd, [addr], Rb[, Rc]`, `REDG.E.op[.type] [addr], Rb`:
@@ -1182,7 +1186,9 @@ def f_atom(i):
     # the 16-bit vectors and `.128` are the simulator's. Read by the scalar forms below, `.F32x4` was one unsigned add.
     vec = next((m for m in mods if m in ("F32x2", "F32x4", "F16x4", "F16x8", "BF16x4", "BF16x8", "128")), None)
     if vec is not None:
-        if vec not in ("F32x2", "F32x4") or op != "ADD":
+        # Every vector form is the simulator's for now: the per-element .F32x2/.F32x4 add below is unverified (its lifted
+        # kernel mismatches past thread 0 on the emulated H100, the lift row's vatomf), and is not emitted until it is.
+        if vec not in ("F32x2", "F32x4") or op != "ADD" or not LIFT_VECTOR_ATOMICS:
             raise Lift(f"{i['op']} {mods}")
         n = int(vec[-1])
         ptr = f"(float*)(SH((uint32_t){addr(ops[a0])}))" if i["op"] == "ATOMS" else f"(float*){space(addr(ops[a0]))}"
