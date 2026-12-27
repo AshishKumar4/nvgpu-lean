@@ -1470,14 +1470,36 @@ def f_dmma(i):
     # 4g + t). Each element `((c + a0 b0) + a1 b1) + ...` by fused multiply-adds in order
     # (`NV.Num.dotF64`), A's row and B's column gathered by shuffles from the lanes holding them.
     mods = i["mods"]
-    if mods not in (["884"], ["8x8x4"]):
-        raise Lift(f"DMMA {'.'.join(mods)}")
     o = i["ops"]
     if len(o) < 4 or any(x["k"] != "reg" or x["r"]["f"] != "r" for x in o[:4]):
         raise Lift("DMMA operands")
     pair = lambda x, j: ("0.0" if x["r"]["i"] == 255 else
                          f"__hiloint2double((int)r[{x['r']['i'] + j + 1}], (int)r[{x['r']['i'] + j}])")
     rd = o[0]["r"]["i"]
+    big = {"16x8x4": 4, "16x8x8": 8, "16x8x16": 16}.get(mods[0] if len(mods) == 1 else "")
+    if big:
+        # `DMMA.16x8x{4,8,16}` (sm_90's `mma.sync.m16n8kK` of binary64; `Sem.Matrix`'s m16 fragments, an element a
+        # register pair): lane 4g + q holds A[g + 8(i % 2)][q + 4(i / 2)] at Ra + 2i (K/2 of them), B[q + 4i][g] at
+        # Rb + 2i (K/4), and C, D[g + 8(i / 2)][2q + i % 2] at Rc, Rd + 2i (4). Each D element
+        # `((c + a0 b0) + a1 b1) + ...` by fused multiply-adds in order of k (`NV.Num.dotF64`), A's elements of the
+        # row from lane 4g + k % 4 (its index (i / 2) + 2(k / 4) the same for every lane), B's of the column from
+        # lane 4(2q + i % 2) + k % 4.
+        K = big
+        na, nb = K // 2, K // 4
+        loads = (f"double _A[{na}] = {{{', '.join(pair(o[1], 2 * j) for j in range(na))}}}; "
+                 f"double _B[{nb}] = {{{', '.join(pair(o[2], 2 * j) for j in range(nb))}}}; "
+                 f"double _D[4] = {{{', '.join(pair(o[3], 2 * j) for j in range(4))}}}; ")
+        out = "" if rd == 255 else " ".join(
+            f"{{ const uint64_t _e = (uint64_t)__double_as_longlong(_D[{j}]); r[{rd + 2 * j}] = (uint32_t)_e; "
+            f"r[{rd + 2 * j + 1}] = (uint32_t)(_e >> 32); }}" for j in range(4))
+        return (f"{{ {loads}const uint32_t _g = lane >> 2, _q = lane & 3u; "
+                f"_Pragma(\"unroll\") for (int _e = 0; _e < 4; ++_e) {{ "
+                f"_Pragma(\"unroll\") for (int _k = 0; _k < {K}; ++_k) {{ "
+                f"const double _a = __shfl_sync(__EXEC__, _A[_e / 2 + 2 * (_k / 4)], (int)(_g * 4u + (uint32_t)(_k % 4))); "
+                f"const double _b = __shfl_sync(__EXEC__, _B[_k / 4], (int)((2u * _q + (uint32_t)(_e % 2)) * 4u + (uint32_t)(_k % 4))); "
+                f"_D[_e] = __fma_rn(_a, _b, _D[_e]); }} }} {out} }}")
+    if mods not in (["884"], ["8x8x4"]):
+        raise Lift(f"DMMA {'.'.join(mods)}")
     out = "" if rd == 255 else (f"r[{rd}] = (uint32_t)_e0; r[{rd + 1}] = (uint32_t)(_e0 >> 32); "
                                 f"r[{rd + 2}] = (uint32_t)_e1; r[{rd + 3}] = (uint32_t)(_e1 >> 32);")
     return (f"{{ const double _a = {pair(o[1], 0)}, _b = {pair(o[2], 0)}; double _d0 = {pair(o[3], 0)}, "
