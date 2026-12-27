@@ -2256,8 +2256,10 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     if SHARED_BARS:
         fields.append("uint32_t (*s_bar)[16][2];")
     # `in`: the lanes in the current chunk's call (the kernel loop's ballot); `park`: this lane parked (LIFT_PARK).
-    print("struct LiftFrame { " + " ".join(fields) + " uint32_t pc; uint32_t in; uint32_t park; };")
-    print("#define LIFT_PARK(m, here) if (((m) & ~_in) != 0u) { _park = 1u; _pc = (here); return; }")
+    print("struct LiftFrame { " + " ".join(fields) + " uint32_t pc; uint32_t* inw; uint32_t park; };")
+    # `IN`: the lanes in the current chunk's call, the loop's ballot, each lane out as it leaves (LIFT_LEAVE).
+    print("#define IN (*(volatile uint32_t*)_inw)")
+    print("#define LIFT_PARK(m, here) if (((m) & ~IN) != 0u) { _park = 1u; _pc = (here); LIFT_LEAVE return; }")
     names = []
     for t, n, ref in FRAME_FIELDS:
         if ref:
@@ -2269,7 +2271,7 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     if SHARED_BARS:
         names.append("uint32_t (*const s_bar)[16][2] = _frame.s_bar;")
     names.append("uint32_t& _pc = _frame.pc;")
-    names.append("const uint32_t _in = _frame.in; (void)_in;")
+    names.append("uint32_t* const _inw = _frame.inw;")
     names.append("uint32_t& _park = _frame.park;")
     for c, (text, b) in enumerate(zip(texts, ends)):
         print(f"static __device__ __noinline__ void lift_chunk{c}(LiftFrame& _frame) {{")
@@ -2286,15 +2288,16 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
         print(f"  {{ const uint32_t _at = _pc, _pk = _park; (void)_pk; _pc = LIFT_DONE; _park = 0u; {resume}"
               f"switch (_at) {{ {cases} default: __trap(); }} }}")
         print(text)
-        print(f"  _pc = {prog[b]['pc']:#x}u; return;" if b < len(prog) else "  return;")
+        print(f"  _pc = {prog[b]['pc']:#x}u; LIFT_LEAVE return;" if b < len(prog) else "  LIFT_LEAVE return;")
         for t in gone[c]:
-            print(f"  L_{t:x}: _pc = {t:#x}u; return;")
+            print(f"  L_{t:x}: _pc = {t:#x}u; LIFT_LEAVE return;")
         print("}")
     print("extern \"C\" __global__ void __launch_bounds__(LIFT_THREADS, 1) lifted(Ctx ctx0) {")
     print("  PROLOGUE")
     print(f"  uint32_t _jnv[{max(len(kept), 1)}] = {{}};")
     init = [f"&{n}" if ref else n for t, n, ref in FRAME_FIELDS] + (["s_bar"] if SHARED_BARS else [])
-    print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u, 0u, 0u}};")
+    print("  __shared__ uint32_t s_in[LIFT_WARPS];")
+    print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u, &s_in[warp], 0u}};")
     # One chunk at a time a warp: the one holding the lowest next instruction of the warp's live lanes (`LIVE`, which
     # a thread's exit leaves), chosen alike by every lane, and entered by the lanes whose next instruction it holds;
     # the rest wait for them past the call. Lanes in two chunks at once (each lane calling its own) deadlocked: those
@@ -2313,10 +2316,10 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
         if c + 1 < len(starts):
             end = prog[starts[c + 1]]["pc"]
             print(f"    {'if' if c == 0 else 'else if'} (_lo < {end:#x}u) {{ const bool _h = _frame.pc >= {lo:#x}u && "
-                  f"_frame.pc < {end:#x}u; _frame.in = __ballot_sync(LIVE, _h); if (_h) {call} }}")
+                  f"_frame.pc < {end:#x}u; {{ const uint32_t _b = __ballot_sync(LIVE, _h); if (lane == __ffs(LIVE) - 1u) s_in[warp] = _b; __syncwarp(LIVE); }} if (_h) {call} }}")
         else:
             print(f"    {'else ' if c else ''}{{ const bool _h = _frame.pc >= {lo:#x}u && _frame.pc != LIFT_DONE; "
-                  f"_frame.in = __ballot_sync(LIVE, _h); if (_h) {call} }}")
+                  f"{{ const uint32_t _b = __ballot_sync(LIVE, _h); if (lane == __ffs(LIVE) - 1u) s_in[warp] = _b; __syncwarp(LIVE); }} if (_h) {call} }}")
     print("  }")
     print("  EPILOGUE")
     print("}")
@@ -2330,7 +2333,9 @@ def main():
     # `WARPSYNC` of lanes still in the region (a `BRA.DIV`'s slow path) would release the lanes
     # waiting at its end early, to run on beside them. With `BREAK` or such a `WARPSYNC`, its lanes
     # arrive in shared memory instead (`rt.cuh`'s `bsync`).
-    SHARED_BARS = any(i["op"] == "BREAK" or (i["op"] == "WARPSYNC" and "ALL" not in i["mods"]) for i in prog)
+    # In chunks (past CHUNK_FROM instructions) every convergence barrier is a shared one: its wait can park (`bsyncIn`).
+    SHARED_BARS = len(prog) > CHUNK_FROM or any(i["op"] == "BREAK" or (i["op"] == "WARPSYNC" and "ALL" not in i["mods"])
+                                               for i in prog)
     CODE_OFFSET = meta.get("codeOffset", 0)
     EXTERNS.update({int(a): n for a, n in meta.get("externs", {}).items()})
     BANKS.update({int(b): ws for b, ws in meta.get("banks", {}).items()})
@@ -2376,6 +2381,10 @@ def main():
                        for s in sorted(meets.get(pc, ()), reverse=True))
         lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
         pm = park_mask(body) if pieces else None
+        if pieces:
+            body = re.sub(r"act = bsync\((s_bar\[warp\]\[\d+\]), (BREG\(\d+\)), &LIVE, lane\);",
+                          lambda m: (f"{{ const uint32_t _bq = bsyncIn({m[1]}, {m[2]}, &LIVE, lane, _inw); if (!_bq) "
+                                     f"{{ _park = 1u; _pc = {pc:#x}u; LIFT_LEAVE return; }} act = _bq; }}"), body)
         if pieces and (join or pm):
             parks.add(pc)
             lab += f"P_{pc:x}: "
@@ -2396,6 +2405,8 @@ def main():
     # Lifted in chunks (`chunks`): built with NVVM's optimizers from its first build (accel.h reads this line).
     if pieces:
         print("#define LIFT_CHUNKED 1")
+        # A lane leaving a chunk's call (a return, a thread's exit) out of its lanes (`IN`, print_chunked).
+        print("#define LIFT_LEAVE atomicAnd(_inw, ~(1u << lane));")
     # `Exec.localWindowAt`: the local window's base in constant bank 0 (sm_100 on: 0x2f8).
     print(f"#define LIFT_LOCALWIN {0x2f8 if meta['sm'] >= 100 else 0x20:#x}")
     # The jobs its forms publish (rt.cuh's runTask): tcgen05's MMAs, wgmma's, TMA and bulk copies.
