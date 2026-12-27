@@ -278,6 +278,16 @@
     [{"o": 0,
       "k": "p",
       "e":
+      "(({mod:PAND} ? 1u : 0u) ? (uint32_t)((uint32_t)((uint32_t)((uint32_t)_v0 == (uint32_t)0u ? 1u : 0u) ^ (uint32_t)1u) & (uint32_t)({p:6} ? 1u : 0u)) : (uint32_t)((uint32_t)((uint32_t)((uint32_t)_v0 == (uint32_t)0u ? 1u : 0u) ^ (uint32_t)1u) | (uint32_t)({p:6} ? 1u : 0u)))"},
+     {"o": 1, "k": "r", "e": "_v0"}],
+    "need": [],
+    "lets": [{"t": "uint32_t", "e": "lop3((uint32_t){s:2}, (uint32_t){s:3}, (uint32_t){s:4}, (uint32_t){s:5})"}],
+    "guards": [{"yes": true, "n": 0, "g": "isPred"}, {"n": 7, "g": "operands"}],
+    "forbid": []},
+   {"outs":
+    [{"o": 0,
+      "k": "p",
+      "e":
       "(({mod:PAND} ? 1u : 0u) ? (uint32_t)((uint32_t)((uint32_t)((uint32_t)_v0 == (uint32_t)0u ? 1u : 0u) ^ (uint32_t)1u) & (uint32_t)({p:6} ? 1u : 0u)) : (uint32_t)(({mod:POR} ? 1u : 0u) ? (uint32_t)((uint32_t)((uint32_t)((uint32_t)_v0 == (uint32_t)0u ? 1u : 0u) ^ (uint32_t)1u) | (uint32_t)({p:6} ? 1u : 0u)) : (uint32_t)((uint32_t)((uint32_t)_v0 == (uint32_t)0u ? 1u : 0u) ^ (uint32_t)1u)))"},
      {"o": 1, "k": "r", "e": "_v0"}],
     "need": [],
