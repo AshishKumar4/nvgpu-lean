@@ -2115,16 +2115,18 @@ def chunks(prog):
     return list(range(CHUNK, len(prog), CHUNK))
 
 
-# What a chunk function shares with the kernel: the names PROLOGUE declares that the instructions' forms read
-# and write, each as the kernel's own (its arrays by pointer, its scalars by reference), and the convergence
-# joins' flags (`_jnv`, one a kept join).
-FRAME = ("lift::Ctx& ctx, uint32_t* s_live, {bars}const uint32_t tidx, const uint32_t tidy, const uint32_t tidz, "
-         "const uint32_t flat, const uint32_t lane, const uint32_t warp, const uint32_t cta, const uint32_t ctaX, "
-         "const uint32_t ctaY, const uint32_t ctaZ, uint32_t& cgaPhase, bool& cgaArrived, uint32_t* r, uint32_t* urf, "
-         "uint32_t* breg, uint32_t& barResult, uint8_t* lmem, bool* p, bool* upf, uint32_t& act, uint32_t* _jnv, "
-         "uint32_t& _pc")
-FRAME_ARGS = ("ctx, s_live, {bars}tidx, tidy, tidz, flat, lane, warp, cta, ctaX, ctaY, ctaZ, cgaPhase, cgaArrived, "
-              "r, urf, breg, barResult, lmem, p, upf, act, _jnv, _pc")
+# What a chunk function shares with the kernel (`LiftFrame`, one a thread, passed by address): the names PROLOGUE
+# declares that the instructions' forms read and write, each the kernel's own (its arrays and scalars by address, the
+# thread's coordinates by value), the convergence joins' flags (`_jnv`, one a kept join) and the next instruction.
+FRAME_FIELDS = [  # (type, name, by address)
+    ("lift::Ctx", "ctx", True), ("uint32_t", "s_live", False), ("uint32_t", "tidx", False),
+    ("uint32_t", "tidy", False), ("uint32_t", "tidz", False), ("uint32_t", "flat", False), ("uint32_t", "lane", False),
+    ("uint32_t", "warp", False), ("uint32_t", "cta", False), ("uint32_t", "ctaX", False), ("uint32_t", "ctaY", False),
+    ("uint32_t", "ctaZ", False), ("uint32_t", "cgaPhase", True), ("bool", "cgaArrived", True), ("uint32_t", "r", False),
+    ("uint32_t", "urf", False), ("uint32_t", "breg", False), ("uint32_t", "barResult", True), ("uint8_t", "lmem", False),
+    ("bool", "p", False), ("bool", "upf", False), ("uint32_t", "act", True), ("uint32_t", "_jnv", False)]
+# The arrays among them (a pointer to the first element), apart from the scalars taken by address.
+FRAME_ARRAYS = {"s_live", "r", "urf", "breg", "lmem", "p", "upf", "_jnv"}
 
 
 def print_chunked(prog, rows, pieces, kept):
@@ -2132,8 +2134,6 @@ def print_chunked(prog, rows, pieces, kept):
     until a thread exits. A chunk is entered at its labels (`switch`); a branch out of it is a stub label that
     names its target and returns, and so does its last instruction's falling through to the next chunk. A thread's
     exit (LIFT_EXIT) returns with `_pc` as entry left it, LIFT_DONE."""
-    bars = "uint32_t (*s_bar)[16][2], " if SHARED_BARS else ""
-    bars_arg = "s_bar, " if SHARED_BARS else ""
     starts = [0] + pieces
     ends = pieces + [len(prog)]
     index = {pc: n for n, pc in enumerate(kept)}
@@ -2147,8 +2147,26 @@ def print_chunked(prog, rows, pieces, kept):
         for t in out:
             entries[owner(t)].add(t)
     print("constexpr uint32_t LIFT_DONE = 0xffffffffu;")
+    fields = []
+    for t, n, ref in FRAME_FIELDS:
+        fields.append(f"{t}* {n};" if ref or n in FRAME_ARRAYS else f"{t} {n};")
+    if SHARED_BARS:
+        fields.append("uint32_t (*s_bar)[16][2];")
+    print("struct LiftFrame { " + " ".join(fields) + " uint32_t pc; };")
+    names = []
+    for t, n, ref in FRAME_FIELDS:
+        if ref:
+            names.append(f"{t}& {n} = *_f.{n};")
+        elif n in FRAME_ARRAYS:
+            names.append(f"{t}* const {n} = _f.{n};")
+        else:
+            names.append(f"const {t} {n} = _f.{n};")
+    if SHARED_BARS:
+        names.append("uint32_t (*const s_bar)[16][2] = _f.s_bar;")
+    names.append("uint32_t& _pc = _f.pc;")
     for c, (text, b) in enumerate(zip(texts, ends)):
-        print(f"static __device__ __noinline__ void lift_chunk{c}({FRAME.format(bars=bars)}) {{")
+        print(f"static __device__ __noinline__ void lift_chunk{c}(LiftFrame& _f) {{")
+        print("  " + " ".join(names))
         joins = sorted(s for s in kept if f"_jn{s:x}" in text)
         if joins:
             print("  " + " ".join(f"uint32_t& _jn{s:x} = _jnv[{index[s]}];" for s in joins))
@@ -2162,12 +2180,13 @@ def print_chunked(prog, rows, pieces, kept):
     print("extern \"C\" __global__ void __launch_bounds__(LIFT_THREADS, 1) lifted(Ctx ctx0) {")
     print("  PROLOGUE")
     print(f"  uint32_t _jnv[{max(len(kept), 1)}] = {{}};")
-    print(f"  uint32_t _pc = {prog[0]['pc']:#x}u;")
-    print("  while (_pc != LIFT_DONE) {")
+    init = [f"&{n}" if ref else n for t, n, ref in FRAME_FIELDS] + (["s_bar"] if SHARED_BARS else [])
+    print(f"  LiftFrame _f = {{{', '.join(init)}, {prog[0]['pc']:#x}u}};")
+    print("  while (_f.pc != LIFT_DONE) {")
     for c in range(len(starts)):
-        call = f"lift_chunk{c}({FRAME_ARGS.format(bars=bars_arg)});"
+        call = f"lift_chunk{c}(_f);"
         if c + 1 < len(starts):
-            print(f"    {'if' if c == 0 else 'else if'} (_pc < {prog[starts[c + 1]]['pc']:#x}u) {call}")
+            print(f"    {'if' if c == 0 else 'else if'} (_f.pc < {prog[starts[c + 1]]['pc']:#x}u) {call}")
         else:
             print(f"    else {call}" if c else f"    {call}")
     print("  }")
