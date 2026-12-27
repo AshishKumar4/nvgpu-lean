@@ -1,0 +1,3 @@
+{ "code": "vatomf.ptx", "function": "vatomf", "grid": [1], "block": [32],
+  "buffers": [ { "name": "out", "bytes": 1024 } ],
+  "params": [ { "ordinal": 0, "ptr": "out" } ] }

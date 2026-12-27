@@ -1,0 +1,28 @@
+// Vector float atomics (sm_90's red.add.v4.f32 and atom.add.v2.f32: REDG.E.ADD.F32x4.FTZ.RN and
+// ATOMG.E.ADD.F32x2.FTZ.RN), each thread on its own 32 bytes of out: words 0-3 set and then added to by the
+// reduction, words 4-5 set and added to by the atomic, whose old values go to words 6-7.
+.version 8.1
+.target sm_90a
+.address_size 64
+
+.visible .entry vatomf(.param .u64 out)
+{
+  .reg .b32 t;
+  .reg .f32 f<4>, g<2>;
+  .reg .b64 o, rd;
+  ld.param.u64 o, [out];
+  cvta.to.global.u64 o, o;
+  mov.u32 t, %tid.x;
+  mul.wide.u32 rd, t, 32;
+  add.s64 o, o, rd;
+  cvt.rn.f32.u32 f0, t;
+  add.f32 f1, f0, 0f3F000000;
+  mul.f32 f2, f0, 0f40400000;
+  sub.f32 f3, 0f3DCCCCCD, f0;
+  st.global.v4.f32 [o], {f0, f1, f2, f3};
+  st.global.v2.f32 [o+16], {f1, f2};
+  red.global.add.v4.f32 [o], {f1, f2, f3, f0};
+  atom.global.add.v2.f32 {g0, g1}, [o+16], {f3, f0};
+  st.global.v2.f32 [o+24], {g0, g1};
+  ret;
+}

@@ -1162,6 +1162,28 @@ def f_atom(i):
         d = ops[a0 - 1]
         call = f"atomicAdd({ptr}, 1u)"
         return f"{call};" if d["k"] == "reg" and d["r"]["i"] == 255 else wr(d, f"(uint32_t){call}")
+    # The vector forms (PTX's vector `atom`/`red`, sm_90; `NV.SASS.Footprint.atomForm`): `.F32x2`/`.F32x4` an add of
+    # each 32-bit element on its own (the vector is not one atomic), the sources and results consecutive registers;
+    # the 16-bit vectors and `.128` are the simulator's. Read by the scalar forms below, `.F32x4` was one unsigned add.
+    vec = next((m for m in mods if m in ("F32x2", "F32x4", "F16x4", "F16x8", "BF16x4", "BF16x8", "128")), None)
+    if vec is not None:
+        if vec not in ("F32x2", "F32x4") or op != "ADD":
+            raise Lift(f"{i['op']} {mods}")
+        n = int(vec[-1])
+        ptr = f"(float*)(SH((uint32_t){addr(ops[a0])}))" if i["op"] == "ATOMS" else f"(float*){space(addr(ops[a0]))}"
+        x = ops[a0 + 1]
+        if x["k"] != "reg" or x["r"]["f"] != "r":
+            raise Lift(f"{i['op']} {mods} source")
+        el = lambda j: "0.0f" if x["r"]["i"] == 255 else f"__uint_as_float(r[{x['r']['i'] + j}])"
+        d = None if red else ops[a0 - 1]
+        if d is not None and (d["k"] != "reg" or d["r"]["f"] != "r"):
+            raise Lift("atomic destination")
+        keep = d is not None and d["r"]["i"] != 255
+        # The sources read before any result is written (a destination may overlap them).
+        body = f"float* const _p = {ptr}; " + " ".join(f"const float _s{j} = {el(j)};" for j in range(n)) + " "
+        body += " ".join((f"r[{d['r']['i'] + j}] = __float_as_uint(atomicAdd(_p + {j}, _s{j}));" if keep
+                          else f"atomicAdd(_p + {j}, _s{j});") for j in range(n))
+        return "{ " + body + " }"
     wide = "64" in mods
     if "F32" in mods:
         if op != "ADD" or wide:
