@@ -390,6 +390,7 @@ static int cliqueAborted(const Clique *c);
 static void shareAbort(Clique *c);
 static void commRelease(ncclComm_t comm);
 ncclResult_t ncclCommDestroy(ncclComm_t comm);
+ncclResult_t ncclCommAbort(ncclComm_t comm);
 static void shareLeave(Clique *c, int rank);
 
 static Clique *cliqueOf(const ncclUniqueId *id, int nranks) {
@@ -603,15 +604,23 @@ static Owned *owned;
 static pthread_mutex_t ownedLock = PTHREAD_MUTEX_INITIALIZER;
 
 // Rank `rank` leaves the clique in `dir`: the last of its ranks to leave (counted under the directory's lock) removes
-// the directory and every file left in it; one before it removes nothing a peer may still read.
-static void leaveDir(const char *dir, int rank, int nranks) {
+// the directory and every file left in it; one before it removes nothing a peer may still read. 1 when it has left
+// (its `left` file made, or the directory gone), 0 where it could not (no descriptor, inode or block free): its owner
+// tries again (`shareLeave`, then at exit, `shareExit`).
+static int leaveDir(const char *dir, int rank, int nranks) {
   char path[700];
   snprintf(path, sizeof path, "%s/lock", dir);
   int fd = open(path, O_RDWR | O_CREAT, 0600);
-  if (fd < 0) return;
+  if (fd < 0) return errno == ENOENT;
   flock(fd, LOCK_EX);
   snprintf(path, sizeof path, "%s/left-%d", dir, rank);
-  close(open(path, O_WRONLY | O_CREAT, 0600));
+  const int mark = open(path, O_WRONLY | O_CREAT, 0600);
+  if (mark < 0) {
+    flock(fd, LOCK_UN);
+    close(fd);
+    return 0;
+  }
+  close(mark);
   int left = 0;
   DIR *d = opendir(dir);
   for (struct dirent *e; d && (e = readdir(d));) left += !strncmp(e->d_name, "left-", 5);
@@ -627,12 +636,13 @@ static void leaveDir(const char *dir, int rank, int nranks) {
   }
   flock(fd, LOCK_UN);
   close(fd);
+  return 1;
 }
 
 static void shareExit(void) {
   pthread_mutex_lock(&ownedLock);
   for (Owned *o = owned; o; o = o->next)
-    if (!o->left) leaveDir(o->dir, o->rank, o->nranks), o->left = 1;
+    if (!o->left) o->left = leaveDir(o->dir, o->rank, o->nranks);
   pthread_mutex_unlock(&ownedLock);
 }
 
@@ -643,7 +653,7 @@ static void shareLeave(Clique *c, int rank) {
     if (!o->left && o->rank == rank && !strcmp(o->dir, c->dir)) {
       o->left = 1;
       // Aborted, its directory kept until every rank has left (a rank yet to register reads the abort there).
-      if (c->mode == 2 || (c->mode == 0 && cliqueAborted(c))) leaveDir(o->dir, o->rank, o->nranks);
+      if (c->mode == 2 || (c->mode == 0 && cliqueAborted(c))) o->left = leaveDir(o->dir, o->rank, o->nranks);
       else if (c->mode == 0) {
         // Never used: its registration alone.
         char path[700];
@@ -673,13 +683,11 @@ static int shareRegister(Clique *c, int rank) {
   char path[700], pid[32];
   snprintf(path, sizeof path, "%s/rank-%d", c->dir, rank);
   const int n = snprintf(pid, sizeof pid, "%d\n", (int)getpid());
-  if (!writeWhole(path, pid, (size_t)n, NULL, 0)) {
-    // Aborted, and gone from the clique at once (`leaveDir`), as a rank its last one out counts: the directory, its
-    // abort with it, kept until every rank has left.
-    shareAbort(c);
-    leaveDir(c->dir, rank, c->nranks);
-    return 0;
-  }
+  const int failed = !writeWhole(path, pid, (size_t)n, NULL, 0);
+  // Failed: the clique aborted (`shareAbort`, which needs nothing free), and this rank gone from it at once, as its
+  // last rank out counts (the directory, its abort with it, kept until every rank has left); owned still where it
+  // could not leave yet, and left at its destroy or at exit.
+  if (failed) shareAbort(c);
   pthread_mutex_lock(&ownedLock);
   static int registered;
   if (!registered) registered = atexit(shareExit) == 0;
@@ -688,11 +696,14 @@ static int shareRegister(Clique *c, int rank) {
     snprintf(o->dir, sizeof o->dir, "%s", c->dir);
     o->rank = rank;
     o->nranks = c->nranks;
+    if (failed) o->left = leaveDir(o->dir, rank, c->nranks);
     o->next = owned;
     owned = o;
+  } else if (failed) {
+    leaveDir(c->dir, rank, c->nranks);
   }
   pthread_mutex_unlock(&ownedLock);
-  return 1;
+  return !failed;
 }
 
 static double nowSeconds(void) {
@@ -1061,15 +1072,18 @@ typedef struct Pending {
 static __thread int groupDepth;
 static __thread Pending *pending, **pendingTail;  // the list's end (NULL: the list is empty)
 
-// A task's stream reached it (`launch`): run, or, its stream failed before it (a kernel's fault), cancelled: its clique
-// aborted, as its peers would otherwise wait for it for ever, its comm's error set, the task retired.
+// A task's stream reached it (`launch`): run, or, its stream failed before it (a kernel's fault), cancelled.
+static void taskCancel(Task *t, CUresult status);
 static void CUDA_CB taskCallback(CUstream s, CUresult status, void *p) {
   (void)s;
   Task *t = p;
-  if (status == CUDA_SUCCESS) {
-    runTask(t);
-    return;
-  }
+  if (status == CUDA_SUCCESS) runTask(t);
+  else taskCancel(t, status);
+}
+
+// A task its stream will not run (it failed before it, or refused it): its clique aborted, as its peers, which may
+// already wait for it, would otherwise wait for ever; its comm's error set; the task retired.
+static void taskCancel(Task *t, CUresult status) {
   ncclComm_t m = t->comm;
   Clique *c = m->clique;
   pthread_mutex_lock(&c->lock);
@@ -1079,7 +1093,7 @@ static void CUDA_CB taskCallback(CUstream s, CUresult status, void *p) {
   pthread_mutex_unlock(&c->lock);
   if (!local) shareAbort(c);
   m->asyncError = ncclUnhandledCudaError;
-  fprintf(stderr, "nvgpu-lean NCCL: rank %d: a %s not run, its stream failed before it (%d); its clique aborted\n",
+  fprintf(stderr, "nvgpu-lean NCCL: rank %d: a %s not run, its stream failed (%d); its clique aborted\n",
           m->rank, kindNames[t->kind], (int)status);
   free(t);
   commRelease(m);
@@ -1134,9 +1148,10 @@ static ncclResult_t launch(Task *t, CUstream s) {
   }
   // A stream callback, not a host function: one runs after a failure on its stream too (a host function is skipped
   // there), so a collective queued behind a kernel that fails still retires its task and tells its peers.
-  if (cuStreamAddCallback(s, taskCallback, t, 0) == CUDA_SUCCESS) return ncclSuccess;
-  free(t);
-  commRelease(m);
+  // Refused, nothing queued (`submit`): cancelled here.
+  const CUresult e = cuStreamAddCallback(s, taskCallback, t, 0);
+  if (e == CUDA_SUCCESS) return ncclSuccess;
+  taskCancel(t, e);
   return ncclUnhandledCudaError;
 }
 
@@ -1360,15 +1375,10 @@ static ncclResult_t splitShared(SplitCall *s) {
     if (f) fclose(f);
   }
   *s->out = NULL;
-  // Every rank's marks read before any makes its child: each says so on the parent and waits for every other's word.
-  // A rank that failed aborts the parent instead, which its peers, still in the parent (its directory kept until they
-  // leave it), read here; past this wait no rank fails short of its child's registration, which its child's peers read.
-  if (r == ncclSuccess) {
-    char ready[96], path[700];
-    snprintf(ready, sizeof ready, "%s-ready", prefix);
-    snprintf(path, sizeof path, "%s/%s-%d", c->dir, ready, me);
-    r = writeWhole(path, "", 0, NULL, 0) ? waitFiles(c, ready, -1, NULL) : ncclSystemError;
-  }
+  // Its child made and registered (none for no color) first, then its word on the parent that it has, and every other
+  // rank's waited for. A rank that failed, at its marks or its child, aborts the parent instead, which its peers, still
+  // in the parent (its directory kept until they leave), read here: each then aborts the child it made, so no child
+  // waits for a rank that never comes. Past the wait every rank's child is registered.
   if (r == ncclSuccess && color[me] != NCCL_SPLIT_NOCOLOR) {
     int size = 0, rank = 0;
     for (int k = 0; k < n; k++)
@@ -1384,9 +1394,19 @@ static ncclResult_t splitShared(SplitCall *s) {
     if (!nc) r = ncclInternalError;
     else r = splitChild(s, nc, rank);
   }
-  // This rank failed where its peers go on to meet it in the new clique: the parent aborted, which ends their waits
-  // there too (`cliqueAborted`).
-  if (r != ncclSuccess) shareAbort(c);
+  if (r == ncclSuccess) {
+    char ready[96], path[700];
+    snprintf(ready, sizeof ready, "%s-ready", prefix);
+    snprintf(path, sizeof path, "%s/%s-%d", c->dir, ready, me);
+    r = writeWhole(path, "", 0, NULL, 0) ? waitFiles(c, ready, -1, NULL) : ncclSystemError;
+  }
+  if (r != ncclSuccess) {
+    shareAbort(c);
+    if (*s->out) {
+      ncclCommAbort(*s->out);
+      *s->out = NULL;
+    }
+  }
   free(color);
   free(key);
   return r;

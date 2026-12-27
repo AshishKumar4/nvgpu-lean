@@ -1182,6 +1182,15 @@ static CUresult submit(CUstream s, Op *o) {
     opFree(o);
     return CUDA_ERROR_INVALID_HANDLE;
   }
+  // Admitted or refused under the lock that a failure's error (`sticky`) is set under: an error returned means
+  // nothing queued (a caller frees what it passed: a callback's data), as the driver refuses work once its context
+  // has failed.
+  if (sticky) {
+    const CUresult r = sticky;
+    pthread_mutex_unlock(&workLock);
+    opFree(o);
+    return r;
+  }
   o->completion = completionNew();
   o->gpu = isLegacy(s) ? gcur : s->gpu;
   if (o->corr) {
@@ -1222,9 +1231,8 @@ static CUresult submit(CUstream s, Op *o) {
     pthread_detach(s->thread);
   }
   pthread_cond_broadcast(&workCv);
-  CUresult r = sticky;
   pthread_mutex_unlock(&workLock);
-  return r;
+  return CUDA_SUCCESS;
 }
 
 static CUresult synchronize(CUstream s, int context) {
