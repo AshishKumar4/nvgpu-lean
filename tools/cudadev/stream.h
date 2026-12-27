@@ -344,6 +344,9 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
     if (r != CUDA_SUCCESS) return r;
   }
   pthread_mutex_lock(&lock);
+  // What this launch notes, not an earlier one's: a failure names its own reason (a launch after a test's end reported
+  // an earlier build's "building it optimized" as why it failed).
+  lastError[0] = 0;
   enterLean();
   memstat();
   if (state) state->busy = 1;
@@ -488,9 +491,9 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
     state->launches++;
   }
   if (r != CUDA_SUCCESS)
-    fprintf(stderr, "nvgpu-lean: launch of %s, grid %u %u %u, block %u %u %u, cluster %u %u %u, %u bytes of dynamic shared memory, failed: %s\n",
+    fprintf(stderr, "nvgpu-lean: launch of %s, grid %u %u %u, block %u %u %u, cluster %u %u %u, %u bytes of dynamic shared memory, failed (%d): %s\n",
             f->name, o->grid[0], o->grid[1], o->grid[2], o->block[0], o->block[1], o->block[2], o->cluster[0],
-            o->cluster[1], o->cluster[2], o->smem, lastError);
+            o->cluster[1], o->cluster[2], o->smem, (int)r, lastError[0] ? lastError : "no reason noted");
   else if (getenv("NVGPU_LEAN_VERBOSE")) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     uint64_t c1 = G.lean ? nvgpu_device_cycles(lend()) : c0;
