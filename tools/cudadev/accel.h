@@ -1566,7 +1566,12 @@ static CUresult accelKernel(Op *o) {
   // with them every other thing an export reads from the device (a cold top-k's raft warpsort, built for 1.3 to
   // 4 s, ran from its export before the build and took every row's indices alike, wrong in each run whose build no
   // module's load overlapped, which alone exported again; right in each that did, and when built first, checked).
-  if (accelLetGo && !accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, reuse)) goto done;
+  // A spilled launch's export is a directory of its own (not the thread's run directory): the one before the
+  // build removed first.
+  if (accelLetGo) {
+    if (!reuse) accelRemove(dir);
+    if (!accelExport(o, dir, sizeof dir, &lo, &hi, &mlo, &mhi, reuse)) goto done;
+  }
   tp[1] = accelNow();
   if (spilled && !accelHostAll(0)) goto done;
   if (reuse) {
