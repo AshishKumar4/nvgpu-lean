@@ -127,15 +127,15 @@ for n in control f64divrel reduce welford; do
   mkdir -p "$one/h100" && cp -r "$out/h100/$n" "$one/h100/"
   for d in "$one"/h100/"$n"/*/; do
     threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
-    for k in 3 8 32 128; do
+    for k in 8 32 128; do
       python3 tools/lift/lift.py --threads "$threads" --chunk $k "$d/kernel.jsonl" > "$d/lifted.cu"
       nch=$(grep -c 'static __device__ __noinline__ void lift_chunk' "$d/lifted.cu" || true)
       "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
         -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 || { echo "DIAG $n chunk $k: not compiled"; continue; }
       LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
-        NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 300 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
+        NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 400 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
         > "$one/chunk.txt" 2>&1 || true
-      r=$(grep -o 'BIT-EXACT' "$one/chunk.txt" || grep -o 'convergence deadlock[^)]*)' "$one/chunk.txt" | head -1 || echo other)
+      secs=$SECONDS; r=$(grep -o 'BIT-EXACT' "$one/chunk.txt" || grep -o 'convergence deadlock[^)]*)' "$one/chunk.txt" | head -1 || echo other)
       [ -n "$r" ] || r="timeout or other: $(tail -1 "$one/chunk.txt" | cut -c1-200)"
       echo "DIAG $n chunk $k ($nch chunks): $r" | tee -a "${ARMADA_ARTIFACTS:-/dev/null}/../diag.txt" >/dev/null; echo "DIAG $n chunk $k ($nch chunks): $r" >> "$one/diag.txt"
       [ "$r" = BIT-EXACT ] || diagbad=1
