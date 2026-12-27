@@ -138,8 +138,18 @@ for n in control f64divrel reduce welford; do
       NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 600 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
       > "$one/chunk.txt" 2>&1 || true
     echo "lift-run: $n ($d) in chunks: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
-    grep -q "BIT-EXACT" "$one/chunk.txt" ||
-      { echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"; exit 1; }
+    if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then
+      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"
+      # Where it stopped, in the compiled chunks' listing (a fault names a byte offset), and the kernel's loop.
+      at=$(grep -o ' at [0-9]*: ' "$one/chunk.txt" | head -1 | grep -o '[0-9]*')
+      if [ -n "$at" ]; then
+        hex=$(printf '%04x' "$at")
+        "${NVCC%nvcc}cuobjdump" -sass "$d/sm_90a.cubin" 2>/dev/null | grep -n "/\*$hex\*/" | head -1 | cut -d: -f1 |
+          while read -r line; do "${NVCC%nvcc}cuobjdump" -sass "$d/sm_90a.cubin" | sed -n "$((line - 60)),$((line + 20))p"; done
+      fi
+      grep -n -A12 'while (_frame.pc != LIFT_DONE)' "$d/lifted.cu" | head -30
+      exit 1
+    fi
   done
 done
 echo "lift-run: control, f64divrel, reduce and welford in chunks of three instructions bit-exact on the emulated H100"
