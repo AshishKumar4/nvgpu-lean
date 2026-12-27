@@ -122,7 +122,7 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
   echo "lift-run: $spec bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
 done
 # A kernel lifted as chunk functions (lift.py's `chunks`, a large kernel's), here a chunk every three instructions
-# (--chunk 3), so control crosses chunks everywhere: branches and divergent lanes rejoining (control), calls and
+# outside convergence regions (--chunk 3), so control crosses chunks wherever it may: branches (control), calls and
 # returns to code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
 for n in control f64divrel reduce welford; do
   mkdir -p "$one/h100" && cp -r "$out/h100/$n" "$one/h100/"
