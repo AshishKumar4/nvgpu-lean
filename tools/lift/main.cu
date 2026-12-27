@@ -358,10 +358,9 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     CK(arena.alloc(&dGlobal, global.size()));
     CK(cudaMemcpy(dGlobal, global.data(), global.size(), cudaMemcpyHostToDevice));
   }
-  CK(arena.alloc(&dShared, sharedBytes * ctas));
 
   lift::Ctx ctx{};
-  ctx.sharedAll = dShared; ctx.sharedBytes = sharedBytes;
+  ctx.sharedBytes = sharedBytes;
   ctx.globalDelta = (int64_t)((uint64_t)dGlobal - globalBase);
   ctx.hiBase = ~0ull;
   uint8_t* dModule = nullptr;
@@ -398,9 +397,6 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
     oc = k.occupancy.emplace(dyn, n).first;
   }
   const int perSM = oc->second;
-  uint8_t* dTmem = nullptr;
-  if (k.tmem) CK(arena.alloc(&dTmem, lift::TMEM_BYTES * ctas));
-  ctx.tmemAll = dTmem;
   const uint64_t resident = (uint64_t)perSM * prop.multiProcessorCount;
   // A clustered grid this GPU cannot hold at once runs as launches of as many whole clusters as it holds,
   // one after another, each cooperative: a cluster launch has a cluster's CTAs run together, not the
@@ -413,6 +409,24 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       return 1;
     }
   }
+  // The CTAs' shared windows (and tensor memory) in device memory, each CTA's its own: a grid whose windows would
+  // take more than WINDOWS_BYTES runs as launches of as many CTAs as that holds (at least as many as the GPU holds
+  // at once), one after another, each launch's windows the same memory, set up again before it (an A100 program's
+  // 1 048 576-CTA fusion of 24 KB each asked 25.8 GB of an A10's 23.7). A clustered grid's launches are of whole
+  // clusters, whose CTAs are not a range of the grid's: its windows are the whole grid's.
+  constexpr uint64_t WINDOWS_BYTES = 1ull << 30;
+  const uint64_t perCta = sharedBytes + (k.tmem ? lift::TMEM_BYTES : 0);
+  uint64_t windows = ctas;
+  if (csize == 1 && perCta * ctas > WINDOWS_BYTES) {
+    windows = std::min(ctas, std::max<uint64_t>(std::max<uint64_t>(resident, 1), WINDOWS_BYTES / std::max<uint64_t>(perCta, 1)));
+    wave = std::min(wave, windows);
+  }
+  const bool tiled = windows < ctas;
+  CK(arena.alloc(&dShared, sharedBytes * windows));
+  ctx.sharedAll = dShared;
+  uint8_t* dTmem = nullptr;
+  if (k.tmem) CK(arena.alloc(&dTmem, lift::TMEM_BYTES * windows));
+  ctx.tmemAll = dTmem;
   // The work pool's helpers: the CTAs the GPU holds beside the launch's, which then must all be
   // resident (a cooperative launch). Fewer helpers than the launch's CTAs serve its issuers one
   // after another and hold them up (the TMA + wgmma GEMM's 128 CTAs with 4 helpers on a GH200: 300
@@ -510,8 +524,11 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
 
   // Each CTA's reserved shared memory as the simulator starts it (`sharedInit<rank>`): its words
   // and their offsets, staged on the device once, written before every run (`scatterWords`).
+  // A tiled grid's (`tiled`, no clusters: every CTA rank 0) for its first launch's CTAs, each launch taking as
+  // many of them as it has CTAs: offsets in the launch's windows.
   std::vector<uint32_t> init;
-  for (uint64_t c = 0; c < ctas; ++c) {
+  uint32_t initPerCta = 0;
+  for (uint64_t c = 0; c < windows; ++c) {
     uint32_t x = c % grid.x, y = (c / grid.x) % grid.y, z = c / ((uint64_t)grid.x * grid.y);
     uint32_t rank = x % cx + cx * (y % cy + cy * (z % cz));
     auto it = meta.find("sharedInit" + std::to_string(rank));
@@ -522,6 +539,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       init.push_back((uint32_t)it->second[j + 1]);
     }
   }
+  if (windows) initPerCta = (uint32_t)(init.size() / 2 / windows);
   uint32_t* dInit; CK(arena.alloc(&dInit, 4 * init.size()));
   if (!init.empty()) CK(cudaMemcpy(dInit, init.data(), 4 * init.size(), cudaMemcpyHostToDevice));
   const uint32_t nInit = (uint32_t)(init.size() / 2);
@@ -533,12 +551,18 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   auto run = [&](float* ms) -> int {
     memset(host + oFault, 0, 4);  // a run before this one read its fault word back here
     CK(cudaMemcpyAsync(dUp, host, upBytes, cudaMemcpyHostToDevice, 0));
-    CK(cudaMemsetAsync(dShared, 0, sharedBytes * ctas, 0));
-    if (nInit) {
-      scatterWords<<<(nInit + 255) / 256, 256>>>(dShared, dInit, nInit);
-      CK(cudaGetLastError());
-    }
-    if (dTmem) CK(cudaMemsetAsync(dTmem, 0, lift::TMEM_BYTES * ctas, 0));
+    // The windows' starting state: once for the grid, or before each launch of a tiled one (below).
+    auto windowsInit = [&](uint64_t n) -> int {
+      CK(cudaMemsetAsync(dShared, 0, sharedBytes * n, 0));
+      const uint32_t words = tiled ? (uint32_t)(initPerCta * n) : nInit;
+      if (words) {
+        scatterWords<<<(words + 255) / 256, 256>>>(dShared, dInit, words);
+        CK(cudaGetLastError());
+      }
+      if (dTmem) CK(cudaMemsetAsync(dTmem, 0, lift::TMEM_BYTES * n, 0));
+      return 0;
+    };
+    if (!tiled && windowsInit(ctas)) return 1;
     if (traceHost && k.mbcount) CU(cuMemsetD32Async(k.mbcount, 0, 1, 0));
     // The pool empty: no job published (no ring entry's position matches), every slot at generation 0.
     CK(cudaMemsetAsync(dSlots, 0, sizeof(lift::Slot) * std::max<uint64_t>(slots, 1), 0));
@@ -550,6 +574,12 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       lift::Ctx c = ctx;
       c.ctaBase = (uint32_t)base;
       c.ctas = (uint32_t)std::min(wave, ctas - base);
+      if (tiled) {
+        // This launch's CTAs [base, base + c.ctas) in the same windows: CTA `cta`'s at (cta - base) of them.
+        if (windowsInit(c.ctas)) return 1;
+        c.sharedAll = dShared - base * sharedBytes;
+        if (dTmem) c.tmemAll = dTmem - base * lift::TMEM_BYTES;
+      }
       void* args[] = {&c};
       const unsigned all = (unsigned)(c.ctas + helpers);
       if (cooperative) CU(cuLaunchCooperativeKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args));
