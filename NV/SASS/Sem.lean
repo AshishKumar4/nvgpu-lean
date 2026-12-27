@@ -270,7 +270,26 @@ def decodeInt (d : Dec) : Option Run :=
               (wr (x.o (if pOut then 1 else 0)) l (if all then x.on else 0)).getD [])
     | "REDUX" | "CREDUX" =>
       -- `REDUX[.op][.S32] URd, Ra`: the reduction of Ra over the executing lanes. `CREDUX` is
-      -- sm_100a's form of the minimum and maximum.
+      -- sm_100a's form of the minimum and maximum; with `.F32` (PTX `redux.sync.{min,max}{.abs}{.NaN}.f32`,
+      -- §9.7.15.13) over binary32 values: +0.0 above -0.0, `.ABS` the inputs' magnitudes, NaN inputs left out unless
+      -- `.NAN` (then any NaN makes the result canonical NaN), all NaN a canonical NaN.
+      if i.hasMod "F32" then
+        let mx := i.hasMod "MAX"
+        if !mx && !i.hasMod "MIN" then some d.fault else
+        let isNaN (v : UInt32) : Bool := v &&& 0x7fffffff > 0x7f800000
+        -- Binary32 bits as an unsigned key in the values' order, -0.0 below +0.0.
+        let key (v : UInt32) : UInt32 := if v >>> 31 == 1 then ~~~v else v ||| 0x80000000
+        some <| d.run fun x =>
+          match (lanes x.on).mapM (fun l => x.s l 1) with
+          | none | some [] => .fault x.bad
+          | some vs =>
+            let vs := if i.hasMod "ABS" then vs.map (· &&& 0x7fffffff) else vs
+            let nums := vs.filter (!isNaN ·)
+            let r : UInt32 :=
+              if nums.isEmpty || (i.hasMod "NAN" && nums.length != vs.length) then 0x7fffffff
+              else nums.tail.foldl (fun a b => if (if mx then key b > key a else key b < key a) then b else a) nums.head!
+            x.result true fun l => wr (x.o 0) l r
+      else
       let signed := i.hasMod "S32"
       let f? : Option (UInt32 → UInt32 → UInt32) :=
         if i.hasMod "SUM" then some (· + ·) else if i.hasMod "AND" then some (· &&& ·)

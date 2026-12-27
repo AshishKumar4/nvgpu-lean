@@ -1214,6 +1214,19 @@ def f_redux(i):
     mods = i["mods"]
     s32 = "S32" in mods
     op = next((m for m in mods if m in ("SUM", "AND", "OR", "XOR", "MIN", "MAX")), "AND")
+    if "F32" in mods:
+        # Over binary32 values (Sem's `.F32`): each value as an unsigned key in their order (-0.0 below +0.0), NaN lanes
+        # given the neutral key; all NaN, or any NaN under `.NAN`, a canonical NaN.
+        if op not in ("MIN", "MAX"):
+            raise Lift(f"{i['op']} {mods}")
+        o = i["ops"]
+        v = f"({val(o[1])} & 0x7fffffffu)" if "ABS" in mods else f"(uint32_t){val(o[1])}"
+        fn, neutral = ("__reduce_max_sync", "0u") if op == "MAX" else ("__reduce_min_sync", "0xffffffffu")
+        nan_any = "_nb != 0u" if "NAN" in mods else "_nb == _em"
+        return (f"{{ const uint32_t _em = __EXEC__; const uint32_t _v = {v}; const bool _n = (_v & 0x7fffffffu) > 0x7f800000u; "
+                f"const uint32_t _nb = __ballot_sync(_em, _n); "
+                f"const uint32_t _k = {fn}(_em, _n ? {neutral} : ((_v >> 31) ? ~_v : (_v | 0x80000000u))); "
+                f"{wr(o[0], f'(({nan_any}) ? 0x7fffffffu : ((_k >> 31) ? (_k & 0x7fffffffu) : ~_k))')} }}")
     fn = {"SUM": "__reduce_add_sync", "AND": "__reduce_and_sync", "OR": "__reduce_or_sync",
           "XOR": "__reduce_xor_sync", "MIN": "__reduce_min_sync", "MAX": "__reduce_max_sync"}[op]
     o = i["ops"]

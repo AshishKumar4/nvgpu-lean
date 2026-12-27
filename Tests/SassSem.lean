@@ -435,6 +435,21 @@ def genericAtomicMixed : Kernel :=
     ins 0xc0 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0xd0 "EXIT" #[] #[] (ctrl 5)] }
 
+/-- `out[t] = max(in)` over binary32 on sm_100: `CREDUX.MAX.F32` (PTX `redux.sync.max.f32`), its inputs one 0.5, a NaN and
+-1e9 elsewhere: the maximum is 0.5 (the NaN left out), where the bits' integer maximum would be -1e9's. -/
+def credMaxF32 : Kernel :=
+  { name := "credmaxf32", sm := 100, regs := 8, params := #[(0, 8), (8, 8)], paramBytes := 16, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x218] (ctrl 1 (some 1)),
+    ins 0x20 "LDC" #["64"] #[r 6, .cbank 0 none 0x210] (ctrl 1 (some 2)),
+    ins 0x30 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b11),
+    ins 0x40 "LDG" #["E"] #[r 2, gaddr 4] (ctrl 1 (some 3)),
+    ins 0x50 "CREDUX" #["MAX", "F32"] #[.reg ⟨.ur, 8⟩, r 2] (ctrl 13 none 0b1000),
+    ins 0x60 "MOV" #[] #[r 3, .reg ⟨.ur, 8⟩] (ctrl 4),
+    ins 0x70 "IMAD" #["WIDE", "U32"] #[r 6, r 0, .imm 4, r 6] (ctrl 4 none 0b100),
+    ins 0x80 "STG" #["E"] #[gaddr 6, r 3] (ctrl 1),
+    ins 0x90 "EXIT" #[] #[] (ctrl 5)] }
+
 /-- `out[t] = 100 + t`: lane `t` stores `100 + t` to shared memory at `128 t` with an `STS` that
 reads its address on a read counter, and the next instruction, a `SHFL`, overwrites the address
 register without waiting on it: the shuffle leaves the MIO after the store, so the store reads its
@@ -671,6 +686,13 @@ def checkTiming : IO (List String) := do
   | .ok (bs, c) =>
     out := out ++ compare "writes landing in one cycle" bs[0]! ((List.range n).map fun t => (t, 100 + t))
     if c.hazards != 0 then out := out ++ [s!"writes landing in one cycle: {c.hazards} hazards"]
+  let credIn := (List.range 32).toArray.map fun t =>
+    (if t == 0 then 0x3f000000 else if t == 5 then 0x7fc00000 else 0xce6e6b28 : UInt32)
+  match ← run credMaxF32 1 32 [Array.replicate 32 0, credIn] with
+  | .error e => out := out ++ [s!"CREDUX.MAX.F32: {e}"]
+  | .ok bs =>
+    let want := (List.range 32).map fun t => (t, 0x3f000000)
+    out := out ++ compare "CREDUX.MAX.F32" bs[0]! want
   match ← run genericAtomicMixed 1 32 [Array.replicate 33 0] with
   | .error e => out := out ++ [s!"a generic atomic on shared and global memory at once: {e}"]
   | .ok bs =>
