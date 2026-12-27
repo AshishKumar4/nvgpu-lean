@@ -106,42 +106,55 @@ static int accelHarness(char *sdir, size_t sdirSize, char *bin, size_t binSize) 
   return 1;
 }
 
-// The host's GPUs the harness may run on, as CUDA_VISIBLE_DEVICES for it (`accelServer`). The program's own names
-// emulated devices (a launcher's rank 1 given "1"), which on a host of fewer GPUs names none and the harness's first
-// CUDA call fails (rank 1's harness on one A10). The host's own allow-list is the one env.sh kept before the program
-// ran (NVGPU_LEAN_HOST_DEVICES), else every GPU /proc/driver/nvidia/gpus lists: a program that left the variable as
-// it was gives the harness that list; one that names a device by number gives it that entry of the list (modulo its
-// length: a host allowing 3,5 runs rank 1's harness on 5), by a GPU's UUID that GPU.
-static void hostVisible(char *env, size_t size) {
+// The entry `i` of comma-separated `list` (malloc'd), and whether `list` holds `name` (helpers of `hostVisible`).
+static char *listEntry(const char *list, long i) {
+  while (i-- > 0 && strchr(list, ',')) list = strchr(list, ',') + 1;
+  return strndup(list, strcspn(list, ","));
+}
+static long listLength(const char *list) {
+  long n = 1;
+  for (; *list; list++) n += *list == ',';
+  return n;
+}
+static int listHolds(const char *list, const char *name) {
+  const size_t n = strlen(name);
+  for (const char *at = list;; at = strchr(at, ',') + 1) {
+    if (strcspn(at, ",") == n && !strncmp(at, name, n)) return 1;
+    if (!strchr(at, ',')) return 0;
+  }
+}
+
+// The host's GPUs the harness may run on, as its CUDA_VISIBLE_DEVICES (malloc'd; NULL: left unset), set in its
+// environment itself (`accelServer`). The program's own names emulated devices (a launcher's rank 1 given "1"), which
+// on a host of fewer GPUs names none and the harness's first CUDA call fails (rank 1's harness on one A10). The host's
+// own allow-list is the one kept before the program ran (NVGPU_LEAN_HOST_DEVICES: env.sh's, the Python emulator's),
+// else every GPU /proc/driver/nvidia/gpus lists, and it is authoritative: an empty list allows none; a program that
+// left the variable as it was gives the harness the whole list; one that names a device by number gives it that
+// entry (modulo the list's length: a host allowing 3,5 runs rank 1's harness on 5); by a UUID, that GPU where the
+// list holds it, else the list's first.
+static char *hostVisible(void) {
   const char *host = getenv("NVGPU_LEAN_HOST_DEVICES"), *v = getenv("CUDA_VISIBLE_DEVICES");
-  if (host && strchr(host, '\'')) host = NULL;
-  snprintf(env, size, host ? "CUDA_VISIBLE_DEVICES='%s'" : "-u CUDA_VISIBLE_DEVICES", host ? host : "");
-  // A host that allows no GPU (an empty list) allows the harness none.
-  if (!v || (host && (!*host || !strcmp(v, host)))) return;
-  const int hostSet = host != NULL;
-  char first[128];
-  snprintf(first, sizeof first, "%.*s", (int)strcspn(v, ","), v);
+  if (host && !*host) return strdup("");
+  if (!v || (host && !strcmp(v, host))) return host ? strdup(host) : NULL;
+  char *first = listEntry(v, 0);
   if (!strncmp(first, "GPU-", 4) || !strncmp(first, "MIG-", 4)) {
-    if (!strchr(first, '\'')) snprintf(env, size, "CUDA_VISIBLE_DEVICES='%s'", first);
-    return;
+    if (!host || listHolds(host, first)) return first;
+    free(first);
+    return listEntry(host, 0);
   }
   char *end = NULL;
   const long n = strtol(first, &end, 10);
-  if (!first[0] || *end || n < 0) return;
-  if (hostSet) {
-    // The list's entries, the n-th (modulo their number) taken.
-    long count = 1;
-    for (const char *c = host; *c; c++) count += *c == ',';
-    const char *at = host;
-    for (long i = n % count; i > 0; i--) at = strchr(at, ',') + 1;
-    snprintf(env, size, "CUDA_VISIBLE_DEVICES='%.*s'", (int)strcspn(at, ","), at);
-    return;
-  }
+  const int number = first[0] && !*end && n >= 0;
+  free(first);
+  if (!number) return host ? listEntry(host, 0) : NULL;
+  if (host) return listEntry(host, n % listLength(host));
   long gpus = 0;
   DIR *d = opendir("/proc/driver/nvidia/gpus");
   for (struct dirent *e; d && (e = readdir(d));) gpus += e->d_name[0] != '.';
   if (d) closedir(d);
-  if (gpus > 0) snprintf(env, size, "CUDA_VISIBLE_DEVICES=%ld", n % gpus);
+  char *out = NULL;
+  if (gpus > 0 && asprintf(&out, "%ld", n % gpus) < 0) out = NULL;
+  return out;
 }
 
 static int accelServer(void) {
@@ -165,10 +178,8 @@ static int accelServer(void) {
   }
   // Never this library: the harness runs on the host's own driver.
   const char *libs = getenv("NVGPU_LEAN_ACCEL_LIBRARY_PATH");
-  char visible[200];
-  hostVisible(visible, sizeof visible);
-  snprintf(cmd, sizeof cmd, "exec env -u LD_PRELOAD %s LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
-           visible, libs ? libs : "", bin, sdir);
+  snprintf(cmd, sizeof cmd, "exec env -u LD_PRELOAD LD_LIBRARY_PATH='%s' '%s' --serve 2>> '%s/serve.log'",
+           libs ? libs : "", bin, sdir);
   posix_spawn_file_actions_t fa;
   posix_spawn_file_actions_init(&fa);
   posix_spawn_file_actions_adddup2(&fa, toServer[0], 0);
@@ -186,8 +197,21 @@ static int accelServer(void) {
   posix_spawnattr_setsigmask(&sa, &mask);
   posix_spawnattr_setflags(&sa, POSIX_SPAWN_SETSIGMASK);
   char *argv[] = {"/bin/sh", "-c", cmd, NULL};
+  // The process's environment with the harness's CUDA_VISIBLE_DEVICES (`hostVisible`) in place of the program's.
   extern char **environ;
-  int e = posix_spawn(&server.pid, "/bin/sh", &fa, &sa, argv, environ);
+  size_t nenv = 0;
+  while (environ[nenv]) nenv++;
+  char **envp = calloc(nenv + 2, sizeof *envp), *visible = hostVisible(), *visibleVar = NULL;
+  if (!envp) return 0;
+  size_t at = 0;
+  for (size_t i = 0; i < nenv; i++)
+    if (strncmp(environ[i], "CUDA_VISIBLE_DEVICES=", 21) != 0) envp[at++] = environ[i];
+  if (visible && asprintf(&visibleVar, "CUDA_VISIBLE_DEVICES=%s", visible) >= 0) envp[at++] = visibleVar;
+  envp[at] = NULL;
+  int e = posix_spawn(&server.pid, "/bin/sh", &fa, &sa, argv, envp);
+  free(envp);
+  free(visible);
+  free(visibleVar);
   posix_spawn_file_actions_destroy(&fa);
   posix_spawnattr_destroy(&sa);
   close(toServer[0]);
