@@ -981,14 +981,44 @@ static void busyAdd(int d) {
   busyOps += (uint64_t)(int64_t)d;
 }
 
+// Called once when the context fails (its error made sticky): libraries whose work the failure strands (the emulated
+// NCCL's collectives, whose host work a failed context skips, captured in graphs too) end it for their peers.
+static void (*failureHooks[8])(CUresult);
+static int nFailureHooks;
+void nvgpuLeanOnFailure(void (*fn)(CUresult)) {
+  pthread_mutex_lock(&workLock);
+  int known = 0;
+  for (int i = 0; i < nFailureHooks; i++) known |= failureHooks[i] == fn;
+  if (!known && nFailureHooks < 8) failureHooks[nFailureHooks++] = fn;
+  const CUresult already = sticky;
+  pthread_mutex_unlock(&workLock);
+  if (already) fn(already);
+}
+// The context's failure kept (the lock held): 1 when this is it, its hooks then run once the lock is let go
+// (`failureTell`).
+static int failureKeep(CUresult r) {
+  if (r == CUDA_SUCCESS || sticky) return 0;
+  sticky = r;
+  return 1;
+}
+static void failureTell(CUresult r) {
+  pthread_mutex_lock(&workLock);
+  void (*hooks[8])(CUresult);
+  const int n = nFailureHooks;
+  memcpy(hooks, failureHooks, sizeof hooks);
+  pthread_mutex_unlock(&workLock);
+  for (int i = 0; i < n; i++) hooks[i](r);
+}
+
 // Work done: the device's failure kept, every waiter told.
 static void finished(CUresult r) {
   pthread_mutex_lock(&workLock);
-  if (r != CUDA_SUCCESS && !sticky) sticky = r;
+  const int failed = failureKeep(r);
   epoch++;
   workSince = wallNow();
   pthread_cond_broadcast(&workCv);
   pthread_mutex_unlock(&workLock);
+  if (failed) failureTell(r);
 }
 
 // Dependency collection and completion state are protected by workLock.
@@ -1125,13 +1155,14 @@ static CUresult runSubmitted(Op *o) {
   if (o->exec) { execRelease(o->exec); o->exec = NULL; }
   pthread_mutex_lock(&workLock);
   if (slot >= 0) running[slot].o = NULL;
-  if (r && !sticky) sticky = r;
+  const int failed = failureKeep(r);
   o->completion->done = 1;
   if (o->profCounted) profPending--;
   epoch++;
   workSince = wallNow();
   pthread_cond_broadcast(&workCv);
   pthread_mutex_unlock(&workLock);
+  if (failed) failureTell(r);
   return r;
 }
 

@@ -73,6 +73,7 @@ typedef struct ncclWindow_vidmem *ncclWindow_t;
 
 // The libcuda's device memory through the host (cuda.c), callable from a stream's host function.
 CUresult nvgpuLeanRead(void *dst, CUdeviceptr src, size_t n);
+void nvgpuLeanOnFailure(void (*fn)(CUresult));
 CUresult nvgpuLeanWrite(CUdeviceptr dst, const void *src, size_t n);
 uint64_t nvgpuLeanDeviceNs(int g);
 void nvgpuLeanDeviceWaitNs(int g, uint64_t ns);
@@ -393,10 +394,35 @@ ncclResult_t ncclCommDestroy(ncclComm_t comm);
 ncclResult_t ncclCommAbort(ncclComm_t comm);
 static void shareLeave(Clique *c, int rank);
 
+// The context failed (`nvgpuLeanOnFailure`): every clique of this process aborted, its peers told. Its host work,
+// a collective's included, is skipped from here (in a graph's replay too), and its peers would wait for it for ever.
+static void cliquesFail(CUresult r) {
+  pthread_mutex_lock(&cliqueLock);
+  for (Clique *c = cliques; c; c = c->next) {
+    pthread_mutex_lock(&c->lock);
+    c->aborted = 1;
+    pthread_cond_broadcast(&c->changed);
+    const int local = c->mode == 1;
+    pthread_mutex_unlock(&c->lock);
+    if (!local) shareAbort(c);
+  }
+  pthread_mutex_unlock(&cliqueLock);
+  fprintf(stderr, "nvgpu-lean NCCL: the context failed (%d); every communicator's clique aborted\n", (int)r);
+}
+
 static Clique *cliqueOf(const ncclUniqueId *id, int nranks) {
   pthread_mutex_lock(&cliqueLock);
   Clique *c = cliques;
   while (c && memcmp(&c->id, id, sizeof *id) != 0) c = c->next;
+  static int hooked;
+  if (!hooked) {
+    hooked = 1;
+    pthread_mutex_unlock(&cliqueLock);
+    nvgpuLeanOnFailure(cliquesFail);  // may run it at once (the context failed already): not under the lock
+    pthread_mutex_lock(&cliqueLock);
+    c = cliques;
+    while (c && memcmp(&c->id, id, sizeof *id) != 0) c = c->next;
+  }
   if (!c) {
     c = calloc(1, sizeof *c);
     c->id = *id;
@@ -672,7 +698,7 @@ static void shareLeave(Clique *c, int rank) {
 // rank's that cannot write what its peers would wait for. A change of the directory's mode, not a file made: it needs
 // no free inode, block or descriptor, which a full NVGPU_LEAN_NCCL_DIR (the failure it reports) may not have.
 static void shareAbort(Clique *c) {
-  if (chmod(c->dir, ABORTED_MODE) != 0)
+  if (chmod(c->dir, ABORTED_MODE) != 0 && errno != ENOENT)  // gone: every rank has left it
     fprintf(stderr, "nvgpu-lean NCCL: %s not marked aborted: %s\n", c->dir, strerror(errno));
 }
 
