@@ -290,7 +290,7 @@ private def enterStage (m : L2Mem) (t sm : Nat) (x : LineReq) : L2Mem :=
     let t := max t (m.farWriteOut.getD x.line 0)
     let (_, last, m) := m.take .farOut t x.bytes
     let m := if !x.req.op.writes then m else
-      let wo := if m.farWriteOut.size < 4096 then m.farWriteOut else m.farWriteOut.filter fun _ v => v > t0
+      let wo := if m.farWriteOut.size < 4096 then m.farWriteOut else m.farWriteOut.filter fun _ v => v > t
       { m with farWriteOut := wo.insert x.line last }
     let m := { m with counters := { m.counters with l2FarSectors := m.counters.l2FarSectors + popcount x.sectors } }
     m.push (last + c.out[1]!) (.slice id)
