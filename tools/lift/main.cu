@@ -119,7 +119,12 @@ __global__ void scatterWords(uint8_t* base, const uint32_t* pairs, uint32_t n) {
 }
 
 // A lifted kernel loaded from its cubin.
-struct Kernel { CUmodule mod; CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock, tmem; CUdeviceptr mblog, mbcount; };
+struct Kernel {
+  CUmodule mod; CUfunction f; uint32_t threads, paramBase, paramBytes; bool clock, tmem; CUdeviceptr mblog, mbcount;
+  // Its blocks a multiprocessor holds by dynamic shared memory, its limit set for that size once (`runDir`): the
+  // kernel's own, so a module unloaded and another loaded whose function has the same handle sets and reads its own.
+  mutable std::map<size_t, int> occupancy;
+};
 
 static int loadKernel(const std::string& cubin, Kernel* k) {
   CUmodule m;
@@ -385,13 +390,12 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
   uint64_t clusters = ctas / csize;
   const size_t dyn = (size_t)warps * lift::WARP_SMEM;
   // The kernel's dynamic shared memory limit and its occupancy, set and read once a kernel and size.
-  static std::map<std::pair<CUfunction, size_t>, int> occupancy;
-  auto oc = occupancy.find({k.f, dyn});
-  if (oc == occupancy.end()) {
+  auto oc = k.occupancy.find(dyn);
+  if (oc == k.occupancy.end()) {
     CU(cuFuncSetAttribute(k.f, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, (int)dyn));
     int n = 0;
     CU(cuOccupancyMaxActiveBlocksPerMultiprocessor(&n, k.f, (int)threads, dyn));
-    oc = occupancy.emplace(std::make_pair(k.f, dyn), n).first;
+    oc = k.occupancy.emplace(dyn, n).first;
   }
   const int perSM = oc->second;
   uint8_t* dTmem = nullptr;

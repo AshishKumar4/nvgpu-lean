@@ -343,7 +343,9 @@ static unsigned long long cgroupMemory(void) {
       if (!c || !p) continue;
       *p = 0;
       int memory = 0;
-      for (char *t = strtok(c + 1, ","); t; t = strtok(NULL, ",")) memory |= !strcmp(t, "memory");
+      // strtok_r: the build workers read their caps at once (`firstKB`).
+      char *save = NULL;
+      for (char *t = strtok_r(c + 1, ",", &save); t; t = strtok_r(NULL, ",", &save)) memory |= !strcmp(t, "memory");
       if (memory) v = cgroupLeast("/sys/fs/cgroup/memory", p + 1, "memory.limit_in_bytes");
     }
     if (v && (!least || v < least)) least = v;
