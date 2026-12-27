@@ -1368,12 +1368,21 @@ static ncclResult_t splitChild(SplitCall *s, Clique *nc, int rank) {
 // registered.
 static void splitFinish(SplitCall *s);
 static ncclResult_t splitPrepare(SplitCall *s);
+static ncclResult_t splitMake(SplitCall *s);
 static ncclResult_t splitShared(SplitCall *s) {
   s->prepared = splitPrepare(s);
   splitFinish(s);
   return s->prepared;
 }
 static ncclResult_t splitPrepare(SplitCall *s) {
+  *s->out = NULL;  // none until it is made: `splitFinish` reads it whatever happens first
+  const ncclResult_t r = splitMake(s);
+  // Failed: the parent aborted now, before any of this thread's group waits in its finish for a ready word this
+  // one will never write.
+  if (r != ncclSuccess) shareAbort(s->parent->clique);
+  return r;
+}
+static ncclResult_t splitMake(SplitCall *s) {
   Clique *c = s->parent->clique;
   const int n = c->nranks, me = s->parent->rank;
   char prefix[64];
