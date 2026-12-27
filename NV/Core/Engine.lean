@@ -1514,7 +1514,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
                 let n := words r.bytes
                 let part := r.sharedPart
                 atomWb := some fun respG w' => wb ((List.range part.size).foldl (fun out l =>
-                  if (part[l]?.join).isSome then
+                  if (part[l]?.join).isSome && r.op.returns then
                     (List.range n).foldl (fun o j => o.set! (l * n + j) (respS[l * n + j]?.getD 0)) out
                   else out) respG) w'
               | .error e => return .error s!"{ins.opcode} at pc {ins.pc}: {e}"
