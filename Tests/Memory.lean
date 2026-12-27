@@ -148,7 +148,7 @@ def tests : Except String T := do
   -- the same 512 stores on the link, then SM 0's stores to far lines B and A behind them (4096 entries), A stored
   -- again (its start behind A's first, past B's end), and B loaded at once: pruned at A's delayed start, B's entry
   -- went and the load passed B's store.
-  let farLines := ((List.range 16000).map (base.toNat / cfg.lineBytes + 200000 + ·)).filter fun line =>
+  let farLines := ((List.range 16000).map (base.toNat / cfg.lineBytes + size / cfg.lineBytes - 16000 + ·)).filter fun line =>
     spread line cfg.slices * cfg.partitions / cfg.slices != cfg.nearPartition[0]!
   let hist := (farLines.take 3582).map fun line => (100, origin, req .global .st [some (g line)] (data := #[1]))
   let jam2 := (peers.take 64).flatMap fun s => (List.range 8).map fun i =>
@@ -159,8 +159,8 @@ def tests : Except String T := do
   let (_, ds) ← runAll fresh (hist ++ jam2 ++ [(20001, origin, req .global .st [some lineB] (data := #[11])),
     (20001, origin, req .global .st [some lineA] (data := #[12])), (20002, origin, req .global .st [some lineA] (data := #[13])),
     (20003, origin, req .global .ld [some lineB] (hint := #[".cg"]))])
-  t := t.check "a far load after the write-out table's pruning reads its thread's store" (ds.back!.resp == #[11])
-    s!"{ds.back!.resp}"
+  t := t.check "a far load after the write-out table's pruning reads its thread's store" (farLines.length ≥ 3584 && ds.back!.resp == #[11])
+    s!"{farLines.length} far lines; {ds.back!.resp}"
   -- A slice serves hits under misses: an L2 hit behind 256 line misses to its slice (other SMs')
   -- is answered as on an idle slice, while the misses wait for DRAM.
   let hitLine := lineIn true 900
