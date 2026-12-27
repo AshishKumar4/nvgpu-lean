@@ -483,6 +483,18 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     goto done;
   }
   {
+    // A kernel lifted in chunks (lift.py's `LIFT_CHUNKED`: one of thousands of instructions) built with NVVM's
+    // optimizers from its first build: unoptimized, its 52,120 instructions (a Pallas flash attention forward) gave
+    // 67 MB of PTX that ptxas's -O0 had not assembled in 25 minutes; optimized, NVVM took 125 s and ptxas's -O0 76 s.
+    if (!optimized && opt[0]) {
+      snprintf(path, sizeof path, "%s/lifted.cu", work);
+      char head[2048] = "";
+      FILE *lf = fopen(path, "r");
+      const size_t got = lf ? fread(head, 1, sizeof head - 1, lf) : 0;
+      if (lf) fclose(lf);
+      head[got] = 0;
+      if (strstr(head, "\n#define LIFT_CHUNKED 1\n")) opt = "";
+    }
     // The compile, kept by what it compiles (the lifted source, the runtime it includes, the target,
     // the flags and the compiler) under accel/cubins: a lifter change that leaves a kernel's CUDA as it
     // was recompiles nothing, where a key of the lifter's sources recompiled every kernel.
