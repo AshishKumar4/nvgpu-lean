@@ -1251,18 +1251,19 @@ def decodeMem (d : Dec) : Option Run :=
       { space := .global, op := .ld, bytes, sem, scope, addrs := addrs false a on w' }
     some <| d.run fun x => .mem (req x.on) (x.fin x.w) (load (d.o 0) n extend x.on)
   | "QSPC" =>
-    -- `QSPC.E.{G|S|L} Pd, RZ, [addr]` (PTX `isspacep.{global|shared|local}`): whether the
-    -- generic address lies in the space's window (`genericTarget`; shared: the executing CTA's
-    -- own). The second destination is RZ in every listing seen; others fault.
-    let target := if i.hasMod "G" then some Space.global else if i.hasMod "S" then some .shared
-      else if i.hasMod "L" then some .local else none
+    -- `QSPC.E.{G|S|L|D} Pd, RZ, [addr]` (PTX `isspacep.{global|shared::cta|local|shared::cluster}`): whether
+    -- the generic address lies in the space's window (`genericTarget`; S: the executing CTA's own shared memory, D:
+    -- any of its cluster's, its own among them). nvcc's generic float atomicAdd on sm_90 asks D first. The second
+    -- destination is RZ in every listing seen; others fault.
+    let target : Option (List Space) := if i.hasMod "G" then some [.global] else if i.hasMod "S" then some [.shared]
+      else if i.hasMod "L" then some [.local] else if i.hasMod "D" then some [.shared, .sharedCluster] else none
     match target, d.o 1 with
     | some sp, .reg ⟨.r, 255⟩ _ =>
       if !isAddr (d.o 2) then some d.fault else
       let a := wideE false (d.o 2)
       some <| d.res d.uniform fun x l => do
         let (s', _) := genericTarget x.env d.k.sm (← addr x.v l a)
-        wrP (x.o 0) l (s' == sp)
+        wrP (x.o 0) l (sp.contains s')
     | _, _ => some d.fault
   | "ATOMG" | "ATOMS" | "RED" | "REDG" | "ATOM" => do
     -- `ATOMG.E.op[.type][.STRONG.scope] Pd, Rd, [addr], Rb[, Rc]`, `ATOMS.op Rd, [addr], Rb`,
