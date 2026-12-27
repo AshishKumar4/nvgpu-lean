@@ -133,9 +133,13 @@ for n in control f64divrel reduce welford; do
     "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
       -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 ||
       { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
-    emu > "$one/chunk.txt" 2>&1 || true
+    t0=$(date +%s)
+    LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
+      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 600 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
+      > "$one/chunk.txt" 2>&1 || true
+    echo "lift-run: $n ($d) in chunks: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
     grep -q "BIT-EXACT" "$one/chunk.txt" ||
-      { echo "lift-run on the emulated H100: $n in chunks not bit-exact ($d)"; tail -5 "$one/chunk.txt"; exit 1; }
+      { echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"; exit 1; }
   done
 done
 echo "lift-run: control, f64divrel, reduce and welford in chunks of three instructions bit-exact on the emulated H100"
