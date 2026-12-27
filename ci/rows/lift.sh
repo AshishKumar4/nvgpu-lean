@@ -144,8 +144,10 @@ for n in control f64divrel reduce welford; do
       at=$(grep -o ' at [0-9]*: ' "$one/chunk.txt" | head -1 | grep -o '[0-9]*')
       if [ -n "$at" ]; then
         hex=$(printf '%04x' "$at")
-        "${NVCC%nvcc}cuobjdump" -sass "$d/sm_90a.cubin" 2>/dev/null | grep -n "/\*$hex\*/" | head -1 | cut -d: -f1 |
-          while read -r line; do "${NVCC%nvcc}cuobjdump" -sass "$d/sm_90a.cubin" | sed -n "$((line - 60)),$((line + 20))p"; done
+        objdump="$(dirname "$(command -v "${NVCC:-nvcc}")")/cuobjdump"
+        "$objdump" -sass "$d/sm_90a.cubin" > "$one/chunk.sass" 2>&1
+        line=$(grep -n "/\*$hex\*/" "$one/chunk.sass" | head -1 | cut -d: -f1)
+        [ -z "$line" ] || sed -n "$((line - 80)),$((line + 20))p" "$one/chunk.sass"
       fi
       grep -n -A12 'while (_frame.pc != LIFT_DONE)' "$d/lifted.cu" | head -30
       exit 1
