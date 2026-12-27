@@ -2210,16 +2210,16 @@ def print_chunked(prog, rows, pieces, kept):
     names = []
     for t, n, ref in FRAME_FIELDS:
         if ref:
-            names.append(f"{t}& {n} = *_f.{n};")
+            names.append(f"{t}& {n} = *_frame.{n};")
         elif n in FRAME_ARRAYS:
-            names.append(f"{t}* const {n} = _f.{n};")
+            names.append(f"{t}* const {n} = _frame.{n};")
         else:
-            names.append(f"const {t} {n} = _f.{n};")
+            names.append(f"const {t} {n} = _frame.{n};")
     if SHARED_BARS:
-        names.append("uint32_t (*const s_bar)[16][2] = _f.s_bar;")
-    names.append("uint32_t& _pc = _f.pc;")
+        names.append("uint32_t (*const s_bar)[16][2] = _frame.s_bar;")
+    names.append("uint32_t& _pc = _frame.pc;")
     for c, (text, b) in enumerate(zip(texts, ends)):
-        print(f"static __device__ __noinline__ void lift_chunk{c}(LiftFrame& _f) {{")
+        print(f"static __device__ __noinline__ void lift_chunk{c}(LiftFrame& _frame) {{")
         print("  " + " ".join(names))
         joins = sorted(s for s in kept if f"_jn{s:x}" in text)
         if joins:
@@ -2235,12 +2235,12 @@ def print_chunked(prog, rows, pieces, kept):
     print("  PROLOGUE")
     print(f"  uint32_t _jnv[{max(len(kept), 1)}] = {{}};")
     init = [f"&{n}" if ref else n for t, n, ref in FRAME_FIELDS] + (["s_bar"] if SHARED_BARS else [])
-    print(f"  LiftFrame _f = {{{', '.join(init)}, {prog[0]['pc']:#x}u}};")
-    print("  while (_f.pc != LIFT_DONE) {")
+    print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u}};")
+    print("  while (_frame.pc != LIFT_DONE) {")
     for c in range(len(starts)):
-        call = f"lift_chunk{c}(_f);"
+        call = f"lift_chunk{c}(_frame);"
         if c + 1 < len(starts):
-            print(f"    {'if' if c == 0 else 'else if'} (_f.pc < {prog[starts[c + 1]]['pc']:#x}u) {call}")
+            print(f"    {'if' if c == 0 else 'else if'} (_frame.pc < {prog[starts[c + 1]]['pc']:#x}u) {call}")
         else:
             print(f"    else {call}" if c else f"    {call}")
     print("  }")
