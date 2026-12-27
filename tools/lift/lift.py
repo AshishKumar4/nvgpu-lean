@@ -2263,11 +2263,18 @@ def print_chunked(prog, rows, pieces, kept):
     print(f"  uint32_t _jnv[{max(len(kept), 1)}] = {{}};")
     init = [f"&{n}" if ref else n for t, n, ref in FRAME_FIELDS] + (["s_bar"] if SHARED_BARS else [])
     print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u}};")
+    # One chunk at a time a warp: the one holding the lowest next instruction of the warp's live lanes (`LIVE`, which
+    # a thread's exit leaves), chosen alike by every lane, and entered by the lanes whose next instruction it holds;
+    # the rest wait for them past the call. Lanes in two chunks at once (each lane calling its own) deadlocked: those
+    # waiting at a join inside one (`__syncwarp`) for lanes that the compiler's reconvergence after the other call
+    # held (the lift row's control in chunks, a BSYNC convergence deadlock on the emulated H100).
     print("  while (_frame.pc != LIFT_DONE) {")
+    print("    const uint32_t _lo = __reduce_min_sync(LIVE, _frame.pc);")
     for c in range(len(starts)):
         call = f"lift_chunk{c}(_frame);"
         if c + 1 < len(starts):
-            print(f"    {'if' if c == 0 else 'else if'} (_frame.pc < {prog[starts[c + 1]]['pc']:#x}u) {call}")
+            end = prog[starts[c + 1]]["pc"]
+            print(f"    {'if' if c == 0 else 'else if'} (_lo < {end:#x}u) {{ if (_frame.pc < {end:#x}u) {call} }}")
         else:
             print(f"    else {call}" if c else f"    {call}")
     print("  }")
