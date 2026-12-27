@@ -2166,12 +2166,34 @@ CHUNK = 512
 CHUNK_FROM = 4096
 
 
-def chunks(prog):
+def chunks(prog, meets):
     """The instructions (their indices in `prog`) that begin a chunk function, the first's aside: none for a
-    kernel of up to CHUNK_FROM instructions, which is lifted as one function."""
+    kernel of up to CHUNK_FROM instructions, which is lifted as one function. A chunk begins every CHUNK
+    instructions or at the first after them outside every convergence region: a rejoining branch's (`meets`, from
+    the branch to its target) and a `BSSY`'s (to its target). Lanes waiting at a region's end (`__syncwarp`) in one
+    chunk while the rest are in another would wait for ever: those return to the kernel's loop, whose own
+    reconvergence after its calls waits for the lanes held in the chunk."""
     if len(prog) <= CHUNK_FROM:
         return []
-    return list(range(CHUNK, len(prog), CHUNK))
+    at = {i["pc"]: k for k, i in enumerate(prog)}
+    spans = [(min(bs), t) for t, bs in meets.items()]
+    spans += [(i["pc"], o["pc"]) for i in prog if i["op"] == "BSSY" for o in i["ops"] if o["k"] == "target"]
+    # depth[k] > 0: instruction k lies inside a region, after its opening and up to its end.
+    depth = [0] * (len(prog) + 1)
+    for s, t in spans:
+        if s in at and t > s:
+            depth[at[s] + 1] += 1
+            depth[at.get(t, len(prog) - 1) + 1] -= 1
+    for k in range(1, len(prog) + 1):
+        depth[k] += depth[k - 1]
+    out, k = [], CHUNK
+    while k < len(prog):
+        while k < len(prog) and depth[k] > 0:
+            k += 1
+        if k < len(prog):
+            out.append(k)
+        k += CHUNK
+    return out
 
 
 # What a chunk function shares with the kernel (`LiftFrame`, one a thread, passed by address): the names PROLOGUE
@@ -2290,7 +2312,7 @@ def main():
             errors.append(str(e))
     meets = joins(prog, bodies) if not errors else {}
     kept = sorted({s for ss in meets.values() for s in ss})
-    pieces = chunks(prog) if not errors else []
+    pieces = chunks(prog, meets) if not errors else []
     # Each chunk entered at its first instruction (`print_chunked`), the kernel's first among them.
     targets |= {prog[k]["pc"] for k in [0] + pieces} if pieces else set()
     rows = []
