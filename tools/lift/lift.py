@@ -2213,7 +2213,8 @@ def main():
     meets = joins(prog, bodies) if not errors else {}
     kept = sorted({s for ss in meets.values() for s in ss})
     pieces = chunks(prog) if not errors else []
-    targets |= {prog[k]["pc"] for k in pieces}
+    # Each chunk entered at its first instruction (`print_chunked`), the kernel's first among them.
+    targets |= {prog[k]["pc"] for k in [0] + pieces} if pieces else set()
     rows = []
     for i in prog:
         pc = i["pc"]
