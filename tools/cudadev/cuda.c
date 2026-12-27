@@ -474,16 +474,17 @@ static void reportClocks(void) {
 
 // The process's exit status N where its context failed and it was exiting with 0 (NVGPU_LEAN_EXIT_STATUS, cuInit); a
 // nonzero status of its own is kept.
+// The status is the one cuInit read and checked, passed as `arg`: the environment at exit may no longer hold it.
 static void exitOnFailure(int status, void *arg) {
-  (void)arg;
+  const int n = (int)(intptr_t)arg;
   const CUresult e = sticky;
   if (!e || status != 0) return;
   const char *name = "?";
   cuGetErrorName(e, &name);
   fprintf(stderr, "nvgpu-lean: the context failed (%s) and NVGPU_LEAN_EXIT_STATUS is set: exiting with status %d\n", name,
-          atoi(getenv("NVGPU_LEAN_EXIT_STATUS")));
+          n);
   fflush(stderr);
-  _exit(atoi(getenv("NVGPU_LEAN_EXIT_STATUS")));
+  _exit(n);
 }
 
 CUresult CUDAAPI cuInit(unsigned int flags) {
@@ -546,7 +547,8 @@ CUresult CUDAAPI cuInit(unsigned int flags) {
     // with CUDA.
     {
       const char *v = getenv("NVGPU_LEAN_EXIT_STATUS");
-      if (v && atoi(v) > 0 && atoi(v) < 256) on_exit(exitOnFailure, NULL);
+      const int n = v ? atoi(v) : 0;
+      if (n > 0 && n < 256) on_exit(exitOnFailure, (void *)(intptr_t)n);
     }
     state = stateMap(1);
     if (state) {
