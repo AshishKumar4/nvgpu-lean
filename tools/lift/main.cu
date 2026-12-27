@@ -764,7 +764,26 @@ int main(int argc, char** argv) {
           // A new size: the bytes it keeps kept, in place (`growTo`), the rest zero (the segment's and what the
           // backend knew of it alike). A segment keeps its base (the device's window, `resBase`): another is refused.
           const uint64_t old = segs[i].size;
-          ok = (old == 0 || segs[i].base == base) && growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
+          const bool same = old == 0 || segs[i].base == base;
+          ok = same && growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
+          if (!ok && same) {
+            // No room: the runs' scratch buffers (`arenaKept`, grown to the largest run's and kept) let go first, no
+            // run being in flight at a request of this kind, and the growth tried again; what the harness holds
+            // said on serve.log either way (an A10 the harness held 20 GB of refused an A100 program's 5.4 GB).
+            size_t arena = 0, held = 0;
+            for (auto& k : arenaKept) {
+              arena += k.second;
+              if (k.first) cudaFree(k.first);
+              k = {nullptr, 0};
+            }
+            for (auto& [j, g] : growD) held += g.mapped;
+            for (auto& [j, g] : growSeen) held += g.mapped;
+            size_t freeB = 0, totalB = 0;
+            cudaMemGetInfo(&freeB, &totalB);
+            fprintf(stderr, "lift-run: segment %u to %llu bytes: %zu bytes of segments held, %zu of run buffers let go, %zu of %zu free\n",
+                    i, (unsigned long long)size, held, arena, freeB, totalB);
+            ok = growTo(growD[i], size ? size : 1) && growTo(growSeen[i], size ? size : 1);
+          }
           uint8_t* d = (uint8_t*)growD[i].va;
           uint8_t* seen = (uint8_t*)growSeen[i].va;
           if (ok && size > old)
