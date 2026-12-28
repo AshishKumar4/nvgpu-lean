@@ -273,6 +273,9 @@ structure Result where
   /-- The cycle the launch was stopped at (`Launch.untilCycle`) with work left, if it was: its
   memory is then what the work had done by that cycle. -/
   stoppedAt : Option Nat := none
+  /-- When it was stopped: each warp still live, its SM, CTA and slot, where its lanes are (`Warp.places`), and the
+  lanes waiting at a convergence barrier and sleeping (hex masks), the first 64. -/
+  stoppedWarps : Array String := #[]
 
 /-- The fences whose completion waits for their CTA's bulk copies in flight: GPU and system scope
 (tchand.cu on the B200; a CTA-scope `MEMBAR.ALL.CTA` does not, nor `fence.proxy.async`). -/
@@ -2754,6 +2757,16 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                     acc.modify (i % Pipe.count) (max · sm.pipeWork[i]!)) acc) (Array.replicate Pipe.count 0)
                 issueMax := sms.foldl (fun m sm => sm.issued.foldl max m) 0
                 unqualified := unqualified k }
+  let hex (m : UInt32) : String := String.ofList (Nat.toDigits 16 m.toNat)
+  let stoppedWarps : Array String := if stopped.isNone then #[] else Id.run do
+    let mut out := #[]
+    for si in [0:sms.size] do
+      for slot in [0:sms[si]!.slots.size] do
+        let s := sms[si]!.slots[slot]!
+        if s.w.live != 0 && out.size < 64 then
+          out := out.push (s!"SM {si} CTA {s.cta} slot {slot}: lanes at {s.w.places fun q => (k.code[q]?).map (·.pc)}; " ++
+            s!"waiting {hex s.w.waiting}, sleeping {hex (s.w.sleeping &&& s.w.live)}")
+    return out
   -- Each SM's active cycles, one still holding a CTA (a launch stopped early) counted to the end.
   let active := sms.map fun sm =>
     sm.activeCycles + (if sm.resident > 0 then c.cycles - min c.cycles sm.activeSince else 0)
@@ -2839,7 +2852,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         s!"depends on their order: {adds} addresses; {String.intercalate ", " ((addEx.toList.take 4).map hexAddr)}")
     return races
   return .ok (machine, { global := mem.global, counters := c, printf := printfOut, hazards, races,
-                         stoppedAt := stopped,
+                         stoppedAt := stopped, stoppedWarps,
                          traces := (traces.toArray.qsort (·.1 < ·.1)).map (·.2),
                          tsim := if !l.tsim then ByteArray.empty else
                            let launch := Lean.Json.mkObj [

@@ -354,15 +354,8 @@ def barrier (x : Issue) (expect : UInt32) (clear : Option Nat := none) : Out :=
     let b := match clear with | some n => w.b.set! n 0 | none => w.b
     .next ({ w with waiting := w.waiting &&& ~~~atPc, b }.advance atPc x.pc)
   else if x.m &&& w.waiting == x.m && (w.live &&& ~~~w.waiting) == 0 then
-    -- Where every live lane waits, as `byte offset: lanes` (a hex mask): the lanes this one waits for are at the others.
-    let places := (lanes w.live).foldl (fun (acc : List (Nat × UInt32)) l =>
-      let b := (1 : UInt32) <<< l.toUInt32
-      match acc.find? (·.1 == w.pc l) with
-      | some _ => acc.map fun (q, m) => if q == w.pc l then (q, m ||| b) else (q, m)
-      | none => acc ++ [(w.pc l, b)]) []
-    let whereAt := ", ".intercalate (places.map fun (q, m) =>
-      s!"{((x.k.code[q]?).map (·.pc)).getD q}: {String.ofList (Nat.toDigits 16 m.toNat)}")
-    .fault s!"{x.i.full} at {x.i.pc}: convergence deadlock (waiting for {String.ofList (Nat.toDigits 16 (w.live &&& expect).toNat)}; lanes at {whereAt})"
+    -- Where every live lane waits: the lanes this one waits for are at the others.
+    .fault s!"{x.i.full} at {x.i.pc}: convergence deadlock (waiting for {String.ofList (Nat.toDigits 16 (w.live &&& expect).toNat)}; lanes at {w.places fun q => (x.k.code[q]?).map (·.pc)})"
   else .next { w with waiting := w.waiting ||| x.m }
 
 /-- The NUL-terminated string at `a` in the module's data, if it lies there. -/

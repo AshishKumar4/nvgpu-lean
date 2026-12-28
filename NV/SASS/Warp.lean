@@ -94,6 +94,17 @@ def laneOn (m : UInt32) (l : Nat) : Bool := (m >>> l.toUInt32) &&& 1 == 1
 /-- Lane `l`'s next instruction index. -/
 def pc (w : Warp) (l : Nat) : Nat := w.conv.getD w.pcs[l]!
 
+/-- Where the warp's live lanes are, as `byte offset: lanes` (a hex mask) for each instruction one is at, in lane
+order; `code` gives an instruction index's byte offset. -/
+def places (w : Warp) (offset : Nat → Option Nat) : String :=
+  let at_ := (List.range 32).foldl (fun (acc : List (Nat × UInt32)) l =>
+    if (w.live >>> l.toUInt32) &&& 1 == 0 then acc else
+    let b := (1 : UInt32) <<< l.toUInt32
+    match acc.find? (·.1 == w.pc l) with
+    | some _ => acc.map fun (q, m) => if q == w.pc l then (q, m ||| b) else (q, m)
+    | none => acc ++ [(w.pc l, b)]) []
+  ", ".intercalate (at_.map fun (q, m) => s!"{(offset q).getD q}: {String.ofList (Nat.toDigits 16 m.toNat)}")
+
 /-- The instruction index to execute next and the lanes executing it: the live lanes whose
 program counter is the smallest, among the lanes not waiting at a convergence barrier if there are
 any, and among those the lanes not sleeping (`NANOSLEEP`, `YIELD`) if there are any. (Which divergent path the hardware
