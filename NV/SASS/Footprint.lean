@@ -345,7 +345,7 @@ def formFootprint (i : Instr) : Footprint :=
         if op == "LDSM" then { reads := operand (o 1), writes := dst (o 0) (x.num * x.regs) }
         else { reads := operand (o 0) ++ operand (o 1) (x.num * x.regs) }
       | none => conservative
-    | "BSSY" => { reads := rd [0], sets := dst (o 0) }
+    | "BSSY" => { sets := dst (o 0) }
     | "BREAK" => { reads := rd [0], sets := dst (o 0) }
     | "BSYNC" => { reads := rd [0], sets := dst (o 0) }
     | "BMOV" =>

@@ -24,15 +24,13 @@ fixed-latency results (Huerta et al. 2025 §4), so code whose control bits are t
 reads the old register values here as on silicon. Memory loads write back the same way
 (`Effect.mem`).
 
-Divergence follows the convergence-barrier model of `sm_70` and later: `BSSY Bx` adds the
+Divergence follows the convergence-barrier model of `sm_70` and later: `BSSY Bx` records the
 lanes that will meet at the matching `BSYNC Bx`; a lane reaching `BSYNC` (or `WARPSYNC`) waits
 until every live lane it waits for has arrived, and the warp meanwhile runs its other lanes
-(`Warp.current`); the lanes' meeting clears the barrier. (Executing the barrier's ADD sets the
-executing threads' bits of its register, and their synchronization clears it: NVIDIA, US 10,067,768
-B2, "Execution of divergent threads using a convergence barrier". `BMOV.32.CLEAR`, which saves a
-barrier around a call that reuses it, clears it for that reason.) A subset entering the region
-while lanes of an earlier entry are still in it, as a lifted kernel's interruptible wait has them,
-waits for those too rather than setting them aside.
+(`Warp.current`); the lanes' meeting clears the barrier (their synchronization clears it: NVIDIA,
+US 10,067,768 B2, "Execution of divergent threads using a convergence barrier"). Lanes of an earlier
+entry still inside a region another subset entered after them, as a lifted kernel's interruptible
+wait has them, so find it cleared and go on, rather than waiting for lanes that have left.
 -/
 
 namespace NV.SASS
@@ -460,7 +458,7 @@ def decodeCtrl (d : Dec) : Option Run :=
         if preds.all (fun o => (pred x.v l o).getD false)
         then acc ||| ((1 : UInt32) <<< l.toUInt32) else acc) 0)
   | "BSSY" => some <| match barReg with
-    | some n => d.run fun x => .next (x.fin { x.w with b := x.w.b.set! n ((x.v.getB n) ||| x.on) })
+    | some n => d.run fun x => .next (x.fin { x.w with b := x.w.b.set! n x.on })
     | none => d.fault
   | "BSYNC" => some <| match barReg with
     | some n => d.run fun x => if x.on != x.m then .fault x.bad else x.barrier (x.v.getB n) (some n)

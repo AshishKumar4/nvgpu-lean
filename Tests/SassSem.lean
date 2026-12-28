@@ -471,9 +471,9 @@ def sleepYields : Kernel :=
     ins 0xe0 "EXIT" #[] #[] (ctrl 5)] }
 
 /-- `out[t] = 1`: lanes 16-31 enter a convergence region (`BSSY B0`) and sleep in it, so lanes 0-15 enter it after them,
-while they are still inside, and branch straight to its end; `BSSY` adds lanes to the barrier, so the region's
-`BSYNC B0` waits for all 32 and the warp meets at the outer `BSYNC B1`. Setting the barrier to its latest entrants, lanes 0-15 went past alone and lanes
-16-31 then waited at `BSYNC B0` for lanes waiting at `BSYNC B1`: a deadlock. -/
+while they are still inside, and branch straight to its end, where they meet alone and clear the barrier; lanes
+16-31 reach it cleared and go on, and the warp meets at the outer `BSYNC B1`. With the barrier left at lanes 0-15,
+lanes 16-31 waited at `BSYNC B0` for lanes waiting at `BSYNC B1`: a deadlock. -/
 def lateEntry : Kernel :=
   let b (n : Nat) : Operand := .reg ⟨.b, n⟩
   let g (i : Nat) (neg : Bool) (x : Instr) : Instr := { x with guard := some (⟨.p, i⟩, neg) }
