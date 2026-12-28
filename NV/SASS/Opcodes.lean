@@ -334,7 +334,8 @@ def catalogue (sm : Nat) : Fact (List OpInfo) :=
 
 /-- `sm_90a` opcodes the table does not list, with an example. -/
 def undocumented : List (String × String) :=
-  [("F2FP", "F2FP.BF16.F32.PACK_AB R0, R1, R2: two binary32 values to a packed bfloat16 pair")]
+  [("F2FP", "F2FP.BF16.F32.PACK_AB R0, R1, R2: two binary32 values to a packed bfloat16 pair"),
+   ("USETSHMSZ", "USETSHMSZ 0x7980, USETSHMSZ.FLUSH: the CTA's shared memory allocation (cuBLAS's sm90_xmma_gemm kernels)")]
 
 def OpInfo.find? (name : String) : Option OpInfo := opcodes.value.find? (·.name == name)
 

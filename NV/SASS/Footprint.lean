@@ -197,7 +197,7 @@ def formFootprint (i : Instr) : Footprint :=
     ns.foldl (fun acc n => acc ++ operand (o n) (w n)) #[]
   let rest (from_ : Nat) : List Nat := (List.range nOps).filter (· ≥ from_)
   -- Uniform-datapath forms (`UIADD3`) have their vector form's operand roles.
-  let op := if i.opcode.startsWith "U" && i.opcode != "USETMAXREG" then (i.opcode.drop 1).toString
+  let op := if i.opcode.startsWith "U" && i.opcode != "USETMAXREG" && i.opcode != "USETSHMSZ" then (i.opcode.drop 1).toString
     else i.opcode
   let has := i.hasMod
   let (bytes, _) := Exec.width i
@@ -399,6 +399,7 @@ def formFootprint (i : Instr) : Footprint :=
         { reads := rd [2] ++ (if has "OR" then dst (o 0) else #[]), writes := dst (o 0) ++ dst (o 1) }
       | _ => simple
     | "USETMAXREG" => if has "TRY_ALLOC" then { writes := dst (o 0) } else {}
+    | "USETSHMSZ" => {}
     -- The asynchronous opcodes (`NV.SASS.Async`).
     | "SYNCS" =>
       if has "ARRIVE" then { reads := rd (rest 1), writes := dst (o 0) 2 }

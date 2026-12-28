@@ -405,7 +405,7 @@ def ops : Array OpRule := #[
     "" (some "Ampere")),
   op "ATOMS" #[] (inferred (tmMem 23 9) "meas-h200" ""
     ""),
-  issueOnly "BREAK", issueOnly "BMOV", issueOnly "CALL", issueOnly "RET", issueOnly "USETMAXREG",
+  issueOnly "BREAK", issueOnly "BMOV", issueOnly "CALL", issueOnly "RET", issueOnly "USETMAXREG", issueOnly "USETSHMSZ",
   op "LEPC" #[] (inferred (tm .alu 2 4) "analogy" ""
     ""),
   issueOnly "YIELD", issueOnly "NANOSLEEP",

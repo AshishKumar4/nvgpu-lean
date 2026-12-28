@@ -84,7 +84,7 @@ def stallZeroInterlocks : Fact Bool :=
     "RTX PRO 6000 Blackwell Server Edition" ""
 
 private def hopperOnly (opcode : String) : Bool :=
-  ["HGMMA", "QGMMA", "IGMMA", "WARPGROUP", "USETMAXREG"].contains opcode
+  ["HGMMA", "QGMMA", "IGMMA", "WARPGROUP", "USETMAXREG", "USETSHMSZ"].contains opcode
 
 private def retime (r : OpRule) : OpRule :=
   let h := r.timing

@@ -664,6 +664,12 @@ def f_setmaxreg(i):
     return ""
 
 
+@form("USETSHMSZ")
+def f_setshmsz(i):
+    # The CTA's shared memory allocation (`NV.SASS.Sem`): nothing the lifted kernel holds.
+    return ""
+
+
 def bar_field(o, k):
     """A `BAR` operand, the barrier (k 0) or the thread count (k 1): an immediate as it is, a register's
     bits 0-3 or 16-27 (`Sem.barField`: where both are registers ptxas packs them into one, named twice)."""

@@ -191,6 +191,10 @@ def decodeInt (d : Dec) : Option Run :=
       -- (`Kernel.regFile`), so registers past the old allocation keep their values.
       if i.hasMod "TRY_ALLOC" then some (d.res true fun x l => wrP (x.o 0) l true)
       else if i.hasMod "DEALLOC" then some (d.run fun x => .next (x.fin x.w)) else some d.fault
+    | "USETSHMSZ" =>
+      -- `USETSHMSZ size` and `.FLUSH` (cuBLAS's sm90 GEMMs, a warp about to exit): the CTA's shared memory allocation,
+      -- which the functional model does not limit (the launch's window holds the kernel's declared size).
+      some (d.run fun x => .next (x.fin x.w))
     | "R2UR" =>
       -- The value of the first executing lane.
       match d.o 0 with
