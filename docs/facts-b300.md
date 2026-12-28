@@ -218,6 +218,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `CALL` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `RET` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `USETMAXREG` | cbu, every 1 | inferred | engine | `analogy`  |  |
+| `USETSHMSZ` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `LEPC` | alu, every 2, latency 4 | inferred | engine | `analogy`  |  |
 | `YIELD` | cbu, every 1 | inferred | engine | `analogy`  |  |
 | `NANOSLEEP` | cbu, every 1 | inferred | engine | `analogy`  |  |
