@@ -33,7 +33,9 @@ export_on() { # gpu spec...
 # genatom (examples/specs): generic atomics, a warp's lanes to shared and global memory through one pointer.
 # vatomf (examples/specs): sm_90's vector float atomics (REDG.E.ADD.F32x4, ATOMG.E.ADD.F32x2), a Rime attention backward's dKV.
 # cparrive: cp.async.mbarrier.arrive[.noinc] (ARRIVES.LDGSTSBAR.64.ARVCNT|TRANSCNT), a Rime sm_90a GEMM's producer arrive.
-export_on h100 axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg cparrive dmma16816 genatom vatomf
+# convbar (examples/specs): warp collectives naming other lanes after lanes broke out of a loop, and on a warp's
+# halves apart (lift.py's kernel loop, ordering them as the simulator's warp).
+export_on h100 convbar axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg cparrive dmma16816 genatom vatomf
 export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred genatom
 export_on b200 ex2h fhfmah1 i2fpart axpy reduce popc_hist sgxt_inval tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
 # ex2h on the B300 (sm_103a's packed MUFU.EX2.F16x2).
@@ -121,28 +123,32 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
     exit 1; }
   echo "lift-run: $spec bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
 done
-# A kernel lifted as chunk functions (lift.py's `chunks`, a large kernel's), here a chunk every three instructions
-# outside convergence regions (--chunk 3), so control crosses chunks wherever it may: branches (control), calls and
-# returns to code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
-for n in control f64divrel reduce welford; do
-  mkdir -p "$one/h100" && cp -r "$out/h100/$n" "$one/h100/"
+# Divergent kernels whose lanes the kernel's loop orders (lift.py's print_dispatched), lifted as one function and as
+# chunk functions (a large kernel's), here a chunk every three instructions outside convergence regions (--chunk 3),
+# so control crosses chunks wherever it may: branches and collectives apart (control, convbar), calls and returns to
+# code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
+for c in control convbar f64divrel reduce welford control:3 convbar:3 f64divrel:3 reduce:3 welford:3; do
+  n=${c%%:*}; chunk=${c#"$n"}; chunk=${chunk#:}; mode=${chunk:+in chunks}; mode=${mode:-whole}
+  mkdir -p "$one/h100" && rm -rf "$one/h100/$n" && cp -r "$out/h100/$n" "$one/h100/"
   for d in "$one"/h100/"$n"/*/; do
     threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
-    python3 tools/lift/lift.py --threads "$threads" --chunk 3 "$d/kernel.jsonl" > "$d/lifted.cu"
-    grep -q 'lift_chunk1(' "$d/lifted.cu" || { echo "$n: lifted as one function at --chunk 3"; exit 1; }
+    python3 tools/lift/lift.py --threads "$threads" ${chunk:+--chunk "$chunk"} "$d/kernel.jsonl" > "$d/lifted.cu"
+    if [ -n "$chunk" ]; then
+      grep -q 'lift_chunk1(' "$d/lifted.cu" || { echo "$n: lifted as one function at --chunk $chunk"; exit 1; }
+    fi
     # ptxas's optimizers on, where the accelerated mode's first build of a chunked kernel has them off (accel.h): ptxas
     # -O0's own convergence code (barriers set in divergent groups around a chunk's calls) runs on the GPU but not yet on
     # the emulated H100, whose convergence model it deadlocks (f64divrel): an open emulator gap.
     "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
       -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 ||
-      { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
+      { echo "$n ($mode): not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
     t0=$(date +%s)
     LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
       NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 600 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
       > "$one/chunk.txt" 2>&1 || true
-    echo "lift-run: $n ($d) in chunks: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
+    echo "lift-run: $n ($d) $mode: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
     if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then
-      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"
+      echo "lift-run on the emulated H100: $n $mode not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"
       # Where it stopped, in the compiled chunks' listing (a fault names a byte offset), and the kernel's loop.
       # Diagnostics only: none of them ends the row before the other cases run.
       at=$(grep -o ' at [0-9]*: ' "$one/chunk.txt" | head -1 | grep -o '[0-9]*' || true)
@@ -154,19 +160,20 @@ for n in control f64divrel reduce welford; do
         from=$(( ${line:-1} > 80 ? ${line:-1} - 80 : 1 ))
         [ -z "$line" ] || sed -n "$from,$((line + 20))p" "$one/chunk.sass" || true
       fi
-      grep -n -A12 'while (_frame.pc != LIFT_DONE)' "$d/lifted.cu" | head -30
+      grep -n -A12 'while (true)' "$d/lifted.cu" | head -30
       # The whole listing and source, kept as the row's artifacts, and the convergence barriers' and warp syncs' places.
       grep -n 'BSSY\|BSYNC\|WARPSYNC\|BREAK\|EXIT\|RET\|REDUX' "$one/chunk.sass" 2>/dev/null | head -40
       if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
-        for f in chunk.sass chunk.txt; do [ ! -f "$one/$f" ] || cp "$one/$f" "$ARMADA_ARTIFACTS/$n-$f"; done; cp "$d/lifted.cu" "$ARMADA_ARTIFACTS/$n-lifted.cu"
+        for f in chunk.sass chunk.txt; do [ ! -f "$one/$f" ] || cp "$one/$f" "$ARMADA_ARTIFACTS/$n${chunk:+-c$chunk}-$f"; done
+        cp "$d/lifted.cu" "$ARMADA_ARTIFACTS/$n${chunk:+-c$chunk}-lifted.cu"
       fi
       # Last, as the row's log keeps its end: what failed (every case run first).
-      echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d): $(grep -v '^ *differs at' "$one/chunk.txt" | tail -3 | tr '\n' ' ' | cut -c1-400)" >> "$one/chunk-failed.txt"
+      echo "lift-run on the emulated H100: $n $mode not bit-exact or past 600 s ($d): $(grep -v '^ *differs at' "$one/chunk.txt" | tail -3 | tr '\n' ' ' | cut -c1-400)" >> "$one/chunk-failed.txt"
     fi
   done
 done
 if [ -s "$one/chunk-failed.txt" ]; then cat "$one/chunk-failed.txt"; exit 1; fi
-echo "lift-run: control, f64divrel, reduce and welford in chunks of three instructions bit-exact on the emulated H100"
+echo "lift-run: control, convbar, f64divrel, reduce and welford whole and in chunks of three instructions bit-exact on the emulated H100"
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
   tar czf "$ARMADA_ARTIFACTS/lift-exports.tgz" -C "$out" .

@@ -1273,36 +1273,9 @@ __device__ __forceinline__ uint32_t ldRelaxed(const uint32_t* p) {
   return v;
 }
 
-// `BSYNC` in a kernel with `BREAK` (`NV.SASS.Sem`: a `BREAK` takes its lanes out of the barrier's mask): this lane
-// and the lanes executing this instruction with it (`act`, the lifter's own group, which every one of them reaches)
-// arrive at barrier `bar` (arrived lanes, broken-out lanes, the released group) of mask `m`. Once every lane of the
-// mask that has not broken out or exited (`live`) has arrived, the lanes arrived then go on together, broken-out ones
-// among them, as every lane at the engine's BSYNC does: the first lane to see it publishes that group (one atomic
-// compare-and-swap from 0, the next BSSY setting it back), every lane reads it atomically, and a lane arriving after
-// it goes on alone. A group arrives as one: no lane of it can be left out of the release by running behind the others.
-__device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, uint32_t* live, uint32_t lane, uint32_t act) {
-  const uint32_t me = 1u << lane;
-  atomicOr(&bar[0], act | me);
-  uint32_t rel;
-  for (unsigned ns = 8;; ns = min(2 * ns, 256u)) {
-    rel = ldRelaxed(&bar[2]);
-    if (rel) break;
-    // The live lanes too, which an exiting lane changes atomically (LIFT_EXIT).
-    const uint32_t alive = ldRelaxed(live);
-    const uint32_t need = m & alive & ~ldRelaxed(&bar[1]);
-    const uint32_t arrived = ldRelaxed(&bar[0]);
-    if ((arrived & need) == need) {
-      const uint32_t was = atomicCAS(&bar[2], 0u, arrived & alive);
-      rel = was ? was : (arrived & alive);
-      break;
-    }
-    __nanosleep(ns);
-  }
-  if (rel & me) {
-    __syncwarp(rel);
-    return rel;
-  }
-  return me;
+// A word other lanes write, written relaxed (PTX st.relaxed.cta).
+__device__ __forceinline__ void stRelaxed(uint32_t* p, uint32_t v) {
+  asm volatile("st.relaxed.cta.u32 [%0], %1;" :: "l"(p), "r"(v) : "memory");
 }
 
 // `.SAT` on a binary32 result (`NV.Num.satUnit`): NaN and negatives (-0 too) to +0, above one to one.
@@ -2706,7 +2679,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   extern __shared__ uint32_t lift_dyn[];                                                         \
   if (blockIdx.x >= ctx0.ctas) { lift::serve(ctx0, lift_dyn); return; }                         \
   __shared__ uint32_t s_live[LIFT_WARPS];                                                        \
-  LIFT_BARS                                                                                      \
+  __shared__ uint32_t s_bw[LIFT_WARPS * 16];                                                     \
   const uint32_t tidx = threadIdx.x, tidy = threadIdx.y, tidz = threadIdx.z;                     \
   const uint32_t flat = tidx + blockDim.x * (tidy + blockDim.y * tidz);                          \
   const uint32_t lane = flat % 32, warp = flat / 32;                                             \
@@ -2724,7 +2697,6 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   uint32_t cgaPhase = 0; bool cgaArrived = false;                                               \
   ctx.tmem = ctx0.tmemAll + (uint64_t)(cta - ctx0.windowBase) * lift::TMEM_BYTES;               \
   uint32_t r[256], urf[LIFT_UREGS];                                                              \
-  uint32_t breg[16];                                                                             \
   uint32_t barResult = 0; /* the last BAR.RED's answer, B2R.RESULT's */                          \
   uint8_t lmem[LIFT_LOCAL];                                                                      \
   bool p[8], upf[8];                                                                             \
@@ -2738,16 +2710,19 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
     const uint32_t _n = blockDim.x * blockDim.y * blockDim.z - warp * 32;                        \
     act = _n >= 32 ? 0xffffffffu : ((1u << _n) - 1u);                                            \
   }                                                                                              \
-  if (lane == 0) s_live[warp] = act;                                                             \
+  if (lane == 0) {                                                                               \
+    s_live[warp] = act;                                                                          \
+    for (int _i = 0; _i < 16; ++_i) s_bw[warp * 16 + _i] = 0u;                                   \
+  }                                                                                              \
   __syncthreads();
 
 #define EPILOGUE return;
 // A thread's exit; the warp's last lane out takes the warp out of the live warps (`warpExit`).
-// In chunks (lift.py's print_chunked) a lane leaving a chunk's call takes itself out of the call's lanes; else nothing.
+// It leaves the chunk's call (lift.py's print_dispatched), or, lifted as one function, the kernel loop's turn.
 #ifndef LIFT_LEAVE
-#define LIFT_LEAVE
+#define LIFT_LEAVE return;
 #endif
-#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE_W, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx, cgaArrived ? cgaPhase : 0xffffffffu); LIFT_LEAVE return; }
+#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE_W, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx, cgaArrived ? cgaPhase : 0xffffffffu); LIFT_LEAVE }
 
 // Uniform registers and predicates: each thread's own copy, written by every executing lane with
 // the same value (a lane that does not execute a uniform write keeps its old value).
@@ -2755,19 +2730,11 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 #define URW(i, e) do { uint32_t _v = (e); urf[(i)] = _v; } while (0)
 #define UP(i) (upf[(i)])
 #define UPW(i, e) do { bool _v = (e); upf[(i)] = _v; } while (0)
-// B registers (`BSSY`'s lanes): each thread's own copy, so lanes that independent thread scheduling
-// runs apart cannot overwrite each other's.
-#define BREG(b) (breg[(b)])
-// A kernel with `BREAK` or a collective `WARPSYNC` (lift.py's LIFT_SHARED_BARS): its convergence barriers'
-// state shared by the warp's lanes (`bsync`), per barrier the lanes arrived at its `BSYNC` and those
-// that broke out.
-#if defined(LIFT_SHARED_BARS) && LIFT_SHARED_BARS
-#define LIFT_BARS __shared__ uint32_t s_bar[LIFT_WARPS][16][3];
-#else
-#define LIFT_BARS
-#endif
+// The warp's convergence barriers (`NV.SASS.Sem`'s `Warp.b`): a mask each, in shared memory, written and read only
+// by lanes the kernel's loop lets run together (lift.py's barrier forms).
+#define BW(b) (s_bw[warp * 16u + (b)])
 // The warp's live lanes: read relaxed and atomic (`LIVE`), as a lane's exit changes them atomically (`LIVE_W`, its
-// lvalue, for LIFT_EXIT and bsync) while other lanes of the warp read them on paths of their own.
+// lvalue, for LIFT_EXIT) while other lanes of the warp read them on paths of their own.
 #define LIVE_W (s_live[warp])
 #define LIVE (lift::ldRelaxed(&s_live[warp]))
 #define C32(off) lift::ld32c(ctx, (uint32_t)(off))

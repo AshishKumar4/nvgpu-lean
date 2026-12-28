@@ -1,0 +1,5 @@
+{ "code": "convbar.cu", "function": "convbar", "grid": [4], "block": [128],
+  "buffers": [
+    { "name": "in", "bytes": 16384, "init": { "gen": "iota", "dtype": "u32", "start": 7, "step": 2654435761 } },
+    { "name": "out", "bytes": 2048 } ],
+  "params": [ { "ordinal": 0, "ptr": "in" }, { "ordinal": 1, "ptr": "out" } ] }
