@@ -2334,7 +2334,10 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     print("    const uint32_t _grp = __match_any_sync(_all, _frame.park ? (_frame.pc | _frame.wk) : (0x80000000u | lane));")
     bar = f" & (_frame.nbar ? ~s_bar[warp][_frame.nbar - 1u][1] : 0xffffffffu)" if SHARED_BARS else ""
     print(f"    const bool _rd = _frame.park && ((_frame.need & _all{bar}) & ~_grp) == 0u;")
-    print("    const bool _go = _rd && (_grp & ~__ballot_sync(_all, _rd)) == 0u;")
+    # Every live lane takes part in the ballot: inside `_rd && ...` the lanes not parked skipped it, and the others'
+    # warp collective waited for them (a deadlock on the emulated H100).
+    print("    const uint32_t _rb = __ballot_sync(_all, _rd);")
+    print("    const bool _go = _rd && (_grp & ~_rb) == 0u;")
     print("    _frame.go = _go ? _grp : 0u;")
     print("    _turn ^= 1u;")
     print("    const uint32_t _lo = __reduce_min_sync(_all, _frame.pc | (_frame.park && !_go ? 0x80000000u : "
