@@ -1644,6 +1644,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         traces := traces.modify (tkey s.env.ctx) fun wt => { wt with evs := wt.evs.push issue }
         if pends then s := { s with nextLand := land + 1 }
       let mut commitBar : Option (Fin 6 × Nat) := none
+      -- A memory or asynchronous request whose vector sources are read when its read counter releases, behind the
+      -- warp's earlier requests (`lastMem`): the cycle it reads them, which the counter does not release before.
+      let mut readAt : Nat := 0
       match ex with
       | .next w => s := { s with w }
       | .reg w wb =>
@@ -1680,6 +1683,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           let (ur, up, pr) := (w.ur, w.up, w.p)
           let req' (x : Warp) : Req := req { x with ur, up, p := pr }
           wbs := wbs.push at_ { sm := si, slot := pick, ev := .mem req' wb ins.ctrl.wbar t pc true tix land load after }
+          readAt := at_
           s := { s with w, lastMem := at_, pr := s.pr.add (vectorRegs fp.reads) on,
                         pw := s.pw.add fp.writes on }
         else
@@ -1802,6 +1806,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           let (ur, up, pr) := (w.ur, w.up, w.p)
           let op' (x : Warp) := op { x with ur, up, p := pr }
           wbs := wbs.push at_ { sm := si, slot := pick, ev := .async op' wb pc tix land }
+          readAt := at_
           s := { s with w, lastMem := at_, pr := s.pr.add (vectorRegs fp.reads) on }
         else
           let o : Origin := { sm := si, smsp := q, cta := s.cta, slot := pick }
@@ -1842,9 +1847,11 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         s := { s with sbMem := if isMem then s.sbMem ||| (1 <<< b.val) else s.sbMem - (s.sbMem &&& (1 <<< b.val)) }
       if let some b := ins.ctrl.rbar then
         let rr := if tm.readRelease == 0 then p.readRelease.value else tm.readRelease
+        -- Not before the request reads the registers it covers (`readAt`): an instruction waiting on it overwrote a
+        -- source ~130 cycles before an `SYNCS.ARRIVE` behind a `UTCBAR` read it (RimeKernelsNeon, B200).
         let release := match commitBar with
-          | some (b', r) => if b' == b && ins.ctrl.wbar != some b then r else t + rr
-          | none => t + rr
+          | some (b', r) => if b' == b && ins.ctrl.wbar != some b then r else max (t + rr) readAt
+          | none => max (t + rr) readAt
         sb := sb.modify b fun es => (es.filter (· > t)).push release
       -- Yield: the warp does not issue in the next cycle, and the scheduler's greedy choice
       -- moves on (Huerta et al. 2025 §4; measured on Ampere, inferred for Hopper). A taken

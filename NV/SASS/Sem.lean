@@ -560,7 +560,10 @@ def decodeCtrl (d : Dec) : Option Run :=
       else some (base + (← x.s l 0).toNat)
     | _ => d.fault
   -- `PMTRIG` (a performance-monitor trigger): nothing the model observes.
-  | "NOP" | "DEPBAR" | "NANOSLEEP" | "YIELD" | "PMTRIG" => some <| d.run fun x => .next (x.fin x.w)
+  | "NANOSLEEP" | "YIELD" =>
+    -- Its lanes give way to the warp's other runnable lanes until they move again (`Warp.current`); no time passes here.
+    some <| d.run fun x => let w := x.fin x.w; .next { w with sleeping := w.sleeping ||| (x.on &&& w.live) }
+  | "NOP" | "DEPBAR" | "PMTRIG" => some <| d.run fun x => .next (x.fin x.w)
   | "BPT" => some fun _ _ _ _ => .fault s!"{i.full} at {i.pc}: trap"
   | _ => none
 
