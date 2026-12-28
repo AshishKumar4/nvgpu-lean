@@ -2217,8 +2217,10 @@ def wait_of(i, body):
     warp's other lanes hold (a warp collective, a convergence barrier), else None."""
     if i["pc"] in WAITS:
         return WAITS[i["pc"]]
+    # Anything naming the lanes executing with it (`act`: a collective's lanes, the lowest of them, which runs an
+    # instruction the simulator runs once a warp) or the warp's convergence barriers.
     plain = i["op"] in APART and not ({"DIV", "ANY"} & set(i["mods"]))
-    if not plain and re.search(r"__\w+_sync\(|BW\(", body):
+    if not plain and re.search(r"\bact\b|BW\(", body):
         return 0, "0u", "true"
     return None
 
