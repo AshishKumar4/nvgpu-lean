@@ -32,7 +32,7 @@ def emit(**record):
 
 
 def gmm():
-    """An MXFP8 projection (dew_gmm), 2560->4096 at 12288 rows, native route; forward alone."""
+    """An MXFP8 projection, 2560->4096 at 12288 rows, on Rime's kernel; forward alone."""
     from dew.nn.kernels import generation, projections
 
     rows, depth, width = 12288, 2560, 4096
@@ -42,35 +42,33 @@ def gmm():
     blocks = jnp.asarray([rows // 128], jnp.int32)
 
     def forward(x, w):
-        with generation.chosen(mxfp8="mosaic"):
+        with generation.chosen(mxfp8="rime"):
             return projections.mxfp8_projection(x, w, blocks, out_dtype=jnp.bfloat16)
     return forward, (x, w)
 
 
 def attention(keys_, training):
-    """Causal attention, 32 query heads over 8 key heads of 128, bf16, on the template (`attention_mainloop=
-    'mosaic'`): forward, or forward and reverse (`training`)."""
+    """Causal attention, 32 query heads over 8 key heads of 128, bf16, on Rime's attention (`implementation=
+    'rime'`): forward, or forward and reverse (`training`)."""
     from dew.nn.attention import scaled_dot_product_attention as attend
-    from dew.nn.kernels import generation
 
     q, k = (1, keys_, 32, 128), (1, keys_, 8, 128)
     xs = tuple(0.5 * jax.random.normal(jax.random.key(i), s, jnp.bfloat16) for i, s in enumerate((q, k, k, q)))
 
     def forward(q, k, v):
-        return attend(q, k, v, causal=True, implementation="template")
+        return attend(q, k, v, causal=True, implementation="rime")
 
     def step(q, k, v, cotangent):
-        with generation.chosen(attention_mainloop="mosaic"):
-            if not training:
-                return forward(q, k, v)
-            out, pull = jax.vjp(forward, q, k, v)
-            return pull(cotangent)
+        if not training:
+            return forward(q, k, v)
+        out, pull = jax.vjp(forward, q, k, v)
+        return pull(cotangent)
     return step, xs
 
 
 def rms():
     """The RMS norm of 32768 rows of 4096 bf16 (a 4B model's step of 8 x 4096 tokens), forward and reverse, on
-    the rows kernel (`implementation='pallas'`), its statistics in float32."""
+    Rime's kernel (`implementation='rime'`), its statistics in float32."""
     from dew.nn.norms import rms_normalized
 
     rng = jax.random.split(jax.random.key(4096), 3)
@@ -80,7 +78,7 @@ def rms():
 
     def step(x, scale, bar):
         def norm(x, s):
-            return rms_normalized(x, s, 1e-6, jnp.bfloat16, False, False, True, implementation="pallas")
+            return rms_normalized(x, s, 1e-6, jnp.bfloat16, False, False, True, implementation="rime")
         out, pull = jax.vjp(norm, x, scale)
         return out, pull(bar)
     return step, (x, scale, bar)
@@ -104,7 +102,7 @@ def conv(backward):
                                           + [np.full(tokens - real, len(lengths), np.int32)])[None])
     keys = jax.random.split(jax.random.key(9), 2 + len(CONV_PARTS))
     x = jax.random.normal(keys[0], (1, tokens, channels), jnp.float32).astype(jnp.bfloat16)
-    taps = jax.random.uniform(keys[1], (channels, 4), jnp.float32, -0.5, 0.5)
+    taps = jax.random.uniform(keys[1], (channels, 1, 4), jnp.float32, -0.5, 0.5)
     dys = tuple(jax.random.normal(key, (1, tokens, width), jnp.float32).astype(jnp.bfloat16)
                 for key, (width, _) in zip(keys[2:], CONV_PARTS, strict=True))
 
