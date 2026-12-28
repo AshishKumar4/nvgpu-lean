@@ -347,21 +347,23 @@ def jumpEach (x : Issue) (what : String) (to : Nat → Option Nat) : Out :=
 
 /-- The lanes here reach a barrier that waits for `expect`: everyone at this instruction goes on
 when all live lanes of `expect` are here, clearing convergence barrier `clear` if one is given, else
-they wait. At a convergence barrier, lanes that yielded count as arrived, and lanes outside its mask
-are no participants and go on: lanes that a yield left behind reach a barrier the others cleared and
-set again without them (a loop's region) and wait there for no one. -/
+they wait. At a convergence barrier, lanes that yielded count as arrived; those it goes on without are
+excused from it (`Warp.excused`) and pass it when they reach it: going round a loop, the others may have
+set the barrier again without them. -/
 def barrier (x : Issue) (expect : UInt32) (clear : Option Nat := none) : Out :=
-  let outside := if clear.isSome then x.m &&& ~~~expect else 0
-  let w := if outside != 0 then x.w.advance outside x.pc else x.w
-  let m := x.m &&& ~~~outside
+  let excused := if clear.isSome then Warp.excusedAt x.w x.pc &&& x.m else 0
+  let w := if excused == 0 then x.w else (Warp.excuse x.w x.pc 0 excused).advance excused x.pc
+  let m := x.m &&& ~~~excused
   if m == 0 then .next w else
   let yielded := if clear.isSome then w.sleeping else 0
   let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn m l || w.pc l == x.pc || Warp.laneOn yielded l
   let atPc := (lanes w.live).foldl (fun acc l =>
     if w.pc l == x.pc then acc ||| ((1 : UInt32) <<< l.toUInt32) else acc) 0
   if here then
-    let b := match clear with | some n => w.b.set! n 0 | none => w.b
-    .next ({ w with waiting := w.waiting &&& ~~~atPc, b }.advance atPc x.pc)
+    let w := match clear with
+      | some n => Warp.excuse { w with b := w.b.set! n 0 } x.pc (w.live &&& expect &&& yielded &&& ~~~atPc &&& ~~~m) 0
+      | none => w
+    .next ({ w with waiting := w.waiting &&& ~~~atPc }.advance atPc x.pc)
   else if m &&& w.waiting == m && (w.live &&& ~~~w.waiting) == 0 then
     -- Where every live lane waits: the lanes this one waits for are at the others.
     .fault s!"{x.i.full} at {x.i.pc}: convergence deadlock (waiting for {String.ofList (Nat.toDigits 16 (w.live &&& expect).toNat)}; lanes at {w.places fun q => (x.k.code[q]?).map (·.pc)})"
@@ -382,7 +384,7 @@ def releaseYielded (x : Issue) (yielded : UInt32) (w : Warp) : Warp := Id.run do
       if w.pc l' == q then acc ||| ((1 : UInt32) <<< l'.toUInt32) else acc) 0
     let expect := w.live &&& w.b[n]!
     if expect &&& ~~~(atQ ||| yielded) == 0 then
-      w := { w with waiting := w.waiting &&& ~~~atQ, b := w.b.set! n 0 }.advance atQ q
+      w := (Warp.excuse { w with waiting := w.waiting &&& ~~~atQ, b := w.b.set! n 0 } q (expect &&& ~~~atQ) 0).advance atQ q
   return w
 
 /-- The NUL-terminated string at `a` in the module's data, if it lies there. -/

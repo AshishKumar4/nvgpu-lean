@@ -520,7 +520,7 @@ def keep (fp : Footprint) (ws : List Write) : List Write :=
 /-- The state an instruction issued from `w` continues with, given the state `s` its semantics
 built: `s`'s control state and sets, `w`'s everything else. -/
 def issue (fp : Footprint) (w s : Warp) : Warp :=
-  { w with pcs := s.pcs, conv := s.conv, live := s.live, waiting := s.waiting, sleeping := s.sleeping,
+  { w with pcs := s.pcs, conv := s.conv, live := s.live, waiting := s.waiting, sleeping := s.sleeping, excused := s.excused,
            b := if fp.sets.isEmpty then w.b else
              w.b.mapIdx fun n v => if decide (Loc.b n ∈ fp.sets) then s.b[n]?.getD 0 else v }
 

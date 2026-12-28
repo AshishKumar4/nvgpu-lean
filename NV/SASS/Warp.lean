@@ -58,6 +58,9 @@ structure Warp where
   /-- Lanes that last executed a `NANOSLEEP` or `YIELD` and have not moved since: the other runnable lanes go first
   (`current`). -/
   sleeping : UInt32 := 0
+  /-- Lanes a convergence barrier went on without, because they had yielded, and the `BSYNC` (an instruction index) they
+  were left behind at: no longer its participants, they pass it when they reach it (`Sem.barrier`). -/
+  excused : Array (Nat × UInt32) := #[]
   /-- Device `printf` records the warp produced, in order: the format string's address and the
   argument bytes (`NV.Printf`). Host output, not memory: no instruction reads it back. -/
   printf : Array (UInt64 × ByteArray) := #[]
@@ -96,6 +99,17 @@ def laneOn (m : UInt32) (l : Nat) : Bool := (m >>> l.toUInt32) &&& 1 == 1
 
 /-- Lane `l`'s next instruction index. -/
 def pc (w : Warp) (l : Nat) : Nat := w.conv.getD w.pcs[l]!
+
+/-- The lanes excused from the `BSYNC` at instruction `q` (`excused`). -/
+def excusedAt (w : Warp) (q : Nat) : UInt32 := w.excused.foldl (fun acc (p, m) => if p == q then acc ||| m else acc) 0
+
+/-- `add` excused from the `BSYNC` at instruction `q`, and `drop` no longer: each lane is excused from one place at a
+time. -/
+def excuse (w : Warp) (q : Nat) (add drop : UInt32) : Warp :=
+  if add == 0 && drop == 0 then w else
+  let gone := add ||| drop
+  let kept := (w.excused.map fun (p, m) => (p, m &&& ~~~gone)).filter (·.2 != 0)
+  { w with excused := if add == 0 then kept else kept.push (q, add) }
 
 /-- Where the warp's live lanes are, as `byte offset: lanes` (a hex mask) for each instruction one is at, in lane
 order; `code` gives an instruction index's byte offset. -/
@@ -234,7 +248,8 @@ def get (w : Warp) : Loc → Fin 32 → UInt32
   | .rpc hi => fun l => w.rpc[(if hi then 32 else 0) + l.val]?.getD 0
 
 /-- The control state: program counters, live and waiting lanes. -/
-def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 × UInt32 := (w.pcs, w.conv, w.live, w.waiting, w.sleeping)
+def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 × UInt32 × Array (Nat × UInt32) :=
+  (w.pcs, w.conv, w.live, w.waiting, w.sleeping, w.excused)
 
 def AgreeOn (ls : Array Loc) (w w' : Warp) : Prop := ∀ l ∈ ls, w.get l = w'.get l
 
@@ -323,8 +338,8 @@ def blank (w : Warp) : Warp :=
 theorem blank_congr {w w' : Warp} (h : w.ctrl = w'.ctrl) : w.blank = w'.blank := by
   cases w; cases w'
   simp only [ctrl, Prod.mk.injEq] at h
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
-  subst h1 h2 h3 h4 h5
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  subst h1 h2 h3 h4 h5 h6
   rfl
 
 /-- The state a memory instruction's request is read from: its vector registers when it reads its
