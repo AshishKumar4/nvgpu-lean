@@ -575,6 +575,10 @@ private def readsBehindLoad (s : Slot) : Ev → Bool
   | .mem _ _ _ _ _ _ _ _ _ after => after.any s.inflight.contains
   | _ => false
 
+/-- The release cycle a dependence counter holds for a memory request not yet delivered, or a deferred
+request that has yet to read its registers. -/
+private def pendingAt : Nat := 1000000000000000
+
 /-- A deferred request read its vector registers at `t`: its read counter `rbar`'s pending release is `t` (its issue
 left it pending, `pendingAt`), and a warp waiting on it looks again then. -/
 private def readsDone (s : Slot) (rbar : Option (Fin 6)) (t : Nat) : Slot :=
@@ -796,9 +800,6 @@ private def clusterOfDims (c : Ctx) (cl : Nat × Nat × Nat) : Nat :=
 
 /-- Cycles beyond which an SM with nothing in flight is deadlocked. -/
 private def never : Nat := 1000000000
-
-/-- The release cycle a dependence counter holds for a memory request not yet delivered. -/
-private def pendingAt : Nat := 1000000000000000
 
 /-- Whether sub-partition `q`'s tensor core is running a warpgroup MMA at `t`: the
 sub-partition's other work slows (`TensorParams.wgmmaIssueSharePermille`, `wgmmaPipeSharePermille`). -/
