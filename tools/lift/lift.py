@@ -551,8 +551,8 @@ def f_bsync(i):
     # (ptxas -O0's own code, run on the emulator, does; tools/lift runs on ptxas -O3's kernels).
     b = i["ops"][0]["r"]["i"]
     if SHARED_BARS:
-        waits_for(f"(BREG({b}) & LIVE & ~s_bar[warp][{b}][1])", b + 1)
-        return f"act = bsync(s_bar[warp][{b}], BREG({b}), &LIVE, lane, act);"
+        waits_for(f"(BREG({b}) & LIVE & ~lift::ldRelaxed(&s_bar[warp][{b}][1]))", b + 1)
+        return f"act = bsync(s_bar[warp][{b}], BREG({b}), &LIVE_W, lane, act);"
     waits_for(f"(BREG({b}) & LIVE)")
     return f"{{ __syncwarp(BREG({b}) & LIVE); act = BREG({b}) & LIVE; }}"
 
@@ -2341,7 +2341,7 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     print("  while (_frame.pc != LIFT_DONE) {")
     print("    const uint32_t _all = LIVE;")
     print("    const uint32_t _grp = __match_any_sync(_all, _frame.park ? _frame.wk : (0x80000000u | lane));")
-    bar = f" & (_frame.nbar ? ~s_bar[warp][_frame.nbar - 1u][1] : 0xffffffffu)" if SHARED_BARS else ""
+    bar = f" & (_frame.nbar ? ~lift::ldRelaxed(&s_bar[warp][_frame.nbar - 1u][1]) : 0xffffffffu)" if SHARED_BARS else ""
     print(f"    const bool _rd = _frame.park && ((_frame.need & _all{bar}) & ~_grp) == 0u;")
     # Every live lane takes part in the ballot: inside `_rd && ...` the lanes not parked skipped it, and the others'
     # warp collective waited for them (a deadlock on the emulated H100).
@@ -2425,7 +2425,7 @@ def main():
         # it the lanes go on together (`act`).
         waits = sorted(meets.get(pc, ()), reverse=True)
         if pieces:
-            join = "".join(f"if (_jn{s:x}) {{ LIFT_WAIT(_jn{s:x} & LIVE_A, 0u, {pc:#x}u, {next(ids)}u) _jn{s:x} = 0u; "
+            join = "".join(f"if (_jn{s:x}) {{ LIFT_WAIT(_jn{s:x} & LIVE, 0u, {pc:#x}u, {next(ids)}u) _jn{s:x} = 0u; "
                            f"__syncwarp(act); }} " for s in waits)
         else:
             join = "".join(f"if (_jn{s:x}) {{ const uint32_t _m = _jn{s:x} & LIVE; _jn{s:x} = 0u; __syncwarp(_m); act = _m; }} "
@@ -2436,11 +2436,7 @@ def main():
             # A convergence barrier's lanes meet in the rendezvous: they go on together.
             if i["op"] == "BSYNC":
                 body = (f"_jn{pc:x} = act; " if pc in kept else "") + "__syncwarp(act);"
-            # Its admission reads the live and broken-out lanes atomically: another lane of the call may be exiting or
-            # breaking out meanwhile.
-            need = re.sub(r"s_bar\[warp\]\[(\d+)\]\[1\]", r"atomicOr(&s_bar[warp][\1][1], 0u)",
-                          re.sub(r"\bLIVE\b", "LIVE_A", pm[0]))
-            body = f"LIFT_WAIT({need}, {pm[1]}u, {pc:#x}u, {next(ids)}u) {body}"
+            body = f"LIFT_WAIT({pm[0]}, {pm[1]}u, {pc:#x}u, {next(ids)}u) {body}"
         if pieces and (join or pm):
             parks.add(pc)
             lab += f"P_{pc:x}: "

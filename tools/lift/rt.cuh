@@ -1266,6 +1266,13 @@ static __device__ __noinline__ void hmma(const Ctx& x, MmaModel m, int w, const 
   __syncwarp();
 }
 
+// A word other lanes change atomically, read atomically without changing it (PTX ld.relaxed.cta).
+__device__ __forceinline__ uint32_t ldRelaxed(const uint32_t* p) {
+  uint32_t v;
+  asm volatile("ld.relaxed.cta.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+  return v;
+}
+
 // `BSYNC` in a kernel with `BREAK` (`NV.SASS.Sem`: a `BREAK` takes its lanes out of the barrier's mask): this lane
 // and the lanes executing this instruction with it (`act`, the lifter's own group, which every one of them reaches)
 // arrive at barrier `bar` (arrived lanes, broken-out lanes, the released group) of mask `m`. Once every lane of the
@@ -1278,12 +1285,12 @@ __device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, uint32_t* live, uint
   atomicOr(&bar[0], act | me);
   uint32_t rel;
   for (unsigned ns = 8;; ns = min(2 * ns, 256u)) {
-    rel = atomicOr(&bar[2], 0u);
+    rel = ldRelaxed(&bar[2]);
     if (rel) break;
     // The live lanes too, which an exiting lane changes atomically (LIFT_EXIT).
-    const uint32_t alive = atomicOr(live, 0u);
-    const uint32_t need = m & alive & ~atomicOr(&bar[1], 0u);
-    const uint32_t arrived = atomicOr(&bar[0], 0u);
+    const uint32_t alive = ldRelaxed(live);
+    const uint32_t need = m & alive & ~ldRelaxed(&bar[1]);
+    const uint32_t arrived = ldRelaxed(&bar[0]);
     if ((arrived & need) == need) {
       const uint32_t was = atomicCAS(&bar[2], 0u, arrived & alive);
       rel = was ? was : (arrived & alive);
@@ -2737,7 +2744,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 #ifndef LIFT_LEAVE
 #define LIFT_LEAVE
 #endif
-#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx, cgaArrived ? cgaPhase : 0xffffffffu); LIFT_LEAVE return; }
+#define LIFT_EXIT { TRACE(0xffffffffu); if (atomicAnd(&LIVE_W, ~(1u << lane)) == (1u << lane)) lift::warpExit(ctx, cgaArrived ? cgaPhase : 0xffffffffu); LIFT_LEAVE return; }
 
 // Uniform registers and predicates: each thread's own copy, written by every executing lane with
 // the same value (a lane that does not execute a uniform write keeps its old value).
@@ -2756,10 +2763,10 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 #else
 #define LIFT_BARS
 #endif
-#define LIVE (s_live[warp])
-// The live lanes read atomically, where a wait admits its lanes while another lane may be exiting (lift.py's
-// chunked LIFT_WAIT).
-#define LIVE_A (atomicOr(&s_live[warp], 0u))
+// The warp's live lanes: read relaxed and atomic (`LIVE`), as a lane's exit changes them atomically (`LIVE_W`, its
+// lvalue, for LIFT_EXIT and bsync) while other lanes of the warp read them on paths of their own.
+#define LIVE_W (s_live[warp])
+#define LIVE (lift::ldRelaxed(&s_live[warp]))
 #define C32(off) lift::ld32c(ctx, (uint32_t)(off))
 // A shared address names the CTA by its cluster rank in bits 24 and up (`Exec.sharedAt`): the
 // executing CTA's own rank for its own memory.
