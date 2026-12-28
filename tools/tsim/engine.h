@@ -706,8 +706,6 @@ class Engine {
     for (Loc l : ins(tw.pc).writes)
       if (l >= 512 && l < 528) { pred = l; break; }
     std::deque<Event> out;
-    // Recorded events the made path took for its own instructions (`borrowed` below), which the rejoin passes.
-    std::set<size_t> borrowed;
     u64 pc = tw.pc + 1;
     for (int step = 0; step < 64; ++step) {
       // The recording's next instance of this instruction: past recorded register work the made path already
@@ -720,7 +718,6 @@ class Engine {
             s.synth = std::move(out);
             return;
           }
-          if (borrowed.count(j)) continue;
           if (evs[j].kind != Kind::next && evs[j].kind != Kind::reg) break;
         }
       if (pc >= code.size()) break;
@@ -768,17 +765,10 @@ class Engine {
       // An instruction a completed wait's predicate turns on whose recorded instance is the recording's own out-of-line
       // exit's (ptxas 13.4's spin in a cold tail that runs `CCTL.IVALL` before its branch back, beside `@P0 CCTL.IVALL`
       // on the straight path): that instance stands for it, and the rejoin passes it.
-      // Only `CCTL.IVALL`, operand-free: any of its instances has its effect (another instruction of one form may name
-      // other data, or another barrier by an immediate).
-      if (ans && in.guard >= 0 && (Loc)in.guard == pred && ans != in.guardNeg && in.form == "CCTL.IVALL") {
-        size_t found = evs.size();
-        for (size_t j = s.rejoinFrom; j < std::min(evs.size(), s.rejoinFrom + 64); ++j)
-          if (!borrowed.count(j) && ins(evs[j].pc).form == in.form && evs[j].on != 0) { found = j; break; }
-        if (found == evs.size()) break;
-        ev = evs[found];
-        ev.pc = (uint32_t)pc; ev.m = tw.m; ev.on = tw.m;
-        borrowed.insert(found);
-        out.push_back(std::move(ev));
+      // A cache control the wait's predicate turns on (`@P0 CCTL.IVALL` on the straight path, where ptxas 13.4's cold
+      // tail runs it before its branch back): an issue that changes nothing the model holds (`NV.SASS.Sem`'s CCTL).
+      if (in.guard >= 0 && (Loc)in.guard == pred && ans != in.guardNeg && in.opcode == "CCTL") {
+        out.push_back(ev);
         pc += 1;
         continue;
       }

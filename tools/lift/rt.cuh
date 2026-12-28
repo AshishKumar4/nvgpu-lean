@@ -1266,24 +1266,30 @@ static __device__ __noinline__ void hmma(const Ctx& x, MmaModel m, int w, const 
   __syncwarp();
 }
 
-// `BSYNC` in a kernel with `BREAK` (`NV.SASS.Sem`: a `BREAK` takes its lanes out of the barrier's
-// mask): this lane arrives at barrier `bar` (arrived lanes, broken-out lanes) of mask `m`, waits
-// until every lane of the mask that has not broken out or exited (`live`) has arrived, and the
-// lanes leave together.
+// `BSYNC` in a kernel with `BREAK` (`NV.SASS.Sem`: a `BREAK` takes its lanes out of the barrier's mask): this lane
+// arrives at barrier `bar` (arrived lanes, broken-out lanes, the released group) of mask `m`. Once every lane of the
+// mask that has not broken out or exited (`live`) has arrived, the lanes arrived then go on together, broken-out ones
+// too, as every lane at the engine's BSYNC does: the first lane to see it publishes that group, and every lane reads
+// it, so all name one group. A lane arriving after the release goes on alone.
 __device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint32_t* live, uint32_t lane) {
-  atomicOr(&bar[0], 1u << lane);
-  uint32_t need;
+  const uint32_t me = 1u << lane;
+  atomicOr(&bar[0], me);
+  uint32_t rel;
   for (unsigned ns = 8;; ns = min(2 * ns, 256u)) {
-    need = m & *live & ~*(volatile uint32_t*)&bar[1];
-    if ((*(volatile uint32_t*)&bar[0] & need) == need) break;
+    rel = *(volatile uint32_t*)&bar[2];
+    if (rel) break;
+    const uint32_t need = m & *live & ~*(volatile uint32_t*)&bar[1];
+    const uint32_t arrived = *(volatile uint32_t*)&bar[0];
+    if ((arrived & need) == need) {
+      atomicCAS(&bar[2], 0u, arrived & *live);
+      rel = *(volatile uint32_t*)&bar[2];
+      break;
+    }
     __nanosleep(ns);
   }
-  // A lane of the lanes it waits for meets them and goes on with them; one broken out (every lane it waits for may
-  // be) goes on alone: disjoint groups, so no later warp collective names a lane that names other lanes.
-  const uint32_t me = 1u << lane;
-  if (need & me) {
-    __syncwarp(need);
-    return need;
+  if (rel & me) {
+    __syncwarp(rel);
+    return rel;
   }
   return me;
 }
@@ -2742,7 +2748,7 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 // state shared by the warp's lanes (`bsync`), per barrier the lanes arrived at its `BSYNC` and those
 // that broke out.
 #if defined(LIFT_SHARED_BARS) && LIFT_SHARED_BARS
-#define LIFT_BARS __shared__ uint32_t s_bar[LIFT_WARPS][16][2];
+#define LIFT_BARS __shared__ uint32_t s_bar[LIFT_WARPS][16][3];
 #else
 #define LIFT_BARS
 #endif

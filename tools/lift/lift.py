@@ -529,7 +529,7 @@ def f_bssy(i):
         return f"BREG({b}) = act;"
     # The barrier's shared state cleared by one lane before any of them arrives or breaks out.
     return (f"{{ const uint32_t _m = act; BREG({b}) = _m; if (lane == __ffs(_m) - 1u) "
-            f"{{ s_bar[warp][{b}][0] = 0u; s_bar[warp][{b}][1] = 0u; }} __syncwarp(_m); }}")
+            f"{{ s_bar[warp][{b}][0] = 0u; s_bar[warp][{b}][1] = 0u; s_bar[warp][{b}][2] = 0u; }} __syncwarp(_m); }}")
 
 
 @form("BREAK")
@@ -2273,7 +2273,7 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     for t, n, ref in FRAME_FIELDS:
         fields.append(f"{t}* {n};" if ref or n in FRAME_ARRAYS else f"{t} {n};")
     if SHARED_BARS:
-        fields.append("uint32_t (*s_bar)[16][2];")
+        fields.append("uint32_t (*s_bar)[16][3];")
     # A wait for other lanes is a rendezvous at the kernel loop, every live lane there (`LIFT_WAIT`): `park`, this lane
     # waits at `pc`, its `wk`-th wait there, for the lanes `need` (less barrier `nbar` - 1's broken-out ones); `go`, the
     # lanes the loop released it with; `call`, the lanes of this chunk call.
@@ -2292,7 +2292,7 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
         else:
             names.append(f"const {t} {n} = _frame.{n};")
     if SHARED_BARS:
-        names.append("uint32_t (*const s_bar)[16][2] = _frame.s_bar;")
+        names.append("uint32_t (*const s_bar)[16][3] = _frame.s_bar;")
     names.append("uint32_t& _pc = _frame.pc;")
     names.append("uint32_t& _park = _frame.park;")
     names.append("uint32_t& _wk = _frame.wk;")
