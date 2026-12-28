@@ -1267,22 +1267,25 @@ static __device__ __noinline__ void hmma(const Ctx& x, MmaModel m, int w, const 
 }
 
 // `BSYNC` in a kernel with `BREAK` (`NV.SASS.Sem`: a `BREAK` takes its lanes out of the barrier's mask): this lane
-// arrives at barrier `bar` (arrived lanes, broken-out lanes, the released group) of mask `m`. Once every lane of the
+// and the lanes executing this instruction with it (`act`, the lifter's own group, which every one of them reaches)
+// arrive at barrier `bar` (arrived lanes, broken-out lanes, the released group) of mask `m`. Once every lane of the
 // mask that has not broken out or exited (`live`) has arrived, the lanes arrived then go on together, broken-out ones
-// too, as every lane at the engine's BSYNC does: the first lane to see it publishes that group, and every lane reads
-// it, so all name one group. A lane arriving after the release goes on alone.
-__device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint32_t* live, uint32_t lane) {
+// among them, as every lane at the engine's BSYNC does: the first lane to see it publishes that group (one atomic
+// compare-and-swap from 0, the next BSSY setting it back), every lane reads it atomically, and a lane arriving after
+// it goes on alone. A group arrives as one: no lane of it can be left out of the release by running behind the others.
+__device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint32_t* live, uint32_t lane,
+                                 uint32_t act) {
   const uint32_t me = 1u << lane;
-  atomicOr(&bar[0], me);
+  atomicOr(&bar[0], act | me);
   uint32_t rel;
   for (unsigned ns = 8;; ns = min(2 * ns, 256u)) {
-    rel = *(volatile uint32_t*)&bar[2];
+    rel = atomicOr(&bar[2], 0u);
     if (rel) break;
-    const uint32_t need = m & *live & ~*(volatile uint32_t*)&bar[1];
-    const uint32_t arrived = *(volatile uint32_t*)&bar[0];
+    const uint32_t need = m & *live & ~atomicOr(&bar[1], 0u);
+    const uint32_t arrived = atomicOr(&bar[0], 0u);
     if ((arrived & need) == need) {
-      atomicCAS(&bar[2], 0u, arrived & *live);
-      rel = *(volatile uint32_t*)&bar[2];
+      const uint32_t was = atomicCAS(&bar[2], 0u, arrived & *live);
+      rel = was ? was : (arrived & *live);
       break;
     }
     __nanosleep(ns);

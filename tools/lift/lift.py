@@ -550,7 +550,7 @@ def f_bsync(i):
     b = i["ops"][0]["r"]["i"]
     if SHARED_BARS:
         waits_for(f"(BREG({b}) & LIVE & ~s_bar[warp][{b}][1])", b + 1)
-        return f"act = bsync(s_bar[warp][{b}], BREG({b}), &LIVE, lane);"
+        return f"act = bsync(s_bar[warp][{b}], BREG({b}), &LIVE, lane, act);"
     waits_for(f"(BREG({b}) & LIVE)")
     return f"{{ __syncwarp(BREG({b}) & LIVE); act = BREG({b}) & LIVE; }}"
 
