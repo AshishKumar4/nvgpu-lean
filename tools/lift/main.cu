@@ -330,6 +330,10 @@ static int finish(Deferred& d) {
   return fault == 0 ? 0 : 4;
 }
 
+// `runDir`'s code for a launch the device had no room for (its threads' local memory): `--serve` makes room and runs
+// it again.
+constexpr int kLaunchNoRoom = 7;
+
 static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, long long helpersMax,
                   bool onDevice = false, unsigned gSeg = 0, unsigned mSeg = 1, Deferred* defer = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
@@ -617,8 +621,15 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
       }
       void* args[] = {&c};
       const unsigned all = (unsigned)(c.ctas + helpers);
-      if (cooperative) CU(cuLaunchCooperativeKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args));
-      else CU(cuLaunchKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args, nullptr));
+      const CUresult launched = cooperative
+          ? cuLaunchCooperativeKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args)
+          : cuLaunchKernel(k.f, all, 1, 1, block.x, block.y, block.z, (unsigned)dyn, 0, args, nullptr);
+      // Before any of the grid has run (nothing written yet), a launch with no room comes back to be run again.
+      if (launched == CUDA_ERROR_OUT_OF_MEMORY && base == 0) {
+        ckSay("out of memory for the launch's local memory", __FILE__, __LINE__);
+        return kLaunchNoRoom;
+      }
+      CU(launched);
     }
     if (!defer) CK(cudaEventRecord(evB));
     CK(cudaMemcpyAsync(host + oFault, dFault, 4, cudaMemcpyDeviceToHost, 0));
@@ -711,7 +722,7 @@ static int runDir(const Kernel& k, const std::string& dir, bool out1, int reps, 
 
   tSetup = msSince(t0) - tRead;
   float first;
-  if (run(&first)) return 1;
+  if (const int c = run(&first)) return c == kLaunchNoRoom ? c : 1;
   if (defer) {
     slotBusy[slot] = true;
     defer->slot = slot;
@@ -818,47 +829,50 @@ int main(int argc, char** argv) {
     // driver keeps that much for every thread the GPU can hold until it is set lower (`seg`).
     size_t stackStart = 0;
     cudaDeviceGetLimit(&stackStart, cudaLimitStackSize);
-    // Bytes [off, off + n) of segment i backed (`backTo`), in its view and in what the backend knew of it (`seen`).
-    // No room: the runs' scratch buffers (`arenaKept`, grown to the largest run's and kept) let go first, no run being
-    // in flight at a request of this kind, and the backing tried again; what the harness holds said on serve.log
-    // either way (an A10 the harness held 20 GB of refused an A100 program's 5.4 GB).
+    // Room made on the device, no run in flight: the runs' scratch buffers (`arenaKept`, grown to the largest run's and
+    // kept) let go, and the lifted modules but `keep` unloaded (each run loads its own again) with the local memory the
+    // driver keeps for the largest of their kernels' threads, every thread the GPU holds (an A10's 72 multiprocessors of
+    // 1536 threads at 111552 bytes: 12.3 GB of 23.7): the stack set back to the context's first, raised again by the
+    // next launch that needs it, where there is room. What the harness holds and what it freed said on serve.log.
+    auto makeRoom = [&](const Kernel* keep, const std::string& why) {
+      size_t arena = 0, held = 0;
+      for (auto& k : arenaKept) {
+        arena += k.second;
+        if (k.first) cudaFree(k.first);
+        k = {nullptr, 0};
+      }
+      for (auto& [j, g] : growD) held += g.mapped;
+      for (auto& [j, g] : growSeen) held += g.mapped;
+      size_t free0 = 0, freeB = 0, totalB = 0, stack = 0;
+      int local = 0;
+      cudaMemGetInfo(&free0, &totalB);
+      cudaDeviceGetLimit(&stack, cudaLimitStackSize);
+      size_t modules = 0;
+      for (auto k = kernels.begin(); k != kernels.end();) {
+        if (&k->second == keep) { ++k; continue; }
+        int l = 0;
+        if (cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, k->second.f) == CUDA_SUCCESS && l > local) local = l;
+        cuModuleUnload(k->second.mod);
+        k = kernels.erase(k);
+        ++modules;
+      }
+      cudaDeviceSynchronize();
+      cudaDeviceSetLimit(cudaLimitStackSize, stackStart);
+      cudaMemGetInfo(&freeB, &totalB);
+      fprintf(stderr, "lift-run: %s: %zu bytes of segments held, %zu of run buffers let go; %zu lifted modules unloaded "
+              "(their kernels' most local memory %d bytes a thread) and the stack limit set from %zu to %zu, freeing %zd; "
+              "%zu of %zu free\n", why.c_str(), held, arena, modules, local, stack, stackStart, (ssize_t)(freeB - free0),
+              freeB, totalB);
+    };
+    // Bytes [off, off + n) of segment i backed (`backTo`), in its view and in what the backend knew of it (`seen`); no
+    // room, room made (no run is in flight at a request of this kind) and the backing tried again (an A10 the harness
+    // held 20 GB of refused an A100 program's 5.4 GB).
     auto backSeg = [&](unsigned i, uint64_t off, uint64_t n) -> bool {
       if (!segs.count(i) || off + n > segs[i].size) return false;
       if (backTo(growD[i], off, n) && backTo(growSeen[i], off, n)) return true;
       if (contextLost()) return false;
-          size_t arena = 0, held = 0;
-          for (auto& k : arenaKept) {
-            arena += k.second;
-            if (k.first) cudaFree(k.first);
-            k = {nullptr, 0};
-          }
-          for (auto& [j, g] : growD) held += g.mapped;
-          for (auto& [j, g] : growSeen) held += g.mapped;
-          // The lifted modules unloaded too (each run loads its own again), with the local memory the driver keeps
-          // for the largest of their kernels' threads: what they held is the free memory's change.
-          size_t free0 = 0, freeB = 0, totalB = 0, stack = 0;
-          int local = 0;
-          cudaMemGetInfo(&free0, &totalB);
-          cudaDeviceGetLimit(&stack, cudaLimitStackSize);
-          const size_t modules = kernels.size();
-          for (auto& [c, k] : kernels) {
-            int l = 0;
-            if (cuFuncGetAttribute(&l, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, k.f) == CUDA_SUCCESS && l > local) local = l;
-            cuModuleUnload(k.mod);
-          }
-          kernels.clear();
-          cudaDeviceSynchronize();
-          // The local memory the driver keeps for the largest stack a launch asked for, every thread the GPU holds
-          // (an A10's 72 multiprocessors of 1536 threads at 111552 bytes: 12.3 GB of 23.7) let go with them: the stack
-          // set back to the context's first, raised again by the next launch that needs it, where there is room.
-          cudaDeviceSetLimit(cudaLimitStackSize, stackStart);
-          cudaMemGetInfo(&freeB, &totalB);
-          fprintf(stderr, "lift-run: segment %u, %llu bytes at %llu backed: %zu bytes of segments held, %zu of run buffers let go; "
-                  "%zu lifted modules unloaded (their kernels' most local memory %d bytes a thread) and the stack limit "
-                  "set from %zu to %zu, freeing %zd; %zu of %zu free\n",
-                  i, (unsigned long long)n, (unsigned long long)off, held, arena, modules, local, stack, stackStart, (ssize_t)(freeB - free0),
-                  freeB, totalB);
-          return backTo(growD[i], off, n) && backTo(growSeen[i], off, n);
+      makeRoom(nullptr, "segment " + std::to_string(i) + ", " + std::to_string(n) + " bytes at " + std::to_string(off) + " backed");
+      return backTo(growD[i], off, n) && backTo(growSeen[i], off, n);
     };
     uint8_t* stage = nullptr;
     uint64_t stageBytes = 0;
@@ -1024,6 +1038,14 @@ int main(int argc, char** argv) {
         while (resident && pending.size() >= (size_t)kSlots)
           if (!answerOldest()) return 1;
         code = runDir(it->second, dir, true, 0, helpersDefault(), resident, gSeg, mSeg, resident ? &d : nullptr);
+        // A launch with no room for its threads' local memory: the runs in flight answered, room made, and once again
+        // (a B300 recurrence's lifted kernel on an A10 beside the program's resident segments).
+        if (code == kLaunchNoRoom) {
+          while (!pending.empty())
+            if (!answerOldest()) return 1;
+          makeRoom(&it->second, cubin + "'s launch found no room for its local memory");
+          code = runDir(it->second, dir, true, 0, helpersDefault(), resident, gSeg, mSeg, resident ? &d : nullptr);
+        }
       }
       runLog = stdout;
       if (code == -1) {
