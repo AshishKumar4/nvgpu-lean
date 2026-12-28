@@ -129,15 +129,21 @@ def runTsim (bin : String) (p : Params) (machine : Machine) (l : Launch) : IO (E
   | .error e => return .error e
   | .ok (_, r) =>
     let dir ← IO.FS.createTempDir
-    let file := dir / "launch.tsim"
-    IO.FS.writeBinFile file (r.tsim ++ machineBytes machine)
-    -- `NVGPU_LEAN_TSIM_KEEP=DIR`: the recording kept there too (`KERNEL-N.tsim`), to time again with tsim alone.
-    if let some keep ← IO.getEnv "NVGPU_LEAN_TSIM_KEEP" then
-      IO.FS.createDirAll keep
-      let name := l.kernel.name.map fun c => if c.isAlphanum || c == '_' then c else '-'
-      let mut n := 0
-      while (← (System.FilePath.mk keep / s!"{name}-{n}.tsim").pathExists) do n := n + 1
-      IO.FS.writeBinFile (System.FilePath.mk keep / s!"{name}-{n}.tsim") (r.tsim ++ machineBytes machine)
+    -- The recording written once, its machine after it, and dropped before tsim runs: a GEMM's (dew's MXFP8 one on
+    -- the B300, 21 GB) held twice more as its copies were made (`++`) ran the host out of memory.
+    -- `NVGPU_LEAN_TSIM_KEEP=DIR`: the recording kept there (`KERNEL-N.tsim`), to time again with tsim alone.
+    let file ← match ← IO.getEnv "NVGPU_LEAN_TSIM_KEEP" with
+      | some keep => do
+        IO.FS.createDirAll keep
+        let name := l.kernel.name.map fun c => if c.isAlphanum || c == '_' then c else '-'
+        let mut n := 0
+        while (← (System.FilePath.mk keep / s!"{name}-{n}.tsim").pathExists) do n := n + 1
+        pure (System.FilePath.mk keep / s!"{name}-{n}.tsim")
+      | none => pure (dir / "launch.tsim")
+    IO.FS.withFile file .write fun h => do
+      h.write r.tsim
+      h.write (machineBytes machine)
+    let r := { r with tsim := ByteArray.empty }
     let out ← IO.Process.output { cmd := bin, args := #["--machine-in", "--counters", (dir / "counters.json").toString,
                                                          "--machine-out", (dir / "machine.bin").toString, file.toString] }
     if out.exitCode != 0 then
