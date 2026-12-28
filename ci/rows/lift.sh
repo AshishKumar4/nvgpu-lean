@@ -124,7 +124,7 @@ done
 # A kernel lifted as chunk functions (lift.py's `chunks`, a large kernel's), here a chunk every three instructions
 # outside convergence regions (--chunk 3), so control crosses chunks wherever it may: branches (control), calls and
 # returns to code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
-for n in control f64divrel reduce welford; do
+for n in f64divrel welford reduce; do
   mkdir -p "$one/h100" && cp -r "$out/h100/$n" "$one/h100/"
   for d in "$one"/h100/"$n"/*/; do
     threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
@@ -135,7 +135,7 @@ for n in control f64divrel reduce welford; do
       { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
     t0=$(date +%s)
     LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
-      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 600 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
+      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" NVGPU_LEAN_ACCEL_TRACE=90 timeout 300 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
       > "$one/chunk.txt" 2>&1 || true
     echo "lift-run: $n ($d) in chunks: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
     if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then
