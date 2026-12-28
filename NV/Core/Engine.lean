@@ -273,9 +273,6 @@ structure Result where
   /-- The cycle the launch was stopped at (`Launch.untilCycle`) with work left, if it was: its
   memory is then what the work had done by that cycle. -/
   stoppedAt : Option Nat := none
-  /-- When it was stopped: each warp still live, its SM, CTA and slot, where its lanes are (`Warp.places`), and the
-  lanes waiting at a convergence barrier and sleeping (hex masks), the first 64. -/
-  stoppedWarps : Array String := #[]
 
 /-- The fences whose completion waits for their CTA's bulk copies in flight: GPU and system scope
 (tchand.cu on the B200; a CTA-scope `MEMBAR.ALL.CTA` does not, nor `fence.proxy.async`). -/
@@ -1647,9 +1644,6 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         traces := traces.modify (tkey s.env.ctx) fun wt => { wt with evs := wt.evs.push issue }
         if pends then s := { s with nextLand := land + 1 }
       let mut commitBar : Option (Fin 6 × Nat) := none
-      -- A memory or asynchronous request whose vector sources are read when its read counter releases, behind the
-      -- warp's earlier requests (`lastMem`): the cycle it reads them, which the counter does not release before.
-      let mut readAt : Nat := 0
       match ex with
       | .next w => s := { s with w }
       | .reg w wb =>
@@ -1686,7 +1680,6 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           let (ur, up, pr) := (w.ur, w.up, w.p)
           let req' (x : Warp) : Req := req { x with ur, up, p := pr }
           wbs := wbs.push at_ { sm := si, slot := pick, ev := .mem req' wb ins.ctrl.wbar t pc true tix land load after }
-          readAt := at_
           s := { s with w, lastMem := at_, pr := s.pr.add (vectorRegs fp.reads) on,
                         pw := s.pw.add fp.writes on }
         else
@@ -1809,7 +1802,6 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           let (ur, up, pr) := (w.ur, w.up, w.p)
           let op' (x : Warp) := op { x with ur, up, p := pr }
           wbs := wbs.push at_ { sm := si, slot := pick, ev := .async op' wb pc tix land }
-          readAt := at_
           s := { s with w, lastMem := at_, pr := s.pr.add (vectorRegs fp.reads) on }
         else
           let o : Origin := { sm := si, smsp := q, cta := s.cta, slot := pick }
@@ -1850,11 +1842,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         s := { s with sbMem := if isMem then s.sbMem ||| (1 <<< b.val) else s.sbMem - (s.sbMem &&& (1 <<< b.val)) }
       if let some b := ins.ctrl.rbar then
         let rr := if tm.readRelease == 0 then p.readRelease.value else tm.readRelease
-        -- Not before the request reads the registers it covers (`readAt`): an instruction waiting on it overwrote a
-        -- source ~130 cycles before an `SYNCS.ARRIVE` behind a `UTCBAR` read it (RimeKernelsNeon, B200).
         let release := match commitBar with
-          | some (b', r) => if b' == b && ins.ctrl.wbar != some b then r else max (t + rr) readAt
-          | none => max (t + rr) readAt
+          | some (b', r) => if b' == b && ins.ctrl.wbar != some b then r else t + rr
+          | none => t + rr
         sb := sb.modify b fun es => (es.filter (· > t)).push release
       -- Yield: the warp does not issue in the next cycle, and the scheduler's greedy choice
       -- moves on (Huerta et al. 2025 §4; measured on Ampere, inferred for Hopper). A taken
@@ -2757,16 +2747,6 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
                     acc.modify (i % Pipe.count) (max · sm.pipeWork[i]!)) acc) (Array.replicate Pipe.count 0)
                 issueMax := sms.foldl (fun m sm => sm.issued.foldl max m) 0
                 unqualified := unqualified k }
-  let hex (m : UInt32) : String := String.ofList (Nat.toDigits 16 m.toNat)
-  let stoppedWarps : Array String := if stopped.isNone then #[] else Id.run do
-    let mut out := #[]
-    for si in [0:sms.size] do
-      for slot in [0:sms[si]!.slots.size] do
-        let s := sms[si]!.slots[slot]!
-        if s.w.live != 0 && out.size < 64 then
-          out := out.push (s!"SM {si} CTA {s.cta} slot {slot}: lanes at {s.w.places fun q => (k.code[q]?).map (·.pc)}; " ++
-            s!"waiting {hex s.w.waiting}, sleeping {hex (s.w.sleeping &&& s.w.live)}")
-    return out
   -- Each SM's active cycles, one still holding a CTA (a launch stopped early) counted to the end.
   let active := sms.map fun sm =>
     sm.activeCycles + (if sm.resident > 0 then c.cycles - min c.cycles sm.activeSince else 0)
@@ -2852,7 +2832,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         s!"depends on their order: {adds} addresses; {String.intercalate ", " ((addEx.toList.take 4).map hexAddr)}")
     return races
   return .ok (machine, { global := mem.global, counters := c, printf := printfOut, hazards, races,
-                         stoppedAt := stopped, stoppedWarps,
+                         stoppedAt := stopped,
                          traces := (traces.toArray.qsort (·.1 < ·.1)).map (·.2),
                          tsim := if !l.tsim then ByteArray.empty else
                            let launch := Lean.Json.mkObj [

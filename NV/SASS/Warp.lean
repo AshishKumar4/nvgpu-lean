@@ -55,12 +55,6 @@ structure Warp where
   b : Array UInt32
   /-- Lanes stopped at a `BSYNC` or `WARPSYNC` until the lanes they wait for arrive. -/
   waiting : UInt32 := 0
-  /-- Lanes that last executed a `NANOSLEEP` or `YIELD` and have not moved since: the other runnable lanes go first
-  (`current`). -/
-  sleeping : UInt32 := 0
-  /-- Lanes a convergence barrier went on without, because they had yielded, and the `BSYNC` (an instruction index) they
-  were left behind at: no longer its participants, they pass it when they reach it (`Sem.barrier`). -/
-  excused : Array (Nat × UInt32) := #[]
   /-- Device `printf` records the warp produced, in order: the format string's address and the
   argument bytes (`NV.Printf`). Host output, not memory: no instruction reads it back. -/
   printf : Array (UInt64 × ByteArray) := #[]
@@ -76,9 +70,6 @@ structure Warp where
 
 namespace Warp
 
-/-- Convergence barrier registers a warp has (`B0`-`B15`). -/
-def convergenceBarriers : Nat := 16
-
 /-- Uniform registers the model gives a warp: the most any target encodes (`URZ` is `UR255`). -/
 def uniformRegs : Fact Nat :=
   { value := 255, kind := .inferred, source := { ref := "fixtures", loc := "instruction encodings" }
@@ -91,7 +82,7 @@ def init (regs lanes : Nat) : Warp where
   ur := Array.replicate uniformRegs.value 0
   p := Array.replicate 7 0
   up := Array.replicate 7 false
-  b := Array.replicate convergenceBarriers 0
+  b := Array.replicate 16 0
 
 def done (w : Warp) : Bool := w.live == 0
 
@@ -100,42 +91,15 @@ def laneOn (m : UInt32) (l : Nat) : Bool := (m >>> l.toUInt32) &&& 1 == 1
 /-- Lane `l`'s next instruction index. -/
 def pc (w : Warp) (l : Nat) : Nat := w.conv.getD w.pcs[l]!
 
-/-- The lanes excused from the `BSYNC` at instruction `q` (`excused`). -/
-def excusedAt (w : Warp) (q : Nat) : UInt32 := w.excused.foldl (fun acc (p, m) => if p == q then acc ||| m else acc) 0
-
-/-- `add` excused from the `BSYNC` at instruction `q`, and `drop` no longer: each lane is excused from one place at a
-time. -/
-def excuse (w : Warp) (q : Nat) (add drop : UInt32) : Warp :=
-  if add == 0 && drop == 0 then w else
-  let gone := add ||| drop
-  let kept := (w.excused.map fun (p, m) => (p, m &&& ~~~gone)).filter (·.2 != 0)
-  { w with excused := if add == 0 then kept else kept.push (q, add) }
-
-/-- Where the warp's live lanes are, as `byte offset: lanes` (a hex mask) for each instruction one is at, in lane
-order; `code` gives an instruction index's byte offset. -/
-def places (w : Warp) (offset : Nat → Option Nat) : String :=
-  let at_ := (List.range 32).foldl (fun (acc : List (Nat × UInt32)) l =>
-    if (w.live >>> l.toUInt32) &&& 1 == 0 then acc else
-    let b := (1 : UInt32) <<< l.toUInt32
-    match acc.find? (·.1 == w.pc l) with
-    | some _ => acc.map fun (q, m) => if q == w.pc l then (q, m ||| b) else (q, m)
-    | none => acc ++ [(w.pc l, b)]) []
-  ", ".intercalate (at_.map fun (q, m) => s!"{(offset q).getD q}: {String.ofList (Nat.toDigits 16 m.toNat)}")
-
 /-- The instruction index to execute next and the lanes executing it: the live lanes whose
 program counter is the smallest, among the lanes not waiting at a convergence barrier if there are
-any, and among those the lanes not sleeping (`NANOSLEEP`, `YIELD`) if there are any. (Which divergent path the hardware
-runs first is not documented; this choice is ours. A sleeping path giving way is independent thread scheduling's
-forward progress: lanes spinning on a flag with a sleep, at a lower address than the lanes that set it, ran alone for
-ever, as a lifted kernel's interruptible convergence wait did.) -/
+any. (Which divergent path the hardware runs first is not documented; this choice is ours.) -/
 def current (w : Warp) : Option (Nat × UInt32) := Id.run do
   if w.live == 0 then return none
   if let some pc := w.conv then
     if w.waiting &&& w.live == 0 then return some (pc, w.live)
   let runnable := w.live &&& ~~~w.waiting
   let pool := if runnable != 0 then runnable else w.live
-  let awake := pool &&& ~~~w.sleeping
-  let pool := if awake != 0 then awake else pool
   let mut best : Option Nat := none
   for l in [0:32] do
     if laneOn pool l then
@@ -175,8 +139,6 @@ def setUP (w : Warp) (i : Nat) (v : Bool) : Warp :=
 /-- Move the lanes in `m` to instruction index `pc`. -/
 def jump (w : Warp) (m : UInt32) (pc : Nat) : Warp := Id.run do
   if m &&& w.live == 0 then return w
-  -- Lanes that move are awake again (a sleep's lanes are marked after it moves them, `NANOSLEEP`).
-  let w := if w.sleeping &&& m == 0 then w else { w with sleeping := w.sleeping &&& ~~~m }
   -- All live lanes move together: the warp stays (or becomes) converged.
   if w.live &&& ~~~m == 0 then return { w with conv := some pc }
   let mut pcs := match w.conv with
@@ -248,8 +210,7 @@ def get (w : Warp) : Loc → Fin 32 → UInt32
   | .rpc hi => fun l => w.rpc[(if hi then 32 else 0) + l.val]?.getD 0
 
 /-- The control state: program counters, live and waiting lanes. -/
-def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 × UInt32 × Array (Nat × UInt32) :=
-  (w.pcs, w.conv, w.live, w.waiting, w.sleeping, w.excused)
+def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 := (w.pcs, w.conv, w.live, w.waiting)
 
 def AgreeOn (ls : Array Loc) (w w' : Warp) : Prop := ∀ l ∈ ls, w.get l = w'.get l
 
@@ -332,14 +293,14 @@ namespace Warp
 (a decoder reads them through its `View`), and the convergence barriers zero (an instruction that
 sets one at issue sets it here). -/
 def blank (w : Warp) : Warp :=
-  { w with r := #[], ur := #[], p := #[], up := #[], b := Array.replicate convergenceBarriers 0, printf := #[],
+  { w with r := #[], ur := #[], p := #[], up := #[], b := Array.replicate 16 0, printf := #[],
            barResult := 0, rpc := #[], printing := 0 }
 
 theorem blank_congr {w w' : Warp} (h : w.ctrl = w'.ctrl) : w.blank = w'.blank := by
   cases w; cases w'
   simp only [ctrl, Prod.mk.injEq] at h
-  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
-  subst h1 h2 h3 h4 h5 h6
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  subst h1 h2 h3 h4
   rfl
 
 /-- The state a memory instruction's request is read from: its vector registers when it reads its

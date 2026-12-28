@@ -1194,7 +1194,6 @@ class Engine {
         if (l >= 512 && l < 528) s.guardAt[l] = t + in.guardLatency;
     int8_t commitBar = -1;
     u64 commitAt = 0;
-    u64 readAt = 0;  // a deferred request's source read (NV.Core.Engine's `readAt`)
     switch (e.kind) {
       case Kind::next: break;
       case Kind::reg: {
@@ -1232,7 +1231,6 @@ class Engine {
         m.readsPending = in.rbar >= 0;
         st.wbs.push(at, Wb{si, pick, std::move(m)});
         s.lastMem = at;
-        if (in.rbar >= 0) readAt = at;
         if (in.rbar >= 0) pr.add(vectorRegs(in.reads), on);
         pw.add(in.writes, on);
         if (req->space == Space::global && !s.accessed) { s.accessed = true; s.firstAccessUnfenced = true; }
@@ -1328,7 +1326,6 @@ class Engine {
           u64 at = std::max(t + rr, s.lastMem);
           st.wbs.push(at, Wb{si, pick, std::move(a)});
           s.lastMem = at;
-          readAt = at;
           pr.add(vectorRegs(in.reads), on);
         } else {
           st.au->start(t, Origin{si, q, s.cta, pick}, x, pc, st.outs);
@@ -1351,8 +1348,7 @@ class Engine {
     }
     if (in.rbar >= 0) {
       u64 rr = in.readRelease == 0 ? p.readRelease : in.readRelease;
-      // Not before the request reads its sources (`readAt`, NV.Core.Engine's).
-      u64 release = std::max(t + rr, readAt);
+      u64 release = t + rr;
       auto& v = s.sb[in.rbar];
       v.erase(std::remove_if(v.begin(), v.end(), [t](u64 x) { return x <= t; }), v.end());
       v.push_back(release);

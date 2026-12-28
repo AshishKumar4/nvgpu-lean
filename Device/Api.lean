@@ -483,7 +483,6 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
       let lines := (NV.Launch.Report.report 0 kernel.name r.counters).splitOn "\n" |>.drop 1
       IO.eprint (s!"nvgpu-lean: {kernel.name}: report\n" ++ "\n".intercalate lines ++
         NV.Launch.Report.binding d.p r.counters)
-      for x in r.stoppedWarps do IO.eprintln s!"nvgpu-lean: {kernel.name}: stopped: {x}"
     if checks then
       for h in r.hazards do IO.eprintln s!"nvgpu-lean: {kernel.name}: hazard {h}"
       for x in r.races do IO.eprintln s!"nvgpu-lean: {kernel.name}: race {x}"
