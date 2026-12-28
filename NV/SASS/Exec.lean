@@ -76,6 +76,9 @@ def specialReg (env : Env) (lane : Nat) (name : String) : Option UInt32 :=
   -- model writes the launch's values at the tables' first entries, so 0 (inferred).
   | "SR_CgaSize" => some 0
   | "SR_SWINLO" => some 0
+  -- ptxas -O0's stack check compares the stack pointer (`R1`) with it and calls an overflow handler below it; the
+  -- model's local window holds a thread's whole stack, so no pointer is below its limit: 0 (inferred).
+  | "SR_LMEMHIOFF" => some 0
   | "SR_LTMASK" => some (((1 : UInt64) <<< lane.toUInt64) - 1).toUInt32
   | "SR_LEMASK" => some (((1 : UInt64) <<< (lane + 1).toUInt64) - 1).toUInt32
   | "SR_EQMASK" => some ((1 : UInt32) <<< lane.toUInt32)

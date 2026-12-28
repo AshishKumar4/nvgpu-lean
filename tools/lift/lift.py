@@ -74,6 +74,8 @@ SPECIAL = {
     # The index of the per-cluster-size tables in constant bank 0 (`Exec`'s: 0, the launch's values at
     # their first entries, which the lifted kernel reads from the same bank image).
     "SR_CgaSize": "0u",
+    # ptxas -O0's stack check's limit (`Exec`'s: 0, no stack pointer below it).
+    "SR_LMEMHIOFF": "0u",
 }
 
 
