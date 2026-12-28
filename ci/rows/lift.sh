@@ -135,7 +135,7 @@ for n in f64divrel welford reduce; do
       { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
     t0=$(date +%s)
     LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
-      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" NVGPU_LEAN_ACCEL_TRACE=90 timeout 300 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
+      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 300 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
       > "$one/chunk.txt" 2>&1 || true
     echo "lift-run: $n ($d) in chunks: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
     if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then

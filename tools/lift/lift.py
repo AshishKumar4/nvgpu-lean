@@ -2334,7 +2334,7 @@ def main():
     # waiting at its end early, to run on beside them. With `BREAK` or such a `WARPSYNC`, its lanes
     # arrive in shared memory instead (`rt.cuh`'s `bsync`).
     # In chunks (past CHUNK_FROM instructions) every convergence barrier is a shared one: its wait can park (`bsyncIn`).
-    SHARED_BARS = len(prog) > CHUNK_FROM or any(i["op"] == "BREAK" or (i["op"] == "WARPSYNC" and "ALL" not in i["mods"])
+    SHARED_BARS = any(i["op"] == "BREAK" or (i["op"] == "WARPSYNC" and "ALL" not in i["mods"])
                                                for i in prog)
     CODE_OFFSET = meta.get("codeOffset", 0)
     EXTERNS.update({int(a): n for a, n in meta.get("externs", {}).items()})
