@@ -220,7 +220,7 @@ def get (w : Warp) : Loc → Fin 32 → UInt32
   | .rpc hi => fun l => w.rpc[(if hi then 32 else 0) + l.val]?.getD 0
 
 /-- The control state: program counters, live and waiting lanes. -/
-def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 := (w.pcs, w.conv, w.live, w.waiting)
+def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 × UInt32 := (w.pcs, w.conv, w.live, w.waiting, w.sleeping)
 
 def AgreeOn (ls : Array Loc) (w w' : Warp) : Prop := ∀ l ∈ ls, w.get l = w'.get l
 
@@ -309,8 +309,8 @@ def blank (w : Warp) : Warp :=
 theorem blank_congr {w w' : Warp} (h : w.ctrl = w'.ctrl) : w.blank = w'.blank := by
   cases w; cases w'
   simp only [ctrl, Prod.mk.injEq] at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  subst h1 h2 h3 h4
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  subst h1 h2 h3 h4 h5
   rfl
 
 /-- The state a memory instruction's request is read from: its vector registers when it reads its
