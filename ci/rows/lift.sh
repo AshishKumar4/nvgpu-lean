@@ -132,7 +132,7 @@ for n in control f64divrel reduce welford; do
     grep -q 'lift_chunk1(' "$d/lifted.cu" || { echo "$n: lifted as one function at --chunk 3"; exit 1; }
     # ptxas's optimizers on, where the accelerated mode's first build of a chunked kernel has them off (accel.h): ptxas
     # -O0's own convergence code (barriers set in divergent groups around a chunk's calls) runs on the GPU but not yet on
-    # the emulated H100, whose convergence model it deadlocks (f64divrel, row ledger 17605's follow-up).
+    # the emulated H100, whose convergence model it deadlocks (f64divrel): an open emulator gap.
     "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
       -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 ||
       { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
