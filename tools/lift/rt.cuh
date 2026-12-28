@@ -1273,19 +1273,20 @@ static __device__ __noinline__ void hmma(const Ctx& x, MmaModel m, int w, const 
 // among them, as every lane at the engine's BSYNC does: the first lane to see it publishes that group (one atomic
 // compare-and-swap from 0, the next BSSY setting it back), every lane reads it atomically, and a lane arriving after
 // it goes on alone. A group arrives as one: no lane of it can be left out of the release by running behind the others.
-__device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint32_t* live, uint32_t lane,
-                                 uint32_t act) {
+__device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, uint32_t* live, uint32_t lane, uint32_t act) {
   const uint32_t me = 1u << lane;
   atomicOr(&bar[0], act | me);
   uint32_t rel;
   for (unsigned ns = 8;; ns = min(2 * ns, 256u)) {
     rel = atomicOr(&bar[2], 0u);
     if (rel) break;
-    const uint32_t need = m & *live & ~atomicOr(&bar[1], 0u);
+    // The live lanes too, which an exiting lane changes atomically (LIFT_EXIT).
+    const uint32_t alive = atomicOr(live, 0u);
+    const uint32_t need = m & alive & ~atomicOr(&bar[1], 0u);
     const uint32_t arrived = atomicOr(&bar[0], 0u);
     if ((arrived & need) == need) {
-      const uint32_t was = atomicCAS(&bar[2], 0u, arrived & *live);
-      rel = was ? was : (arrived & *live);
+      const uint32_t was = atomicCAS(&bar[2], 0u, arrived & alive);
+      rel = was ? was : (arrived & alive);
       break;
     }
     __nanosleep(ns);
