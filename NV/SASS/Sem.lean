@@ -373,7 +373,7 @@ def releaseYielded (x : Issue) (yielded : UInt32) (w : Warp) : Warp := Id.run do
     let q := w.pc l
     let some i := x.k.code[q]? | continue
     if i.opcode != "BSYNC" then continue
-    let some (.reg ⟨.b, n⟩ _) := i.operands[0]? | continue
+    let some (Operand.reg ⟨RegFile.b, n⟩ _) := i.operands[0]? | continue
     let atQ := (lanes w.waiting).foldl (fun acc l' =>
       if w.pc l' == q then acc ||| ((1 : UInt32) <<< l'.toUInt32) else acc) 0
     let expect := w.live &&& w.b[n]!
