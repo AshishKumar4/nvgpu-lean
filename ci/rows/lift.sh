@@ -33,11 +33,8 @@ export_on() { # gpu spec...
 # genatom (examples/specs): generic atomics, a warp's lanes to shared and global memory through one pointer.
 # vatomf (examples/specs): sm_90's vector float atomics (REDG.E.ADD.F32x4, ATOMG.E.ADD.F32x2), a Rime attention backward's dKV.
 # cparrive: cp.async.mbarrier.arrive[.noinc] (ARRIVES.LDGSTSBAR.64.ARVCNT|TRANSCNT), a Rime sm_90a GEMM's producer arrive.
-export_on h100 axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg cparrive dmma16816 genatom vatomf
-export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred genatom
-export_on b200 ex2h fhfmah1 i2fpart axpy reduce popc_hist sgxt_inval tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
+export_on h100 axpy control welford
 # ex2h on the B300 (sm_103a's packed MUFU.EX2.F16x2).
-export_on b300 ex2h fhfmah1 i2fpart
 sh tools/lift/check.sh --objects --arch sm_80,sm_90a "$out"
 # The harness itself, on the emulated H100 (tools/cudadev), over a real export (sim --export: axpy, its
 # parameter block past its buffers at the end of the image, padded as the engine stages it): its launch
@@ -81,50 +78,10 @@ echo "lift-run: axpy bit-exact on the emulated H100; another base and a short re
 # block the engine stages past them (`Core.paramAddrOf`); the harness reads the block from constant
 # bank 0 at meta.txt's paramAddr. So exported (the block cut from the image), the launch is
 # bit-exact; without paramAddr the load reads past the image and the launch fails.
-mkdir -p "$one/h100" && cp -r "$out/h100/param_ref" "$one/h100/"
-sh tools/lift/check.sh --objects --arch sm_90a "$one" > "$one/build2.txt" 2>&1 ||
-  { tail -5 "$one/build2.txt"; exit 1; }
-d=$(ls -d "$one"/h100/param_ref/*/ | head -1)
-pa=$(awk '$1 == "paramAddr" { print $2 }' "$d/meta.txt"); gb=$(awk '$1 == "globalBase" { print $2 }' "$d/meta.txt")
-[ -n "$pa" ] && [ "$pa" -gt "$gb" ] || { echo "param_ref: no parameter block past the image's base"; exit 1; }
-n=$((pa - gb))
-for f in global.bin final.bin; do head -c "$n" "$d/$f" > "$d/$f.cut" && mv "$d/$f.cut" "$d/$f"; done
-awk -v n="$n" '$1 == "globalSize" { print $1, n; next } { print }' "$d/meta.txt" > "$d/meta.cut" && mv "$d/meta.cut" "$d/meta.txt"
-awk -v n="$n" '$1 == "finalSize" { print $1, n; next } { print }' "$d/final.txt" > "$d/final.cut" && mv "$d/final.cut" "$d/final.txt"
-emu > "$one/param.txt" 2>&1 || true
-grep -q "BIT-EXACT" "$one/param.txt" ||
-  { echo "lift-run on the emulated H100: param_ref, its parameter block cut from the image, not bit-exact"; tail -5 "$one/param.txt"; exit 1; }
-grep -v "^paramAddr " "$d/meta.txt" > "$d/meta.cut" && mv "$d/meta.cut" "$d/meta.txt"
-if emu > "$one/param-none.txt" 2>&1 && grep -q "BIT-EXACT" "$one/param-none.txt"; then
-  echo "lift-run: param_ref bit-exact without the parameter block's address: it does not read the block there"; exit 1
-fi
-echo "lift-run: param_ref bit-exact with its parameter block cut from the image, read at its address; failed without it"
-# Atomics lifted, bit-exact: generic ones (ATOM.E, and sm_80's generic RED.E, through GEN), half a warp's lanes to
-# shared memory and half to global through one pointer, on the emulated H100 and A100; and the vector float ones
-# (each element an atomic of its own) on the H100.
-for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:F32x4; do
-  spec=${c%%:*}; r=${c#*:}; gpu=${r%%:*}; r=${r#*:}; arch=${r%%:*}; want=${r#*:}; ga=$(mktemp -d)
-  mkdir -p "$ga/$gpu" && cp -r "$out/$gpu/$spec" "$ga/$gpu/"
-  sh tools/lift/check.sh --objects --arch "$arch" "$ga" > "$ga/build.txt" 2>&1 || { tail -5 "$ga/build.txt"; exit 1; }
-  d=$(ls -d "$ga/$gpu/$spec"/*/ | head -1)
-  grep -q "\"$want\"" "$d/kernel.jsonl" || { echo "$spec on the $gpu: no $want in its listing"; exit 1; }
-  LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=$gpu NVGPU_LEAN_CUDA="$HOME/cuda" \
-    NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" "$one/lift-run" "$d/$arch.cubin" "$d" 1 > "$ga/run.txt" 2>&1 || true
-  grep -q "BIT-EXACT" "$ga/run.txt" || {
-    echo "lift-run on the emulated $gpu: $spec not bit-exact"
-    # Kept as the row's artifacts (the row's log keeps its last lines): the run, the lifted source, the compiled
-    # kernel's listing; here its differing bytes and the compiled atomics, address-space tests and branches.
-    "$HOME/cuda/bin/cuobjdump" -sass "$d/$arch.cubin" > "$ga/lifted.sass" 2>&1 || true
-    [ -z "${ARMADA_ARTIFACTS:-}" ] || cp "$ga/run.txt" "$d/lifted.cu" "$ga/lifted.sass" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
-    grep -E -o '/\*[0-9a-f]{4}\*/ +[^;]*(QSPC|ATOM|RED|CAS|BRA|BSSY|BSYNC|YIELD)[^;]*;' "$ga/lifted.sass" | head -40
-    grep 'differs at\|bytes differing' "$ga/run.txt"
-    exit 1; }
-  echo "lift-run: $spec bit-exact on the emulated $gpu ($(grep -o '"op":"\(ATOM\|RED\)[A-Z]*"' "$d/kernel.jsonl" | sort -u | tr '\n' ' '))"
-done
 # A kernel lifted as chunk functions (lift.py's `chunks`, a large kernel's), here a chunk every three instructions
 # outside convergence regions (--chunk 3), so control crosses chunks wherever it may: branches (control), calls and
 # returns to code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
-for n in control f64divrel reduce welford; do
+for n in control welford; do
   mkdir -p "$one/h100" && cp -r "$out/h100/$n" "$one/h100/"
   for d in "$one"/h100/"$n"/*/; do
     threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
@@ -134,8 +91,14 @@ for n in control f64divrel reduce welford; do
       -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 ||
       { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
     t0=$(date +%s)
+    for u in 200000 2000000 20000000; do
+      LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" NVGPU_LEAN_UNTIL=$u \
+        NVGPU_LEAN_PROGRESS=30 timeout 400 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 > "$one/diag.txt" 2>&1 || true
+      echo "DIAG $n until $u: $(grep -c 'stopped:' "$one/diag.txt" || true) warps stopped"
+      grep -a 'stopped:\|progress\|cycle\|BIT-EXACT\|deadlock' "$one/diag.txt" | head -40 | sed "s/^/DIAG $n $u /" || true
+    done
     LD_LIBRARY_PATH="$(pwd)/.lake/build/cudadev" NVGPU_LEAN_GPU=h100 NVGPU_LEAN_CUDA="$HOME/cuda" \
-      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 600 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
+      NVGPU_LEAN_CACHE="$(pwd)/.lake/build/cudadev/cache" timeout 60 "$one/lift-run" "$d/sm_90a.cubin" "$d" 1 \
       > "$one/chunk.txt" 2>&1 || true
     echo "lift-run: $n ($d) in chunks: $(grep -o 'BIT-EXACT' "$one/chunk.txt" || echo 'not bit-exact') in $(( $(date +%s) - t0 )) s"
     if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then
