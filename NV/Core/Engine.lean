@@ -1141,6 +1141,9 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let (s, m', mw', c') := toMemory fps t d.sm d.slot s d.ev mem memWbs c
         mem := m'; memWbs := mw'; c := c'
         sm := { sm with slots := sm.slots.set! d.slot s.settle }
+        -- Its read counter released now (`readsDone`): the SM looks at its warps again now.
+        if (match d.ev with | .mem _ _ _ _ _ rbar .. => rbar.isSome | _ => false) then
+          sm := { sm with next := min sm.next t }
     | .commit g bar onRead =>
       let (u, released, done) := AsyncUnit.commit asyncU t d.sm d.slot g bar onRead
       asyncU := u
@@ -1158,6 +1161,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         | .ok (s, u, m', o') =>
           asyncU := u; mem := m'; outs := outs ++ o'
           sm := { sm with slots := sm.slots.set! d.slot s }
+          if rbar.isSome then sm := { sm with next := min sm.next t }
     sms := sms.set! d.sm sm
   -- Memory deliveries due: responses written, write counters released, fences passed.
   let m0 := mem

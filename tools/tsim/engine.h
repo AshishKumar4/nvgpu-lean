@@ -768,13 +768,21 @@ class Engine {
       // An instruction a completed wait's predicate turns on whose recorded instance is the recording's own out-of-line
       // exit's (ptxas 13.4's spin in a cold tail that runs `CCTL.IVALL` before its branch back, beside `@P0 CCTL.IVALL`
       // on the straight path): that instance stands for it, and the rejoin passes it.
-      if (ans && in.guard >= 0 && (Loc)in.guard == pred && ans != in.guardNeg) {
+      // Only an instruction with no operand (beyond its guard) and no result, whose effect a same form's instance has
+      // whatever its place: another load or store of the same form addresses its own data, and is not one.
+      auto operandless = [&](const Static& x) {
+        for (Loc l : x.reads)
+          if (l != pred && l != (Loc)x.guard) return false;
+        return x.writes.empty();
+      };
+      if (ans && in.guard >= 0 && (Loc)in.guard == pred && ans != in.guardNeg && operandless(in)) {
         size_t found = evs.size();
         for (size_t j = s.rejoinFrom; j < std::min(evs.size(), s.rejoinFrom + 64); ++j)
-          if (!borrowed.count(j) && ins(evs[j].pc).form == in.form) { found = j; break; }
+          if (!borrowed.count(j) && ins(evs[j].pc).form == in.form && operandless(ins(evs[j].pc)) &&
+              evs[j].on != 0) { found = j; break; }
         if (found == evs.size()) break;
         ev = evs[found];
-        ev.pc = (uint32_t)pc;
+        ev.pc = (uint32_t)pc; ev.m = tw.m; ev.on = tw.m;
         borrowed.insert(found);
         out.push_back(std::move(ev));
         pc += 1;
@@ -876,7 +884,12 @@ class Engine {
           break;
         case Ev::mem: case Ev::fence:
           if (!s.held.empty() || readsBehindLoad(s, d.ev)) s.held.push_back(std::move(d.ev));
-          else { toMemory(st, t, d.sm, d.slot, s, d.ev); s.settle(); }
+          else {
+            toMemory(st, t, d.sm, d.slot, s, d.ev);
+            s.settle();
+            // Its read counter released now (`readsDone`): the SM looks at its warps again now.
+            if (d.ev.readsPending && d.ev.readBar >= 0) sm.next = std::min(sm.next, t);
+          }
           break;
         case Ev::commit: {
           auto released = st.au->commit(t, d.sm, d.slot, d.ev.group, d.ev.bar, d.ev.onRead);
@@ -886,7 +899,10 @@ class Engine {
         }
         case Ev::async:
           if (!s.held.empty()) s.held.push_back(std::move(d.ev));
-          else toAsync(st, t, d.sm, d.slot, s, d.ev);
+          else {
+            toAsync(st, t, d.sm, d.slot, s, d.ev);
+            if (d.ev.readBar >= 0) sm.next = std::min(sm.next, t);
+          }
           break;
       }
     }
