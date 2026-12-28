@@ -27,13 +27,7 @@ reads the old register values here as on silicon. Memory loads write back the sa
 Divergence follows the convergence-barrier model of `sm_70` and later: `BSSY Bx` records the
 lanes that will meet at the matching `BSYNC Bx`; a lane reaching `BSYNC` (or `WARPSYNC`) waits
 until every live lane it waits for has arrived, and the warp meanwhile runs its other lanes
-(`Warp.current`); the lanes' meeting clears the barrier. Lanes that yielded (`YIELD`, `NANOSLEEP`,
-`Warp.sleeping`) count as arrived at a convergence barrier, as a spin loop's do, so the lanes waiting
-there go on and the barrier is cleared: the forward progress that keeps a spin from blocking the lanes
-it waits for (NVIDIA, US 10,067,768 B2, "Execution of divergent threads using a convergence barrier":
-disabled, yielded threads are ignored for the synchronization, which clears the barrier). Lanes of an
-entry still inside a region when it is cleared find it cleared and go on, rather than waiting for lanes
-that have left.
+(`Warp.current`).
 -/
 
 namespace NV.SASS
@@ -346,46 +340,17 @@ def jumpEach (x : Issue) (what : String) (to : Nat → Option Nat) : Out :=
   | none => .fault s!"{x.i.full} at {x.i.pc}: {what} to no instruction"
 
 /-- The lanes here reach a barrier that waits for `expect`: everyone at this instruction goes on
-when all live lanes of `expect` are here, clearing convergence barrier `clear` if one is given, else
-they wait. At a convergence barrier, lanes that yielded count as arrived; those it goes on without are
-excused from it (`Warp.excused`) and pass it when they reach it: going round a loop, the others may have
-set the barrier again without them. -/
-def barrier (x : Issue) (expect : UInt32) (clear : Option Nat := none) : Out :=
-  let excused := if clear.isSome then Warp.excusedAt x.w x.pc &&& x.m else 0
-  let w := if excused == 0 then x.w else (Warp.excuse x.w x.pc 0 excused).advance excused x.pc
-  let m := x.m &&& ~~~excused
-  if m == 0 then .next w else
-  let yielded := if clear.isSome then w.sleeping else 0
-  let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn m l || w.pc l == x.pc || Warp.laneOn yielded l
+when all live lanes of `expect` are here, else they wait. -/
+def barrier (x : Issue) (expect : UInt32) : Out :=
+  let w := x.w
+  let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn x.m l || w.pc l == x.pc
   let atPc := (lanes w.live).foldl (fun acc l =>
     if w.pc l == x.pc then acc ||| ((1 : UInt32) <<< l.toUInt32) else acc) 0
-  if here then
-    let w := match clear with
-      | some n => Warp.excuse { w with b := w.b.set! n 0 } x.pc (w.live &&& expect &&& yielded &&& ~~~atPc &&& ~~~m) 0
-      | none => w
-    .next ({ w with waiting := w.waiting &&& ~~~atPc }.advance atPc x.pc)
-  else if m &&& w.waiting == m && (w.live &&& ~~~w.waiting) == 0 then
+  if here then .next ({ w with waiting := w.waiting &&& ~~~atPc }.advance atPc x.pc)
+  else if x.m &&& w.waiting == x.m && (w.live &&& ~~~w.waiting) == 0 then
     -- Where every live lane waits: the lanes this one waits for are at the others.
     .fault s!"{x.i.full} at {x.i.pc}: convergence deadlock (waiting for {String.ofList (Nat.toDigits 16 (w.live &&& expect).toNat)}; lanes at {w.places fun q => (x.k.code[q]?).map (·.pc)})"
-  else .next { w with waiting := w.waiting ||| m }
-
-/-- The lanes waiting at a `BSYNC` go on when every live lane its barrier waits for is waiting there or has yielded
-(`yielded`), the barrier cleared, as when they meet (`barrier`); every barrier is the view's (`Footprint`: a yield
-reads and sets them all). -/
-def releaseYielded (x : Issue) (yielded : UInt32) (w : Warp) : Warp := Id.run do
-  let mut w := { w with b := (List.range Warp.convergenceBarriers).toArray.map x.v.getB }
-  for l in lanes w.waiting do
-    if !Warp.laneOn w.waiting l then continue
-    let q := w.pc l
-    let some i := x.k.code[q]? | continue
-    if i.opcode != "BSYNC" then continue
-    let some (Operand.reg ⟨RegFile.b, n⟩ _) := i.operands[0]? | continue
-    let atQ := (lanes w.waiting).foldl (fun acc l' =>
-      if w.pc l' == q then acc ||| ((1 : UInt32) <<< l'.toUInt32) else acc) 0
-    let expect := w.live &&& w.b[n]!
-    if expect &&& ~~~(atQ ||| yielded) == 0 then
-      w := (Warp.excuse { w with waiting := w.waiting &&& ~~~atQ, b := w.b.set! n 0 } q (expect &&& ~~~atQ) 0).advance atQ q
-  return w
+  else .next { w with waiting := w.waiting ||| x.m }
 
 /-- The NUL-terminated string at `a` in the module's data, if it lies there. -/
 def cString (k : Kernel) (a : UInt64) : Option String := do
@@ -483,7 +448,7 @@ def decodeCtrl (d : Dec) : Option Run :=
     | some n => d.run fun x => .next (x.fin { x.w with b := x.w.b.set! n x.on })
     | none => d.fault
   | "BSYNC" => some <| match barReg with
-    | some n => d.run fun x => if x.on != x.m then .fault x.bad else x.barrier (x.v.getB n) (some n)
+    | some n => d.run fun x => if x.on != x.m then .fault x.bad else x.barrier (x.v.getB n)
     | none => d.fault
   | "BREAK" => some <| match barReg with
     | some n => d.run fun x => .next (x.fin { x.w with b := x.w.b.set! n ((x.v.getB n) &&& ~~~x.on) })
@@ -590,15 +555,13 @@ def decodeCtrl (d : Dec) : Option Run :=
   -- `PMTRIG` (a performance-monitor trigger): nothing the model observes.
   | "NANOSLEEP" | "YIELD" =>
     -- Its lanes give way to the warp's other runnable lanes until they move again (`Warp.current`); no time passes here.
-    -- They count as arrived at the convergence barriers lanes wait at (`releaseYielded`). When every runnable lane
-    -- sleeps, only these stay marked, so the others take their turns first: kept marked, the lowest addresses'
-    -- sleepers ran again each time, and sleepers above them that they waited for never did.
+    -- When every runnable lane sleeps, only these stay marked, so the others take their turns first: kept marked, the
+    -- lowest addresses' sleepers ran again each time, and sleepers above them that they waited for never did.
     some <| d.run fun x =>
       let w := x.fin x.w
       let these := x.on &&& w.live
-      let yielded := w.sleeping ||| these
-      let w := x.releaseYielded yielded w
-      let sleeping := if w.live &&& ~~~w.waiting &&& ~~~yielded == 0 then these else yielded
+      let sleeping := w.sleeping ||| these
+      let sleeping := if w.live &&& ~~~w.waiting &&& ~~~sleeping == 0 then these else sleeping
       .next { w with sleeping }
   | "NOP" | "DEPBAR" | "PMTRIG" => some <| d.run fun x => .next (x.fin x.w)
   | "BPT" => some fun _ _ _ _ => .fault s!"{i.full} at {i.pc}: trap"
