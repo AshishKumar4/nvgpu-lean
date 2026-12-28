@@ -2314,7 +2314,9 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     # its own) deadlocked: those waiting at a join inside one (`__syncwarp`) for lanes the compiler's reconvergence after
     # the other call held. A lane that would wait inside a call for lanes not in it parks (LIFT_PARK) and returns.
     print("  while (_frame.pc != LIFT_DONE) {")
-    print("    const uint32_t _lo = __reduce_min_sync(LIVE, _frame.pc | (_frame.park ? 0x80000000u : 0u)) & 0x7fffffffu;")
+    # Lanes not parked first, then lanes parked with every lane they wait for there (2: called together they go on), then
+    # the rest: lanes parked at a lower instruction for lanes elsewhere would be called for ever.
+    print("    const uint32_t _lo = __reduce_min_sync(LIVE, _frame.pc | (_frame.park == 1u ? 0x80000000u : _frame.park ? 0x40000000u : 0u)) & 0x3fffffffu;")
     for c in range(len(starts)):
         call = f"lift_chunk{c}(_frame);"
         lo = prog[starts[c]]["pc"]
@@ -2385,8 +2387,8 @@ def main():
         # park's check deadlocked once a lane it named left the call after the check (f64divrel: the branch around a
         # call to another chunk rejoining at the BSYNC).
         if pieces:
-            join = "".join(f"if (_jn{s:x}) {{ const uint32_t _bq = bsyncLane(_jn{s:x}, _waitw, &LIVE, lane, _inw, {pc:#x}u); "
-                           f"if (!_bq) {{ _park = 1u; _pc = {pc:#x}u; LIFT_LEAVE return; }} _jn{s:x} = 0u; act = _bq; }} "
+            join = "".join(f"if (_jn{s:x}) {{ const uint32_t _bq = bsyncLane(_jn{s:x}, _waitw, &LIVE, lane, {pc:#x}u, &_park); "
+                           f"if (!_bq) {{ _pc = {pc:#x}u; LIFT_LEAVE return; }} _jn{s:x} = 0u; act = _bq; }} "
                            for s in sorted(meets.get(pc, ()), reverse=True))
         else:
             join = "".join(f"if (_jn{s:x}) {{ const uint32_t _m = _jn{s:x} & LIVE; _jn{s:x} = 0u; __syncwarp(_m); act = _m; }} "
@@ -2395,11 +2397,11 @@ def main():
         pm = park_mask(body) if pieces else None
         if pieces:
             body = re.sub(r"\{ __syncwarp\((BREG\(\d+\)) & LIVE\); act = BREG\(\d+\) & LIVE; \}",
-                          lambda m: (f"{{ const uint32_t _bq = bsyncLane({m[1]}, _waitw, &LIVE, lane, _inw, {pc:#x}u); if (!_bq) "
-                                     f"{{ _park = 1u; _pc = {pc:#x}u; LIFT_LEAVE return; }} act = _bq; }}"), body)
+                          lambda m: (f"{{ const uint32_t _bq = bsyncLane({m[1]}, _waitw, &LIVE, lane, {pc:#x}u, &_park); if (!_bq) "
+                                     f"{{ _pc = {pc:#x}u; LIFT_LEAVE return; }} act = _bq; }}"), body)
             body = re.sub(r"act = bsync\((s_bar\[warp\]\[\d+\]), (BREG\(\d+\)), &LIVE, lane\);",
-                          lambda m: (f"{{ const uint32_t _bq = bsyncIn({m[1]}, {m[2]}, &LIVE, lane, _inw); if (!_bq) "
-                                     f"{{ _park = 1u; _pc = {pc:#x}u; LIFT_LEAVE return; }} act = _bq; }}"), body)
+                          lambda m: (f"{{ const uint32_t _bq = bsyncIn({m[1]}, {m[2]}, &LIVE, lane, &_park); if (!_bq) "
+                                     f"{{ _pc = {pc:#x}u; LIFT_LEAVE return; }} act = _bq; }}"), body)
         if pieces and (join or pm or "bsyncLane(" in body):
             parks.add(pc)
             lab += f"P_{pc:x}: "
