@@ -527,9 +527,11 @@ def f_bssy(i):
     b = i["ops"][0]["r"]["i"]
     if not SHARED_BARS:
         return f"BREG({b}) = act;"
-    # The barrier's shared state cleared by one lane before any of them arrives or breaks out.
+    # The barrier's shared state cleared by one lane before any of them arrives or breaks out (atomically, as every
+    # access of `bsync`'s protocol).
     return (f"{{ const uint32_t _m = act; BREG({b}) = _m; if (lane == __ffs(_m) - 1u) "
-            f"{{ s_bar[warp][{b}][0] = 0u; s_bar[warp][{b}][1] = 0u; s_bar[warp][{b}][2] = 0u; }} __syncwarp(_m); }}")
+            f"{{ atomicExch(&s_bar[warp][{b}][0], 0u); atomicExch(&s_bar[warp][{b}][1], 0u); atomicExch(&s_bar[warp][{b}][2], 0u); }} "
+            f"__syncwarp(_m); }}")
 
 
 @form("BREAK")
