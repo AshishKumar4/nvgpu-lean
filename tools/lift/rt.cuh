@@ -1278,11 +1278,14 @@ __device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint3
     if ((*(volatile uint32_t*)&bar[0] & need) == need) break;
     __nanosleep(ns);
   }
-  // Every lane it waits for broken out, or this one: it goes on (`NV.SASS.Sem`'s barrier lets every lane here go),
-  // meeting the lanes it waits for when it is one of them.
+  // A lane of the lanes it waits for meets them and goes on with them; one broken out (every lane it waits for may
+  // be) goes on alone: disjoint groups, so no later warp collective names a lane that names other lanes.
   const uint32_t me = 1u << lane;
-  if (need & me) __syncwarp(need);
-  return need | me;
+  if (need & me) {
+    __syncwarp(need);
+    return need;
+  }
+  return me;
 }
 
 // `.SAT` on a binary32 result (`NV.Num.satUnit`): NaN and negatives (-0 too) to +0, above one to one.
@@ -2686,7 +2689,6 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   extern __shared__ uint32_t lift_dyn[];                                                         \
   if (blockIdx.x >= ctx0.ctas) { lift::serve(ctx0, lift_dyn); return; }                         \
   __shared__ uint32_t s_live[LIFT_WARPS];                                                        \
-  __shared__ uint32_t s_bgen[LIFT_WARPS][16];                                                    \
   LIFT_BARS                                                                                      \
   const uint32_t tidx = threadIdx.x, tidy = threadIdx.y, tidz = threadIdx.z;                     \
   const uint32_t flat = tidx + blockDim.x * (tidy + blockDim.y * tidz);                          \
@@ -2705,22 +2707,19 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   uint32_t cgaPhase = 0; bool cgaArrived = false;                                               \
   ctx.tmem = ctx0.tmemAll + (uint64_t)(cta - ctx0.windowBase) * lift::TMEM_BYTES;               \
   uint32_t r[256], urf[LIFT_UREGS];                                                              \
-  uint32_t breg[16], bgen[16];                                                                   \
+  uint32_t breg[16];                                                                             \
   uint32_t barResult = 0; /* the last BAR.RED's answer, B2R.RESULT's */                          \
   uint8_t lmem[LIFT_LOCAL];                                                                      \
   bool p[8], upf[8];                                                                             \
   for (int _i = 0; _i < 256; ++_i) r[_i] = 0;                                                    \
   for (int _i = 0; _i < LIFT_UREGS; ++_i) urf[_i] = 0;                                           \
   for (int _i = 0; _i < 8; ++_i) { p[_i] = false; upf[_i] = false; }                             \
-  for (int _i = 0; _i < 16; ++_i) { breg[_i] = 0; bgen[_i] = 0; }                                \
   if (lane == 0) {                                                                               \
     uint32_t _n = blockDim.x * blockDim.y * blockDim.z - warp * 32;                              \
     s_live[warp] = _n >= 32 ? 0xffffffffu : ((1u << _n) - 1u);                                   \
-    for (int _i = 0; _i < 16; ++_i) s_bgen[warp][_i] = 0;                                        \
   }                                                                                              \
   __syncthreads();                                                                               \
-  uint32_t act = s_live[warp];                                                                   \
-  uint32_t* const bgw = s_bgen[warp];
+  uint32_t act = s_live[warp];
 
 #define EPILOGUE return;
 // A thread's exit; the warp's last lane out takes the warp out of the live warps (`warpExit`).
@@ -2739,11 +2738,6 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 // B registers (`BSSY`'s lanes): each thread's own copy, so lanes that independent thread scheduling
 // runs apart cannot overwrite each other's.
 #define BREG(b) (breg[(b)])
-// Each convergence barrier's meetings so far, the warp's (`bgw`): a lane's copy of a barrier (`BREG`) stands only
-// while the meetings it was set after (`bgen`) are all there have been; a meeting clears the barrier
-// (`NV.SASS.Sem`'s `BSYNC`), so a copy set before it waits for no lane.
-#define BGEN_NOW(b) (*(volatile uint32_t*)&bgw[(b)])
-#define BCUR(b) (bgen[(b)] == BGEN_NOW(b))
 // A kernel with `BREAK` or a collective `WARPSYNC` (lift.py's LIFT_SHARED_BARS): its convergence barriers'
 // state shared by the warp's lanes (`bsync`), per barrier the lanes arrived at its `BSYNC` and those
 // that broke out.
