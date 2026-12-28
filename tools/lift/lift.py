@@ -2343,8 +2343,11 @@ def print_dispatched(prog, rows, pieces):
     print(f"      const uint32_t _k = __shfl_sync(_all, {st}kind, _l0);")
     print(f"      const uint32_t _onm = __ballot_sync(_all, ((_g >> lane) & 1u) && {st}on != 0u);")
     print(f"      const uint32_t _a = __shfl_sync(_all, {st}arg, _onm != 0u ? __ffs(_onm) - 1u : _l0);")
-    print("      const uint32_t _exp = (_k == 2u && _onm == 0u) ? 0u : (_k == 1u ? lift::ldRelaxed(&BW(_a)) : _a) & _all;")
-    print("      if ((_exp & ~_atx) == 0u) _run = _atx;")
+    # A masked WARPSYNC no lane executes changes nothing (`Sem`'s WARPSYNC): its lanes go on, the lanes waiting there
+    # wait on.
+    print("      const uint32_t _exp = (_k == 1u ? lift::ldRelaxed(&BW(_a)) : _a) & _all;")
+    print("      if (_k == 2u && _onm == 0u) _run = _g;")
+    print("      else if ((_exp & ~_atx) == 0u) _run = _atx;")
     print("      else if ((_all & ~_wtm) == 0u) { atomicOr(&FAULT, 128u); __trap(); }")
     print(f"      else if ((_g >> lane) & 1u) {st}wt = 1u;")
     print("    }")
