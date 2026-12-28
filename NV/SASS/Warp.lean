@@ -55,9 +55,6 @@ structure Warp where
   b : Array UInt32
   /-- Lanes stopped at a `BSYNC` or `WARPSYNC` until the lanes they wait for arrive. -/
   waiting : UInt32 := 0
-  /-- Lanes that last executed a `NANOSLEEP` or `YIELD` and have not moved since: the other runnable lanes go first
-  (`current`). -/
-  sleeping : UInt32 := 0
   /-- Device `printf` records the warp produced, in order: the format string's address and the
   argument bytes (`NV.Printf`). Host output, not memory: no instruction reads it back. -/
   printf : Array (UInt64 × ByteArray) := #[]
@@ -95,7 +92,7 @@ def laneOn (m : UInt32) (l : Nat) : Bool := (m >>> l.toUInt32) &&& 1 == 1
 def pc (w : Warp) (l : Nat) : Nat := w.conv.getD w.pcs[l]!
 
 /-- Where the warp's live lanes are, as `byte offset: lanes` (a hex mask) for each instruction one is at, in lane
-order; `code` gives an instruction index's byte offset. -/
+order; `offset` gives an instruction index's byte offset. -/
 def places (w : Warp) (offset : Nat → Option Nat) : String :=
   let at_ := (List.range 32).foldl (fun (acc : List (Nat × UInt32)) l =>
     if (w.live >>> l.toUInt32) &&& 1 == 0 then acc else
@@ -107,18 +104,13 @@ def places (w : Warp) (offset : Nat → Option Nat) : String :=
 
 /-- The instruction index to execute next and the lanes executing it: the live lanes whose
 program counter is the smallest, among the lanes not waiting at a convergence barrier if there are
-any, and among those the lanes not sleeping (`NANOSLEEP`, `YIELD`) if there are any. (Which divergent path the hardware
-runs first is not documented; this choice is ours. A sleeping path giving way is independent thread scheduling's
-forward progress: lanes spinning on a flag with a sleep, at a lower address than the lanes that set it, ran alone for
-ever, as a lifted kernel's interruptible convergence wait did.) -/
+any. (Which divergent path the hardware runs first is not documented; this choice is ours.) -/
 def current (w : Warp) : Option (Nat × UInt32) := Id.run do
   if w.live == 0 then return none
   if let some pc := w.conv then
     if w.waiting &&& w.live == 0 then return some (pc, w.live)
   let runnable := w.live &&& ~~~w.waiting
   let pool := if runnable != 0 then runnable else w.live
-  let awake := pool &&& ~~~w.sleeping
-  let pool := if awake != 0 then awake else pool
   let mut best : Option Nat := none
   for l in [0:32] do
     if laneOn pool l then
@@ -158,8 +150,6 @@ def setUP (w : Warp) (i : Nat) (v : Bool) : Warp :=
 /-- Move the lanes in `m` to instruction index `pc`. -/
 def jump (w : Warp) (m : UInt32) (pc : Nat) : Warp := Id.run do
   if m &&& w.live == 0 then return w
-  -- Lanes that move are awake again (a sleep's lanes are marked after it moves them, `NANOSLEEP`).
-  let w := if w.sleeping &&& m == 0 then w else { w with sleeping := w.sleeping &&& ~~~m }
   -- All live lanes move together: the warp stays (or becomes) converged.
   if w.live &&& ~~~m == 0 then return { w with conv := some pc }
   let mut pcs := match w.conv with
@@ -231,7 +221,7 @@ def get (w : Warp) : Loc → Fin 32 → UInt32
   | .rpc hi => fun l => w.rpc[(if hi then 32 else 0) + l.val]?.getD 0
 
 /-- The control state: program counters, live and waiting lanes. -/
-def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 × UInt32 := (w.pcs, w.conv, w.live, w.waiting, w.sleeping)
+def ctrl (w : Warp) : Array Nat × Option Nat × UInt32 × UInt32 := (w.pcs, w.conv, w.live, w.waiting)
 
 def AgreeOn (ls : Array Loc) (w w' : Warp) : Prop := ∀ l ∈ ls, w.get l = w'.get l
 
@@ -320,8 +310,8 @@ def blank (w : Warp) : Warp :=
 theorem blank_congr {w w' : Warp} (h : w.ctrl = w'.ctrl) : w.blank = w'.blank := by
   cases w; cases w'
   simp only [ctrl, Prod.mk.injEq] at h
-  obtain ⟨h1, h2, h3, h4, h5⟩ := h
-  subst h1 h2 h3 h4 h5
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  subst h1 h2 h3 h4
   rfl
 
 /-- The state a memory instruction's request is read from: its vector registers when it reads its

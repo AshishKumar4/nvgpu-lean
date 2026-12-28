@@ -274,7 +274,7 @@ structure Result where
   memory is then what the work had done by that cycle. -/
   stoppedAt : Option Nat := none
   /-- When it was stopped: each warp still live, its SM, CTA and slot, where its lanes are (`Warp.places`), and the
-  lanes waiting at a convergence barrier and sleeping (hex masks), the first 64. -/
+  lanes waiting at a convergence barrier (a hex mask), the first 64. -/
   stoppedWarps : Array String := #[]
 
 /-- The fences whose completion waits for their CTA's bulk copies in flight: GPU and system scope
@@ -2765,7 +2765,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         let s := sms[si]!.slots[slot]!
         if s.w.live != 0 && out.size < 64 then
           out := out.push (s!"SM {si} CTA {s.cta} slot {slot}: lanes at {s.w.places fun q => (k.code[q]?).map (·.pc)}; " ++
-            s!"waiting {hex s.w.waiting}, sleeping {hex (s.w.sleeping &&& s.w.live)}")
+            s!"waiting {hex s.w.waiting}")
     return out
   -- Each SM's active cycles, one still holding a CTA (a launch stopped early) counted to the end.
   let active := sms.map fun sm =>

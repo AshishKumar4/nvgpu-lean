@@ -447,31 +447,6 @@ def lop3PredOr : Kernel :=
     ins 0x50 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0x60 "EXIT" #[] #[] (ctrl 5)] }
 
-/-- `out[t] = 1`: lanes 0-15 spin on a shared flag with a `NANOSLEEP`, at lower addresses than lanes 16-31, which sleep
-once and then set it: sleeping lanes give way to the others (`Warp.current`), and when all sleep the ones that slept
-last wait their turn, so the setters run and the spin ends. Always running the lowest address's lanes, or its sleepers
-whenever all slept, it never did. -/
-def sleepYields : Kernel :=
-  let shz : Operand := .mem (some ⟨.r, 255⟩) false none none 0
-  let g (i : Nat) (neg : Bool) (x : Instr) : Instr := { x with guard := some (⟨.p, i⟩, neg) }
-  { name := "sleepyield", regs := 8, sharedBytes := 1024, params := #[(0, 8)], paramBytes := 8, code := #[
-    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
-    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
-    ins 0x20 "ISETP" #["GE", "U32", "AND"] #[.reg ⟨.p, 0⟩, .reg Reg.PT, r 0, .imm 16, .reg Reg.PT] (ctrl 4 none 0b1),
-    g 0 false (ins 0x30 "BRA" #[] #[.target 0x90] (ctrl 4)),
-    ins 0x40 "LDS" #[] #[r 1, shz] (ctrl 1 (some 2)),
-    ins 0x50 "ISETP" #["EQ", "U32", "AND"] #[.reg ⟨.p, 1⟩, .reg Reg.PT, r 1, .reg Reg.RZ, .reg Reg.PT] (ctrl 4 none 0b100),
-    ins 0x60 "NANOSLEEP" #[] #[.imm 0x20] (ctrl 1),
-    g 1 false (ins 0x70 "BRA" #[] #[.target 0x40] (ctrl 4)),
-    ins 0x80 "BRA" #[] #[.target 0xc0] (ctrl 4),
-    ins 0x90 "NANOSLEEP" #[] #[.imm 0x20] (ctrl 1),
-    ins 0xa0 "IADD3" #[] #[r 2, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4),
-    ins 0xb0 "STS" #[] #[shz, r 2] (ctrl 1),
-    ins 0xc0 "IADD3" #[] #[r 3, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4),
-    ins 0xd0 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10),
-    ins 0xe0 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
-    ins 0xf0 "EXIT" #[] #[] (ctrl 5)] }
-
 /-- `out[t] = max(in)` over binary32 on sm_100: `CREDUX.MAX.F32` (PTX `redux.sync.max.f32`), its inputs one 0.5, a NaN and
 -1e9 elsewhere: the maximum is 0.5 (the NaN left out), where the bits' integer maximum would be -1e9's. -/
 def credMaxF32 : Kernel :=
@@ -726,9 +701,6 @@ def checkTiming : IO (List String) := do
   match ← run lop3PredOr 1 32 [Array.replicate 32 0] with
   | .error e => out := out ++ [s!"LOP3 predicate or: {e}"]
   | .ok bs => out := out ++ compare "LOP3 predicate or" bs[0]! ((List.range 32).map fun t => (t, 1))
-  match ← run sleepYields 1 32 [Array.replicate 32 0] with
-  | .error e => out := out ++ [s!"a sleeping spin gives way: {e}"]
-  | .ok bs => out := out ++ compare "a sleeping spin gives way" bs[0]! ((List.range 32).map fun t => (t, 1))
   let credIn := (List.range 32).toArray.map fun t =>
     (if t == 0 then 0x3f000000 else if t == 5 then 0x7fc00000 else 0xce6e6b28 : UInt32)
   match ← run credMaxF32 1 32 [Array.replicate 32 0, credIn] with

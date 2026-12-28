@@ -347,7 +347,7 @@ def formFootprint (i : Instr) : Footprint :=
       | none => conservative
     | "BSSY" => { sets := dst (o 0) }
     | "BREAK" => { reads := rd [0], sets := dst (o 0) }
-    | "BSYNC" => { reads := rd [0], sets := dst (o 0) }
+    | "BSYNC" => { reads := rd [0] }
     | "BMOV" =>
       -- `BMOV.32 Bx, Ra` sets the barrier at issue; `BMOV.32[.CLEAR] Rd, Bx` writes Rd back and
       -- clears Bx at issue.
@@ -515,7 +515,7 @@ def keep (fp : Footprint) (ws : List Write) : List Write :=
 /-- The state an instruction issued from `w` continues with, given the state `s` its semantics
 built: `s`'s control state and sets, `w`'s everything else. -/
 def issue (fp : Footprint) (w s : Warp) : Warp :=
-  { w with pcs := s.pcs, conv := s.conv, live := s.live, waiting := s.waiting, sleeping := s.sleeping,
+  { w with pcs := s.pcs, conv := s.conv, live := s.live, waiting := s.waiting,
            b := if fp.sets.isEmpty then w.b else
              w.b.mapIdx fun n v => if decide (Loc.b n ∈ fp.sets) then s.b[n]?.getD 0 else v }
 
