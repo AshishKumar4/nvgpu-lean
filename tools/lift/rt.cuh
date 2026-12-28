@@ -2757,6 +2757,9 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
 #define LIFT_BARS
 #endif
 #define LIVE (s_live[warp])
+// The live lanes read atomically, where a wait admits its lanes while another lane may be exiting (lift.py's
+// chunked LIFT_WAIT).
+#define LIVE_A (atomicOr(&s_live[warp], 0u))
 #define C32(off) lift::ld32c(ctx, (uint32_t)(off))
 // A shared address names the CTA by its cluster rank in bits 24 and up (`Exec.sharedAt`): the
 // executing CTA's own rank for its own memory.

@@ -2425,7 +2425,7 @@ def main():
         # it the lanes go on together (`act`).
         waits = sorted(meets.get(pc, ()), reverse=True)
         if pieces:
-            join = "".join(f"if (_jn{s:x}) {{ LIFT_WAIT(_jn{s:x} & LIVE, 0u, {pc:#x}u, {next(ids)}u) _jn{s:x} = 0u; "
+            join = "".join(f"if (_jn{s:x}) {{ LIFT_WAIT(_jn{s:x} & LIVE_A, 0u, {pc:#x}u, {next(ids)}u) _jn{s:x} = 0u; "
                            f"__syncwarp(act); }} " for s in waits)
         else:
             join = "".join(f"if (_jn{s:x}) {{ const uint32_t _m = _jn{s:x} & LIVE; _jn{s:x} = 0u; __syncwarp(_m); act = _m; }} "
@@ -2436,7 +2436,11 @@ def main():
             # A convergence barrier's lanes meet in the rendezvous: they go on together.
             if i["op"] == "BSYNC":
                 body = (f"_jn{pc:x} = act; " if pc in kept else "") + "__syncwarp(act);"
-            body = f"LIFT_WAIT({pm[0]}, {pm[1]}u, {pc:#x}u, {next(ids)}u) {body}"
+            # Its admission reads the live and broken-out lanes atomically: another lane of the call may be exiting or
+            # breaking out meanwhile.
+            need = re.sub(r"s_bar\[warp\]\[(\d+)\]\[1\]", r"atomicOr(&s_bar[warp][\1][1], 0u)",
+                          re.sub(r"\bLIVE\b", "LIVE_A", pm[0]))
+            body = f"LIFT_WAIT({need}, {pm[1]}u, {pc:#x}u, {next(ids)}u) {body}"
         if pieces and (join or pm):
             parks.add(pc)
             lab += f"P_{pc:x}: "
