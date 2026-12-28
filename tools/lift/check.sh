@@ -9,7 +9,7 @@
 #   --objects: compile cubins for each target and the harness's object, run nothing (no GPU
 #   needed); --build-only: build the harness and the cubins, run nothing; --run-only: run the ones
 #   built. --arch: the targets (default: this machine's GPU's); NVCC: the compiler (default: nvcc
-#   on PATH).
+#   on PATH); LIFT_CHUNK=N: each kernel lifted as chunk functions every N instructions (lift.py --chunk).
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 nvcc=${NVCC:-nvcc}
@@ -21,7 +21,8 @@ if [ "${1:-}" = "--one" ]; then
   e=$2; d=$3; shift 3
   rm -f "$d/failed"
   threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
-  if ! python3 "$here/lift.py" --threads "$threads" "$d/kernel.jsonl" > "$d/lifted.cu" 2> "$d/lift.err"; then
+  # shellcheck disable=SC2086
+  if ! python3 "$here/lift.py" --threads "$threads" ${LIFT_CHUNK:+--chunk "$LIFT_CHUNK"} "$d/kernel.jsonl" > "$d/lifted.cu" 2> "$d/lift.err"; then
     # The forms the lifter refused (its error's first line), else its last line.
     echo "not lifted: $( { grep -m1 'not lifted; forms' "$d/lift.err" || tail -1 "$d/lift.err"; } | cut -c1-300)" > "$d/failed"; exit 0
   fi
