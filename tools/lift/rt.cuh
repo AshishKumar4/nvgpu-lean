@@ -2731,12 +2731,15 @@ static __device__ __noinline__ void bulkCopy(const Ctx& x, uint8_t* dst, const u
   for (int _i = 0; _i < 256; ++_i) r[_i] = 0;                                                    \
   for (int _i = 0; _i < LIFT_UREGS; ++_i) urf[_i] = 0;                                           \
   for (int _i = 0; _i < 8; ++_i) { p[_i] = false; upf[_i] = false; }                             \
-  if (lane == 0) {                                                                               \
-    uint32_t _n = blockDim.x * blockDim.y * blockDim.z - warp * 32;                              \
-    s_live[warp] = _n >= 32 ? 0xffffffffu : ((1u << _n) - 1u);                                   \
+  /* The warp's first live lanes from the block's shape alone, each lane's own: no lane reads them back while    */ \
+  /* another may already be exiting; lane 0 publishes the same mask before the barrier.                        */ \
+  uint32_t act;                                                                                  \
+  {                                                                                              \
+    const uint32_t _n = blockDim.x * blockDim.y * blockDim.z - warp * 32;                        \
+    act = _n >= 32 ? 0xffffffffu : ((1u << _n) - 1u);                                            \
   }                                                                                              \
-  __syncthreads();                                                                               \
-  uint32_t act = s_live[warp];
+  if (lane == 0) s_live[warp] = act;                                                             \
+  __syncthreads();
 
 #define EPILOGUE return;
 // A thread's exit; the warp's last lane out takes the warp out of the live warps (`warpExit`).
