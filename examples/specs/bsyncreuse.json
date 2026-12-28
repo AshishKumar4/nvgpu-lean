@@ -1,0 +1,4 @@
+{ "code": "bsyncreuse", "function": "red", "grid": [1], "block": [32],
+  "buffers": [ { "name": "out", "bytes": 128 }, { "name": "in", "bytes": 4 } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ],
+  "expect": [ { "buffer": "out", "file": "bsyncreuse.expected.bin" } ] }

@@ -34,8 +34,10 @@ export_on() { # gpu spec...
 # vatomf (examples/specs): sm_90's vector float atomics (REDG.E.ADD.F32x4, ATOMG.E.ADD.F32x2), a Rime attention backward's dKV.
 # cparrive: cp.async.mbarrier.arrive[.noinc] (ARRIVES.LDGSTSBAR.64.ARVCNT|TRANSCNT), a Rime sm_90a GEMM's producer arrive.
 # convbar (examples/specs): warp collectives naming other lanes after lanes broke out of a loop, and on a warp's
-# halves apart (lift.py's kernel loop, ordering them as the simulator's warp).
-export_on h100 convbar axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg cparrive dmma16816 genatom vatomf
+# halves apart (lift.py's kernel loop, ordering them as the simulator's warp). bsyncreuse (examples/specs, a listing):
+# a convergence barrier met by the whole warp, then waited at again by half of it, which its meeting's clearing lets
+# go at once while the other half waits at another barrier (`NV.SASS.Sem`'s BSYNC).
+export_on h100 convbar bsyncreuse axpy param_ref reduce reduce_grid gemm_tma_wgmma wgmma_kinds cluster_dsmem tma_multicast special rounding mma_sync control welford intminmax bulk_multicast f64divrel dmma884 f64ops cvtmm reduxmm barred barwg cparrive dmma16816 genatom vatomf
 export_on a100-40 axpy reduce reduce_grid special rounding mma_sync control welford f64divrel dmma884 barred genatom
 export_on b200 ex2h fhfmah1 i2fpart axpy reduce popc_hist sgxt_inval tcgen05_gemm tcgen05_tf32sw tcgen05_pair tcgen05_pair128 tcgen05_ws tcgen05_sp tcgen05_kinds special rounding mma_sync control welford intminmax bulk_multicast tma_gather4 f64divrel dmma884 f64ops min3 v8 v8mask cvtmm reduxmm barred barwg
 # ex2h on the B300 (sm_103a's packed MUFU.EX2.F16x2).
@@ -125,9 +127,9 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
 done
 # Divergent kernels whose lanes the kernel's loop orders (lift.py's print_dispatched), lifted as one function and as
 # chunk functions (a large kernel's), here a chunk every three instructions outside convergence regions (--chunk 3),
-# so control crosses chunks wherever it may: branches and collectives apart (control, convbar), calls and returns to
+# so control crosses chunks wherever it may: branches and collectives apart (control, convbar, bsyncreuse), calls and returns to
 # code addresses (f64divrel), barriers and loops (reduce, welford). Each launch bit-exact on the emulated H100.
-for c in control convbar f64divrel reduce welford control:3 convbar:3 f64divrel:3 reduce:3 welford:3; do
+for c in control convbar bsyncreuse f64divrel reduce welford control:3 convbar:3 bsyncreuse:3 f64divrel:3 reduce:3 welford:3; do
   n=${c%%:*}; chunk=${c#"$n"}; chunk=${chunk#:}; mode=${chunk:+in chunks}; mode=${mode:-whole}
   mkdir -p "$one/h100" && rm -rf "$one/h100/$n" && cp -r "$out/h100/$n" "$one/h100/"
   for d in "$one"/h100/"$n"/*/; do
@@ -173,7 +175,7 @@ for c in control convbar f64divrel reduce welford control:3 convbar:3 f64divrel:
   done
 done
 if [ -s "$one/chunk-failed.txt" ]; then cat "$one/chunk-failed.txt"; exit 1; fi
-echo "lift-run: control, convbar, f64divrel, reduce and welford whole and in chunks of three instructions bit-exact on the emulated H100"
+echo "lift-run: control, convbar, bsyncreuse, f64divrel, reduce and welford whole and in chunks of three instructions bit-exact on the emulated H100"
 if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
   tar czf "$ARMADA_ARTIFACTS/lift-exports.tgz" -C "$out" .

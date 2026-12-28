@@ -337,6 +337,8 @@ def f_exit(i):
 
 @form("UCGABAR_ARV")
 def f_cgaarv(i):
+    # The warp's live lanes arrive as one (`clusterArrive` meets them).
+    waits_for("LIVE")
     return "cgaPhase = clusterArrive(ctx, LIVE); cgaArrived = true;"
 
 
@@ -588,9 +590,13 @@ def f_bmov(i):
 
 @form("WARPSYNC")
 def f_warpsync(i):
-    # The kernel loop let every lane here go together once the live lanes of the mask (the lowest executing lane's)
-    # were all here, or at once when no lane executes it (`waits_for`).
-    waits_for("0xffffffffu" if "ALL" in i["mods"] else f"({val(i['ops'][0])})", guard_of(i))
+    # The kernel loop let every lane here go together once the live lanes of the mask were all here (`waits_for`):
+    # `.ALL`, the warp's, whatever its guard (`Sem`'s WARPSYNC); else the lowest executing lane's mask, none waited
+    # for when no lane executes it.
+    if "ALL" in i["mods"]:
+        waits_for("0xffffffffu")
+    else:
+        waits_for(f"({val(i['ops'][0])})", guard_of(i))
     return "__syncwarp(act);"
 
 
@@ -2221,7 +2227,11 @@ def wait_of(i, body):
     # instruction the simulator runs once a warp) or the warp's convergence barriers.
     plain = i["op"] in APART and not ({"DIV", "ANY"} & set(i["mods"]))
     if not plain and re.search(r"\bact\b|BW\(", body):
+        # The live lanes beside `act` (BRA.DIV: the warp's other live lanes, not here) are the loop's to give.
         return 0, "0u", "true"
+    if re.search(r"\bLIVE\b", body):
+        # What names the live lanes as a collective's (a warp sync, a helper meeting them) waits for them, by its form.
+        raise Lift("the live lanes named with no wait for them")
     return None
 
 
@@ -2264,6 +2274,11 @@ def print_dispatched(prog, rows, pieces):
     # lane waits there for the loop.
     print(f"#define LIFT_SYNC(k, a, o, here) if (_rel) _rel = false; else if ((LIVE & ~(act & _co)) != 0u) {{ "
           f"_kind = (k); _arg = (a); _on = (o); _pc = (here); _park = 1u; {leave} }}")
+    # Where control may come back (a loop's head, a return's or an indirect branch's site): lanes apart from the
+    # warp's others go back to the loop each time but the first since the turn began (`_fresh`), so a path that waits
+    # for nothing (a flag polled in a loop) holds the other lanes for a turn at most, as the simulator's warp, running
+    # its lanes at the lowest place, would run the others meanwhile.
+    print(f"#define LIFT_YIELD(here) if (!_fresh && (LIVE & ~act) != 0u) {{ _pc = (here); {leave} }} _fresh = false;")
     names = [f"uint32_t& _{n} = _frame.{n};" for n in state] if chunked else []
     if chunked:
         for t, n, ref in FRAME_FIELDS:
@@ -2279,8 +2294,8 @@ def print_dispatched(prog, rows, pieces):
         group the loop let go; the others where they are."""
         cases = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(entries[c]))
         resume = " ".join(f"case {pc:#x}u: goto P_{pc:x};" for pc in parks[c])
-        return (f"  const uint32_t _at = _pc; const bool _pk = _park; bool _rel = false; "
-                f"uint32_t _co = __match_any_sync(_call, _at); (void)_co; (void)_rel; _park = 0u; "
+        return (f"  const uint32_t _at = _pc; const bool _pk = _park; bool _rel = false, _fresh = true; "
+                f"uint32_t _co = __match_any_sync(_call, _at); (void)_co; (void)_rel; (void)_fresh; _park = 0u; "
                 + ("_pc = LIFT_DONE; " if chunked else "")
                 + (f"if (_pk) {{ act = _go; _co = _go; _rel = true; switch (_at) {{ {resume} default: __trap(); }} }} "
                    if parks[c] else "if (_pk) __trap(); ")
@@ -2403,6 +2418,10 @@ def main():
     pieces = chunks(prog) if not errors else []
     # Each chunk entered at its first instruction (`print_dispatched`), the kernel's first among them.
     targets |= {prog[k]["pc"] for k in [0] + pieces}
+    # Where control may come back to: a branch's or a call's target at or before it, a return's or an indirect
+    # branch's site.
+    back = ({o["pc"] for i in prog for o in i["ops"] if o["k"] == "target" and o["pc"] <= i["pc"]
+             and i["op"] in ("BRA", "CALL")} | RET_SITES | {t for s in BRX_SITES.values() for t in s})
     rows = []
     for i in prog:
         pc = i["pc"]
@@ -2410,6 +2429,8 @@ def main():
             continue
         body = bodies[pc]
         lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
+        if pc in back:
+            lab += f"LIFT_YIELD({pc:#x}u) "
         w = wait_of(i, body)
         if w:
             # The kernel's loop orders it: the lanes it lets go here resume at `P_`.
