@@ -412,17 +412,31 @@ def f_ublkred(i):
 # their lanes (`EXEC`): the host GPU's `__EXEC__` is the lanes it happens to run together, which
 # independent thread scheduling may leave short of the lanes the simulator executes.
 
-def split(i, conds, taken):
+def split(i, conds, taken, to=None):
     """A control transfer its lanes may take apart: those for which the guard and `conds` hold run
-    `taken` (which leaves) with the lanes taking it with them; the others go on without them."""
+    `taken` (which leaves) with the lanes taking it with them; the others go on without them. Apart, each
+    half's place to stop at is the other's, `to` (the instruction it goes to) or the next (`print_dispatched`)."""
     cs = list(conds)
     g = i["guard"]
     if g:
         cs.insert(0, pred({"k": "reg", "r": g["r"], "not": g["not"], "neg": False, "abs": False, "sfx": []}))
     if not cs:
         return taken
-    return (f"{{ const bool _c = {' && '.join(cs)}; const uint32_t _cm = __ballot_sync(act, _c); "
+    y = (f"if (_cm != 0u && _cm != act) _y = min(_y, _c ? {i['pc'] + 16:#x}u : {to:#x}u); "
+         if to is not None else "")
+    return (f"{{ const bool _c = {' && '.join(cs)}; const uint32_t _cm = __ballot_sync(act, _c); {y}"
             f"if (_c) {{ act = _cm; {taken} }} act &= ~_cm; }}")
+
+
+def apart(i, t, switch):
+    """A transfer to a computed place `t` (C, 32 bits), then `switch` on `_t` to it: the lanes whose guard holds go,
+    those going to one place as a group, the others on to the next instruction. Lanes apart each stop where they
+    are for the kernel's loop (`LIFT_STOP`), whose lowest place goes first."""
+    g = guard_of(i)
+    return (f"{{ const bool _c = {g}; const uint32_t _cm = __ballot_sync(act, _c); if (_c) {{ "
+            f"const uint32_t _t = {t}; const uint32_t _gm = __match_any_sync(_cm, _t); "
+            f"if (_gm != act) {{ act = _gm; LIFT_STOP(_t) }} {switch} }} "
+            f"if (_cm != 0u) {{ act &= ~_cm; LIFT_STOP({i['pc'] + 16:#x}u) }} }}")
 
 
 @form("BRA")
@@ -433,7 +447,7 @@ def f_bra(i):
     lab = f"L_{t['pc']:x}"
     if "DIV" in i["mods"]:
         # Taken when lanes of the mask are live but not executing here (the warp is diverged).
-        return split(i, [f"(({val(i['ops'][0])} & LIVE & ~act) != 0u)"], f"goto {lab};")
+        return split(i, [f"(({val(i['ops'][0])} & LIVE & ~act) != 0u)"], f"goto {lab};", t["pc"])
     if "ANY" in i["mods"]:
         # `@P BRA.U.ANY target`: every lane here goes when the guard holds in any of them.
         g = i["guard"]
@@ -441,7 +455,7 @@ def f_bra(i):
             return f"goto {lab};"
         o = {"k": "reg", "r": g["r"], "not": g["not"], "neg": False, "abs": False, "sfx": []}
         return f"if (__any_sync(act, {pred(o)})) goto {lab};"
-    return split(i, [pred(o) for o in i["ops"] if is_pred(o)], f"goto {lab};")
+    return split(i, [pred(o) for o in i["ops"] if is_pred(o)], f"goto {lab};", t["pc"])
 
 
 # Calls: the return address (the call's next instruction) is in a register beforehand;
@@ -479,7 +493,7 @@ def f_call(i):
                             f"else {fault}")
     if t["k"] != "target" or not ({"REL", "ABS"} & set(i["mods"])):
         raise Lift("CALL form")
-    return split(i, [], f"goto L_{t['pc']:x};")
+    return split(i, [], f"goto L_{t['pc']:x};", t["pc"])
 
 
 @form("LEPC")
@@ -501,9 +515,7 @@ def f_ret(i):
     # `RET.ABS`: Ra holds a code address, the kernel's place in the module's code plus the site's
     # offset (below 2^32: its low word is the offset's).
     to = f"({val(ops[0])} - {CODE_OFFSET:#x}u)" if "ABS" in i["mods"] else val(ops[0])
-    # Lanes returning to different sites go apart.
-    return split(i, [], f"{{ const uint32_t _t = {ops[1]['pc']:#x}u + {to}; act = __match_any_sync(act, _t); "
-                        f"switch (_t) {{ {cases} default: __trap(); }} }}")
+    return apart(i, f"{ops[1]['pc']:#x}u + {to}", f"switch (_t) {{ {cases} default: __trap(); }}")
 
 
 @form("BRX", "BRXU")
@@ -519,9 +531,10 @@ def f_brx(i):
     sites = BRX_SITES.get(i["pc"])
     if not sites:
         raise Lift("BRX with no jump table in the constant banks")
-    cases = " ".join(f"case {pc:#x}ull: goto L_{pc:x};" for pc in sorted(sites))
-    return split(i, [], f"{{ const uint64_t _t = {t}; act = __match_any_sync(act, _t); "
-                        f"switch (_t) {{ {cases} default: atomicOr(&FAULT, 128u); LIFT_EXIT }} }}")
+    cases = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(sites))
+    # A place past 32 bits is no instruction: it faults, as the switch's default does.
+    return apart(i, f"(uint32_t)({t} >> 32 ? 0xfffffff0ull : {t})",
+                 f"switch (_t) {{ {cases} default: atomicOr(&FAULT, 128u); LIFT_EXIT }}")
 
 
 # The convergence barriers are the warp's (`NV.SASS.Sem`), one word each in the host GPU's shared memory (`BW`), which
@@ -2138,7 +2151,8 @@ def emit(i):
         raise Lift(f"{i['op']}{''.join('.' + m for m in i['mods'])} at {i['pc']:#x}: form ({e!r})")
     g = i["guard"]
     # Control transfers take their guard themselves (`split`).
-    if g and body and i["op"] not in ("BRA", "EXIT", "CALL", "RET", "BSSY", "BREAK", "BSYNC", "BMOV", "WARPSYNC"):
+    if g and body and i["op"] not in ("BRA", "EXIT", "CALL", "RET", "BRX", "BRXU", "BSSY", "BREAK", "BSYNC", "BMOV",
+                                      "WARPSYNC"):
         o = {"k": "reg", "r": g["r"], "not": g["not"], "neg": False, "abs": False, "sfx": []}
         if "__EXEC__" in body:
             # The executing lanes: those of the lanes together here whose guard holds.
@@ -2212,25 +2226,13 @@ FRAME_FIELDS = [  # (type, name, by address)
 FRAME_ARRAYS = {"s_live", "r", "urf", "s_bw", "lmem", "p", "upf"}
 
 
-# The forms that move the warp's lanes apart, which read no lane's state but their own (`split`'s ballot of the lanes
-# executing with it is the lanes' places, not their values).
-APART = {"BRA", "RET", "BRX", "BRXU", "CALL", "EXIT"}
-
-
 def wait_of(i, body):
-    """Where the kernel's loop orders the instruction among the warp's lanes, as the simulator's warp runs them
-    (`NV.SASS.Warp.current`): a wait (`WAITS`), or (0, "0u", "true") for an instruction that reads or writes what the
-    warp's other lanes hold (a warp collective, a convergence barrier), else None."""
+    """The instruction's wait for other lanes of its warp, as its form declared it (`WAITS`), else None. A warp
+    collective needs none: the lanes the kernel's loop runs together are the simulator's lanes at one place
+    (`print_dispatched`). What names the warp's live lanes as a collective's must wait for them, by its form."""
     if i["pc"] in WAITS:
         return WAITS[i["pc"]]
-    # Anything naming the lanes executing with it (`act`: a collective's lanes, the lowest of them, which runs an
-    # instruction the simulator runs once a warp) or the warp's convergence barriers.
-    plain = i["op"] in APART and not ({"DIV", "ANY"} & set(i["mods"]))
-    if not plain and re.search(r"\bact\b|BW\(", body):
-        # The live lanes beside `act` (BRA.DIV: the warp's other live lanes, not here) are the loop's to give.
-        return 0, "0u", "true"
-    if re.search(r"\bLIVE\b", body):
-        # What names the live lanes as a collective's (a warp sync, a helper meeting them) waits for them, by its form.
+    if re.search(r"\bLIVE\b", body) and "DIV" not in i["mods"]:
         raise Lift("the live lanes named with no wait for them")
     return None
 
@@ -2239,11 +2241,13 @@ WAITS = {}
 
 
 def print_dispatched(prog, rows, pieces):
-    """The kernel as a loop over turns (`dispatch`), each running the lanes it lets run from where they are (`_pc`) to
-    their next wait (`LIFT_SYNC`) or exit: the instructions inline in the kernel (no chunks), or as chunk functions,
-    one called a turn, the one that holds the lowest place of the lanes that may run (`pieces`, `chunks`). A chunk is
-    entered at its labels (`switch`); a branch out of it is a stub label that names its target and returns, and so
-    does its last instruction's falling through to the next chunk."""
+    """The kernel as a loop over turns, each running the lanes the simulator's warp runs next: its live lanes at the
+    lowest place, of those not waiting if there are any (`NV.SASS.Warp.current`), from there until they reach the
+    next lowest place of the others (`_y`, where they may meet them: `LIFT_AT`), go apart (`split`, `apart`), wait
+    for other lanes (`LIFT_SYNC`) or exit. The instructions inline in the kernel (no chunks), or as chunk functions,
+    the turn calling the one that holds the place (`pieces`, `chunks`). A chunk is entered at its labels (`switch`);
+    a branch out of it is a stub label that names its target and returns, and so does its last instruction's
+    falling through to the next chunk."""
     chunked = bool(pieces)
     starts = [0] + pieces
     ends = pieces + [len(prog)]
@@ -2258,27 +2262,24 @@ def print_dispatched(prog, rows, pieces):
         for t in out:
             entries[owner(t)].add(t)
     print("constexpr uint32_t LIFT_DONE = 0xffffffffu;")
-    # A lane's place between turns: `pc`, its next instruction; `park`, waiting there (`LIFT_SYNC`) to be let go, its
-    # wait's `kind`, argument `arg` and guard `on`; `wt`, found waiting by the loop (`Warp.waiting`); `go`, the lanes
-    # the loop let go with it; `call`, the lanes running this turn.
-    state = ["pc", "park", "kind", "arg", "on", "wt", "go", "call"]
+    # A lane's place between turns: `pc`, its next instruction; `park`, waiting there (`LIFT_SYNC`) for the loop, its
+    # wait's `kind` (1, a convergence barrier's lanes, `arg` its index; 2, the live lanes of mask `arg`, the lowest
+    # lane's for which `on` holds); `wt`, found waiting by the loop (`Warp.waiting`); `go`, the lanes running with it
+    # this turn; `y`, where it stops.
+    state = ["pc", "park", "kind", "arg", "on", "wt", "go", "y"]
     if chunked:
         fields = [f"{t}* {n};" if ref or n in FRAME_ARRAYS else f"{t} {n};" for t, n, ref in FRAME_FIELDS]
         print("struct LiftFrame { " + " ".join(fields) + " uint32_t " + ", ".join(state) + "; };")
         leave = "return;"
     else:
         leave = "goto L_turn;"
-    # A wait (`kind`: 0, the instruction's lanes; 1, a convergence barrier's, `arg` its index; 2, the live lanes of
-    # mask `arg`, the lowest lane's for which `on` holds): on at once when every live lane executes it together
-    # (`act`, `_co`: as one group since this turn began), and for the lanes the loop let go here (`_rel`); else the
-    # lane waits there for the loop.
-    print(f"#define LIFT_SYNC(k, a, o, here) if (_rel) _rel = false; else if ((LIVE & ~(act & _co)) != 0u) {{ "
-          f"_kind = (k); _arg = (a); _on = (o); _pc = (here); _park = 1u; {leave} }}")
-    # Where control may come back (a loop's head, a return's or an indirect branch's site): lanes apart from the
-    # warp's others go back to the loop each time but the first since the turn began (`_fresh`), so a path that waits
-    # for nothing (a flag polled in a loop) holds the other lanes for a turn at most, as the simulator's warp, running
-    # its lanes at the lowest place, would run the others meanwhile.
-    print(f"#define LIFT_YIELD(here) if (!_fresh && (LIVE & ~act) != 0u) {{ _pc = (here); {leave} }} _fresh = false;")
+    print(f"#define LIFT_STOP(here) {{ _pc = (here); {leave} }}")
+    # Every lane executing it together (`act`) goes on at once when they are the warp's live lanes, and the lanes the
+    # loop let go here; else they wait there for it.
+    print(f"#define LIFT_SYNC(k, a, o, here) if (_rel) _rel = false; else if ((LIVE & ~act) != 0u) {{ "
+          f"_kind = (k); _arg = (a); _on = (o); _park = 1u; LIFT_STOP(here) }}")
+    # A place other lanes may be at: the lanes stop there once it is the others' lowest.
+    print("#define LIFT_AT(here) if ((here) >= _y) LIFT_STOP(here)")
     names = [f"uint32_t& _{n} = _frame.{n};" for n in state] if chunked else []
     if chunked:
         for t, n, ref in FRAME_FIELDS:
@@ -2290,15 +2291,13 @@ def print_dispatched(prog, rows, pieces):
                 names.append(f"const {t} {n} = _frame.{n};")
 
     def enter(c):
-        """A turn's start of chunk `c` for the lanes running it: the lanes let go resume at their wait (`P_`), as the
-        group the loop let go; the others where they are."""
+        """A turn's start of chunk `c`: the lanes let go at their wait resume there (`P_`), the others where they
+        are (`L_`), each with the lanes running with it."""
         cases = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(entries[c]))
         resume = " ".join(f"case {pc:#x}u: goto P_{pc:x};" for pc in parks[c])
-        return (f"  const uint32_t _at = _pc; const bool _pk = _park; bool _rel = false, _fresh = true; "
-                f"uint32_t _co = __match_any_sync(_call, _at); (void)_co; (void)_rel; (void)_fresh; _park = 0u; "
+        return (f"  const uint32_t _at = _pc; bool _rel = _park != 0u; (void)_rel; act = _go; _park = 0u; "
                 + ("_pc = LIFT_DONE; " if chunked else "")
-                + (f"if (_pk) {{ act = _go; _co = _go; _rel = true; switch (_at) {{ {resume} default: __trap(); }} }} "
-                   if parks[c] else "if (_pk) __trap(); ")
+                + (f"if (_rel) switch (_at) {{ {resume} default: __trap(); }} " if parks[c] else "if (_rel) __trap(); ")
                 + f"switch (_at) {{ {cases} default: __trap(); }}")
 
     if chunked:
@@ -2315,18 +2314,16 @@ def print_dispatched(prog, rows, pieces):
     print("  PROLOGUE")
     if chunked:
         init = [f"&{n}" if ref else n for t, n, ref in FRAME_FIELDS]
-        print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u, 0u, 0u, 0u, 0u, 0u, 0u, 0u}};")
+        print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u, 0u, 0u, 0u, 0u, 0u, 0u, LIFT_DONE}};")
         st = "_frame."
     else:
         print(f"  uint32_t _pc = {prog[0]['pc']:#x}u, _park = 0u, _kind = 0u, _arg = 0u, _on = 0u, _wt = 0u, _go = 0u, "
-              f"_call = 0u;")
+              f"_y = LIFT_DONE;")
         st = "_"
     # A turn, every live lane here (`_all`, as the last turn's warp sync left it), so what they read of one another is
-    # one snapshot: the simulator's warp runs its lanes at the lowest place, of the lanes not waiting if there are any
-    # (`Warp.current`). Those lanes, when all wait there, take their wait (`Sem.barrier`): the lanes at it go on
-    # together once every live lane it waits for is there, the convergence barrier's meeting clearing it (`BSYNC`),
-    # else they wait (every live lane waiting, a convergence deadlock: the simulator's fault). Then the lanes not
-    # waiting at a wait run, with those let go, in the chunk that holds the lowest place of them.
+    # one snapshot. The lanes at the lowest place (`_g`), when every one waits there, take their wait (`Sem.barrier`):
+    # the lanes there go on together once every live lane it waits for is there, else they wait (every live lane
+    # waiting, a convergence deadlock: the simulator's fault); else those not waiting there run.
     print("  while (true) {")
     print("    const uint32_t _all = LIVE;")
     print(f"    const uint32_t _wtm = __ballot_sync(_all, {st}wt != 0u);")
@@ -2336,41 +2333,34 @@ def print_dispatched(prog, rows, pieces):
     print(f"    const uint32_t _g = __ballot_sync(_all, _in && {st}pc == _x);")
     print(f"    const uint32_t _gp = __ballot_sync(_all, _in && {st}pc == _x && {st}park != 0u);")
     print(f"    const uint32_t _atx = __ballot_sync(_all, {st}pc == _x && {st}park != 0u);")
-    print("    uint32_t _rl = 0u;")
-    print("    if (_gp == _g) {")
+    print("    uint32_t _run = _g & ~_gp;")
+    print("    if (_run == 0u) {")
     print("      const uint32_t _l0 = __ffs(_g) - 1u;")
     print(f"      const uint32_t _k = __shfl_sync(_all, {st}kind, _l0);")
     print(f"      const uint32_t _onm = __ballot_sync(_all, ((_g >> lane) & 1u) && {st}on != 0u);")
     print(f"      const uint32_t _a = __shfl_sync(_all, {st}arg, _onm != 0u ? __ffs(_onm) - 1u : _l0);")
-    print("      if (_k == 0u || (_k == 2u && _onm == 0u)) _rl = _g;")
-    print("      else {")
-    print("        const uint32_t _exp = (_k == 1u ? lift::ldRelaxed(&BW(_a)) : _a) & _all;")
-    print("        if ((_exp & ~(_atx | _g)) == 0u) _rl = _atx;")
-    print("        else if ((_all & ~_wtm) == 0u) { atomicOr(&FAULT, 128u); __trap(); }")
-    print(f"        else if ((_g >> lane) & 1u) {st}wt = 1u;")
-    print("      }")
+    print("      const uint32_t _exp = (_k == 2u && _onm == 0u) ? 0u : (_k == 1u ? lift::ldRelaxed(&BW(_a)) : _a) & _all;")
+    print("      if ((_exp & ~_atx) == 0u) _run = _atx;")
+    print("      else if ((_all & ~_wtm) == 0u) { atomicOr(&FAULT, 128u); __trap(); }")
+    print(f"      else if ((_g >> lane) & 1u) {st}wt = 1u;")
     print("    }")
-    print("    const bool _mine = (_rl >> lane) & 1u;")
-    print(f"    if (_mine) {{ {st}wt = 0u; {st}go = _rl; }}")
-    print(f"    const bool _may = _mine || {st}park == 0u;")
+    print("    const bool _mine = (_run >> lane) & 1u;")
+    print(f"    const uint32_t _stop = __reduce_min_sync(_all, _in && !_mine ? {st}pc : LIFT_DONE);")
+    print(f"    if (_mine) {{ {st}wt = 0u; {st}go = _run; {st}y = _stop; }}")
     if chunked:
-        print(f"    const uint32_t _lo = __reduce_min_sync(_all, _may ? _frame.pc : LIFT_DONE);")
         for c in range(len(starts)):
             call = f"lift_chunk{c}(_frame);"
             lo = prog[starts[c]]["pc"]
             if c + 1 < len(starts):
                 end = prog[starts[c + 1]]["pc"]
-                print(f"    {'if' if c == 0 else 'else if'} (_lo < {end:#x}u) {{ const bool _h = _may && _frame.pc >= {lo:#x}u && "
-                      f"_frame.pc < {end:#x}u; _frame.call = __ballot_sync(_all, _h); if (_h) {call} }}")
+                print(f"    {'if' if c == 0 else 'else if'} (_x < {end:#x}u) {{ if (_mine) {call} }}")
             else:
-                print(f"    else if (_lo != LIFT_DONE) {{ const bool _h = _may && _frame.pc >= {lo:#x}u; "
-                      f"_frame.call = __ballot_sync(_all, _h); if (_h) {call} }}")
+                print(f"    else if (_x != LIFT_DONE) {{ if (_mine) {call} }}")
         print("    __syncwarp(_all);")
         print("    if (_frame.pc == LIFT_DONE) break;")
         print("  }")
     else:
-        print("    _call = __ballot_sync(_all, _may);")
-        print("    if (_may) {")
+        print("    if (_mine) {")
         print(enter(0))
         print(texts[0])
         print("      _pc = LIFT_DONE;")
@@ -2418,10 +2408,9 @@ def main():
     pieces = chunks(prog) if not errors else []
     # Each chunk entered at its first instruction (`print_dispatched`), the kernel's first among them.
     targets |= {prog[k]["pc"] for k in [0] + pieces}
-    # Where control may come back to: a branch's or a call's target at or before it, a return's or an indirect
-    # branch's site.
-    back = ({o["pc"] for i in prog for o in i["ops"] if o["k"] == "target" and o["pc"] <= i["pc"]
-             and i["op"] in ("BRA", "CALL")} | RET_SITES | {t for s in BRX_SITES.values() for t in s})
+    # Where lanes apart may meet: every place a transfer reaches, and the next instruction of one that may part them.
+    meet = targets | {i["pc"] + 16 for i in prog if i["op"] in ("BRA", "CALL") and (i["guard"] or "DIV" in i["mods"]
+                                                                                  or any(is_pred(o) for o in i["ops"]))}
     rows = []
     for i in prog:
         pc = i["pc"]
@@ -2429,8 +2418,8 @@ def main():
             continue
         body = bodies[pc]
         lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
-        if pc in back:
-            lab += f"LIFT_YIELD({pc:#x}u) "
+        if pc in meet:
+            lab += f"LIFT_AT({pc:#x}u) "
         w = wait_of(i, body)
         if w:
             # The kernel's loop orders it: the lanes it lets go here resume at `P_`.
