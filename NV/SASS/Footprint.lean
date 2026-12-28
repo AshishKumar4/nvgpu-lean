@@ -345,9 +345,9 @@ def formFootprint (i : Instr) : Footprint :=
         if op == "LDSM" then { reads := operand (o 1), writes := dst (o 0) (x.num * x.regs) }
         else { reads := operand (o 0) ++ operand (o 1) (x.num * x.regs) }
       | none => conservative
-    | "BSSY" => { sets := dst (o 0) }
+    | "BSSY" => { reads := rd [0], sets := dst (o 0) }
     | "BREAK" => { reads := rd [0], sets := dst (o 0) }
-    | "BSYNC" => { reads := rd [0] }
+    | "BSYNC" => { reads := rd [0], sets := dst (o 0) }
     | "BMOV" =>
       -- `BMOV.32 Bx, Ra` sets the barrier at issue; `BMOV.32[.CLEAR] Rd, Bx` writes Rd back and
       -- clears Bx at issue.
