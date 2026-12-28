@@ -273,7 +273,7 @@ structure Result where
   /-- The cycle the launch was stopped at (`Launch.untilCycle`) with work left, if it was: its
   memory is then what the work had done by that cycle. -/
   stoppedAt : Option Nat := none
-  /-- When it was stopped: each warp still live, its SM, CTA and slot, where its lanes are (`Warp.places`), and the
+  /-- When it was stopped: each warp still live, its SM, CTA (its index in the grid) and slot, where its lanes are (`Warp.places`), and the
   lanes waiting at a convergence barrier (a hex mask), the first 64. -/
   stoppedWarps : Array String := #[]
 
@@ -291,14 +291,16 @@ private inductive Ev where
   | late (env : Env) (m : UInt32) (pc : Nat) (at_ : Nat) (land : Nat)
   /-- A memory instruction reading its sources: its request is built from the warp and goes to
   the memory system; its delivery writes `wb` and releases dependence counter `bar`. `load` numbers
-  it among the warp's loads (0: it writes no register); it reads registers loads `after` write. -/
+  it among the warp's loads (0: it writes no register); it reads registers loads `after` write. With a
+  read counter `rbar` it reads its vector registers when it reaches the memory system, which releases
+  that counter. -/
   | mem (req : Warp → Req) (wb : Resp → Warp → Warp) (bar : Option (Fin 6)) (issued : Nat) (pc : Nat)
-    (readsPending : Bool) (tix land : Nat) (load : Nat) (after : Array Nat)
+    (rbar : Option (Fin 6)) (tix land : Nat) (load : Nat) (after : Array Nat)
   /-- A fence reaching the memory system behind the warp's earlier requests. -/
   | fence (cost : Nat) (drain : Option (Nat × Nat)) (floor : Nat)
   /-- An asynchronous instruction reading its sources: its operation is built from the warp and
   handed to the async units (`NV.Core.Async`). -/
-  | async (op : Warp → NV.Async.Op) (wb : Resp → Warp → Warp) (pc : Nat) (tix land : Nat)
+  | async (op : Warp → NV.Async.Op) (wb : Resp → Warp → Warp) (pc : Nat) (tix land : Nat) (rbar : Option (Fin 6))
   /-- A commit of the warp's open async operations of a kind, after the operations issued before
   it have reached the async units; `bar`'s pending entry is released when the group completes. -/
   | commit (g : NV.Async.Group) (bar : Option (Fin 6)) (onRead : Bool)
@@ -573,17 +575,28 @@ private def readsBehindLoad (s : Slot) : Ev → Bool
   | .mem _ _ _ _ _ _ _ _ _ after => after.any s.inflight.contains
   | _ => false
 
+/-- A deferred request read its vector registers at `t`: its read counter `rbar`'s pending release is `t` (its issue
+left it pending, `pendingAt`), and a warp waiting on it looks again then. -/
+private def readsDone (s : Slot) (rbar : Option (Fin 6)) (t : Nat) : Slot :=
+  match rbar with
+  | none => s
+  | some b =>
+    let s := match s.sb[b.val]!.findIdx? (· ≥ pendingAt) with
+      | some i => { s with sb := s.sb.modify b.val (·.set! i t) }
+      | none => s
+    if s.readyAt ≥ pendingAt then { s with readyAt := t } else s
+
 /-- Memory event `ev` of warp `slot` of SM `si` reaches the memory system at `t`: a request is
 built from the warp and issued, a fence is entered. -/
 private def toMemory (fps : Array NV.SASS.Footprint) (t si slot : Nat) (s : Slot) (ev : Ev)
     (mem : MemSys) (memWbs : Std.HashMap Nat MemWb) (c : Counters) :
     Slot × MemSys × Std.HashMap Nat MemWb × Counters :=
   match ev with
-  | .mem req wb bar issued pc readsPending tix land load _ =>
+  | .mem req wb bar issued pc rbar tix land load _ =>
     let r := req s.w
-    let s := if readsPending then
+    let s := if rbar.isSome then
         let (pr, s) := takeField s (·.pr) (fun x => { x with pr := Pending.hole })
-        { s with pr := pr.remove (vectorRegs fps[pc]!.reads) }
+        readsDone { s with pr := pr.remove (vectorRegs fps[pc]!.reads) } rbar t
       else s
     let (mem, id) := mem.issue t { sm := si, smsp := s.smsp, cta := s.cta, slot } r issued
     let memWbs := memWbs.insert id { sm := si, slot, wb, bar, pc, req := r, tix, land, load }
@@ -603,11 +616,12 @@ private def toMemory (fps : Array NV.SASS.Footprint) (t si slot : Nat) (s : Slot
 is built from the warp and started. -/
 private def toAsync (p : Params) (fps : Array NV.SASS.Footprint) (t si slot : Nat) (s : Slot)
     (op : Warp → NV.Async.Op) (wb : Resp → Warp → Warp) (pc : Nat) (trace : Option (Nat × Nat))
-    (u : AsyncUnit.State) (mem : MemSys) :
+    (u : AsyncUnit.State) (mem : MemSys) (rbar : Option (Fin 6) := none) :
     Except String (Slot × AsyncUnit.State × MemSys × Array AsyncUnit.Out) := do
   let x := op s.w
   let (pr, s) := takeField s (·.pr) (fun x => { x with pr := Pending.hole })
   let (pw, s) := takeField s (·.pw) (fun x => { x with pw := Pending.hole })
+  let s := readsDone s rbar t
   let s := { s with pr := pr.remove (vectorRegs fps[pc]!.reads),
                     pw := if x.writesRegisters then (pw.add fps[pc]!.writes).setMma fps[pc]!.writes else pw }
   match AsyncUnit.start p u mem t { sm := si, smsp := s.smsp, cta := s.cta, slot } x wb pc (trace := trace) with
@@ -1133,12 +1147,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       if let some b := bar then
         if let some r := released then outs := outs.push (.release d.sm d.slot b (max t r))
       sm := { sm with slots := sm.slots.set! d.slot s }
-    | .async op wb pc tix land =>
+    | .async op wb pc tix land rbar =>
       -- Behind held requests it waits its turn in MIO order too.
       if !s.held.isEmpty then
         sm := { sm with slots := sm.slots.set! d.slot { s with held := s.held.push d.ev } }
       else
-        match toAsync p fps t d.sm d.slot s op wb pc (if l.recordTrace then some (tix, land) else none) asyncU mem with
+        match toAsync p fps t d.sm d.slot s op wb pc (if l.recordTrace then some (tix, land) else none) asyncU mem rbar with
         | .error e => return .error e
         | .ok (s, u, m', o') =>
           asyncU := u; mem := m'; outs := outs ++ o'
@@ -1207,8 +1221,8 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           let ev := s.held[0]!
           s := { s with held := s.held.extract 1 s.held.size }
           match ev with
-          | .async op wb pc tix land =>
-            match toAsync p fps t o.sm o.slot s op wb pc (if l.recordTrace then some (tix, land) else none) asyncU mem with
+          | .async op wb pc tix land rbar =>
+            match toAsync p fps t o.sm o.slot s op wb pc (if l.recordTrace then some (tix, land) else none) asyncU mem rbar with
             | .error e => return .error e
             | .ok (s', u, m', o') => s := s'; asyncU := u; mem := m'; outs := outs ++ o'
           | _ =>
@@ -1649,7 +1663,10 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
       let mut commitBar : Option (Fin 6 × Nat) := none
       -- A memory or asynchronous request whose vector sources are read when its read counter releases, behind the
       -- warp's earlier requests (`lastMem`): the cycle it reads them, which the counter does not release before.
-      let mut readAt : Nat := 0
+      -- A memory or asynchronous request that reads its vector sources when it reaches the memory system or the async
+      -- units (behind the warp's earlier requests, and behind loads still to write them): its read counter releases
+      -- then (`readsDone`), not at issue.
+      let mut readsLater := false
       match ex with
       | .next w => s := { s with w }
       | .reg w wb =>
@@ -1685,13 +1702,13 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           -- read now.
           let (ur, up, pr) := (w.ur, w.up, w.p)
           let req' (x : Warp) : Req := req { x with ur, up, p := pr }
-          wbs := wbs.push at_ { sm := si, slot := pick, ev := .mem req' wb ins.ctrl.wbar t pc true tix land load after }
-          readAt := at_
+          wbs := wbs.push at_ { sm := si, slot := pick, ev := .mem req' wb ins.ctrl.wbar t pc ins.ctrl.rbar tix land load after }
+          readsLater := true
           s := { s with w, lastMem := at_, pr := s.pr.add (vectorRegs fp.reads) on,
                         pw := s.pw.add fp.writes on }
         else
           let r := req w
-          wbs := wbs.push at_ { sm := si, slot := pick, ev := .mem (fun _ => r) wb ins.ctrl.wbar t pc false tix land load after }
+          wbs := wbs.push at_ { sm := si, slot := pick, ev := .mem (fun _ => r) wb ins.ctrl.wbar t pc none tix land load after }
           s := { s with w, lastMem := at_, pw := s.pw.add fp.writes on }
         if (req w).space == .global && !s.accessed then s := { s with accessed := true, firstAccessUnfenced := true }
         if ins.opcode == "SYNCS" && ins.hasMod "TRYWAIT" then s := { s with atTryWait := true, why := .longScoreboard }
@@ -1801,15 +1818,16 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         if ins.opcode == "ARRIVES" && (s.lastMem > t || !s.held.isEmpty) then
           let (ur, up, pr) := (w.ur, w.up, w.p)
           let op' (x : Warp) := op { x with ur, up, p := pr }
-          wbs := wbs.push (max t s.lastMem) { sm := si, slot := pick, ev := .async op' wb pc tix land }
+          wbs := wbs.push (max t s.lastMem) { sm := si, slot := pick, ev := .async op' wb pc tix land ins.ctrl.rbar }
+          readsLater := ins.ctrl.rbar.isSome
           s := { s with w, pr := s.pr.add (vectorRegs fp.reads) on }
         else if ins.ctrl.rbar.isSome then
           let rr := if tm.readRelease == 0 then p.readRelease.value else tm.readRelease
           let at_ := max (t + rr) s.lastMem
           let (ur, up, pr) := (w.ur, w.up, w.p)
           let op' (x : Warp) := op { x with ur, up, p := pr }
-          wbs := wbs.push at_ { sm := si, slot := pick, ev := .async op' wb pc tix land }
-          readAt := at_
+          wbs := wbs.push at_ { sm := si, slot := pick, ev := .async op' wb pc tix land ins.ctrl.rbar }
+          readsLater := true
           s := { s with w, lastMem := at_, pr := s.pr.add (vectorRegs fp.reads) on }
         else
           let o : Origin := { sm := si, smsp := q, cta := s.cta, slot := pick }
@@ -1850,11 +1868,13 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         s := { s with sbMem := if isMem then s.sbMem ||| (1 <<< b.val) else s.sbMem - (s.sbMem &&& (1 <<< b.val)) }
       if let some b := ins.ctrl.rbar then
         let rr := if tm.readRelease == 0 then p.readRelease.value else tm.readRelease
-        -- Not before the request reads the registers it covers (`readAt`): an instruction waiting on it overwrote a
-        -- source ~130 cycles before an `SYNCS.ARRIVE` behind a `UTCBAR` read it (RimeKernelsNeon, B200).
+        -- A deferred read's when the request reads the registers it covers (`readsLater`, `readsDone`): an instruction
+        -- waiting on it overwrote a source ~130 cycles before an `SYNCS.ARRIVE` behind a `UTCBAR` read it
+        -- (RimeKernelsNeon, B200).
+        let own := if readsLater then pendingAt else t + rr
         let release := match commitBar with
-          | some (b', r) => if b' == b && ins.ctrl.wbar != some b then r else max (t + rr) readAt
-          | none => max (t + rr) readAt
+          | some (b', r) => if b' == b && ins.ctrl.wbar != some b then r else own
+          | none => own
         sb := sb.modify b fun es => (es.filter (· > t)).push release
       -- Yield: the warp does not issue in the next cycle, and the scheduler's greedy choice
       -- moves on (Huerta et al. 2025 §4; measured on Ampere, inferred for Hopper). A taken
@@ -2764,7 +2784,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       for slot in [0:sms[si]!.slots.size] do
         let s := sms[si]!.slots[slot]!
         if s.w.live != 0 && out.size < 64 then
-          out := out.push (s!"SM {si} CTA {s.cta} slot {slot}: lanes at {s.w.places fun q => (k.code[q]?).map (·.pc)}; " ++
+          let cta := (sms[si]!.ctas[s.cta]?.map (·.id)).getD s.cta
+          out := out.push (s!"SM {si} CTA {cta} slot {slot}: lanes at {s.w.places fun q => (k.code[q]?).map (·.pc)}; " ++
             s!"waiting {hex s.w.waiting}")
     return out
   -- Each SM's active cycles, one still holding a CTA (a launch stopped early) counted to the end.

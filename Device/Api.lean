@@ -458,13 +458,16 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
   let tsim ← IO.getEnv "NVGPU_LEAN_TSIM"
   let res ← match tsim with
     -- A gang launch (`Launch.peers`) is the engine's alone: a tsim recording holds one part's launch.
-    | some bin => if l.functional || !l.peers.isEmpty then runOnIO d.p d.machine l
+    -- A launch stopped early (`NVGPU_LEAN_UNTIL`) too: its recording would hold the stopped warps' work as a whole
+    -- launch's, which tsim's replay has no stop for.
+    | some bin => if l.functional || !l.peers.isEmpty || untilCycle.isSome then runOnIO d.p d.machine l
                   else NV.Core.TsimRun.runTsim bin d.p d.machine l
     | none => runOnIO d.p d.machine l
   -- `NVGPU_LEAN_TSIM_CHECK=1` with `NVGPU_LEAN_TSIM`: the engine times the launch too, and the two reports are
   -- compared (`tsim check: identical`, or both reports), each run's wall time beside: the differential check
   -- on a real launch.
-  if tsim.isSome && !l.functional && l.peers.isEmpty && (← IO.getEnv "NVGPU_LEAN_TSIM_CHECK").any (· != "0") then
+  if tsim.isSome && !l.functional && l.peers.isEmpty && untilCycle.isNone &&
+      (← IO.getEnv "NVGPU_LEAN_TSIM_CHECK").any (· != "0") then
     let t1 ← IO.monoMsNow
     let lean ← runOnIO d.p d.machine l
     let t2 ← IO.monoMsNow

@@ -130,7 +130,8 @@ for n in control f64divrel reduce welford; do
     threads=$(awk '$1 == "block" { print $2 * $3 * $4 }' "$d/meta.txt")
     python3 tools/lift/lift.py --threads "$threads" --chunk 3 "$d/kernel.jsonl" > "$d/lifted.cu"
     grep -q 'lift_chunk1(' "$d/lifted.cu" || { echo "$n: lifted as one function at --chunk 3"; exit 1; }
-    "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -arch=sm_90a -cubin \
+    # As the accelerated mode builds a kernel in chunks (tools/cudadev/accel.h): NVVM's optimizers on, ptxas's -O0.
+    "${NVCC:-nvcc}" -O3 -std=c++17 -ftz=false -prec-div=true -prec-sqrt=true -fmad=false -Xptxas -O0 -arch=sm_90a -cubin \
       -I"$one" -I"$d" -o "$d/sm_90a.cubin" "$d/lifted.cu" > "$d/compile.txt" 2>&1 ||
       { echo "$n in chunks: not compiled"; grep -m3 error "$d/compile.txt"; exit 1; }
     t0=$(date +%s)
@@ -141,13 +142,15 @@ for n in control f64divrel reduce welford; do
     if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then
       echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"
       # Where it stopped, in the compiled chunks' listing (a fault names a byte offset), and the kernel's loop.
+      # Diagnostics only: none of them ends the row before the other cases run.
       at=$(grep -o ' at [0-9]*: ' "$one/chunk.txt" | head -1 | grep -o '[0-9]*' || true)
       if [ -n "$at" ]; then
         hex=$(printf '%04x' "$at")
         objdump="$(dirname "$(command -v "${NVCC:-nvcc}")")/cuobjdump"
-        "$objdump" -sass "$d/sm_90a.cubin" > "$one/chunk.sass" 2>&1
-        line=$(grep -n "/\*$hex\*/" "$one/chunk.sass" | head -1 | cut -d: -f1)
-        [ -z "$line" ] || sed -n "$((line - 80)),$((line + 20))p" "$one/chunk.sass"
+        "$objdump" -sass "$d/sm_90a.cubin" > "$one/chunk.sass" 2>&1 || true
+        line=$(grep -n "/\*$hex\*/" "$one/chunk.sass" | head -1 | cut -d: -f1 || true)
+        from=$(( ${line:-1} > 80 ? ${line:-1} - 80 : 1 ))
+        [ -z "$line" ] || sed -n "$from,$((line + 20))p" "$one/chunk.sass" || true
       fi
       grep -n -A12 'while (_frame.pc != LIFT_DONE)' "$d/lifted.cu" | head -30
       # The whole listing and source, kept as the row's artifacts, and the convergence barriers' and warp syncs' places.

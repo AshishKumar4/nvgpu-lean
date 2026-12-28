@@ -1278,39 +1278,11 @@ __device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint3
     if ((*(volatile uint32_t*)&bar[0] & need) == need) break;
     __nanosleep(ns);
   }
-  __syncwarp(need);
-  return need;
-}
-
-// `BSYNC Bb` in chunks (lift.py), for a kernel without BREAK: this lane arrives at `pc` (`wait`, each lane's waiting
-// instruction), and the lanes of its copy of the register `m` that are live go on together once each is there and they
-// run this together (`__activemask`). Else 0, and it parks (`park`: 1 while a lane it waits for is elsewhere, 2 once all
-// are here), its arrival kept: the kernel loop calls the lanes waiting at one instruction together, ready ones first.
-// It never spins: a lane spinning for others held at the compiler's own reconvergence point waited on them for ever
-// unless the hardware let the spinners' yields count as arrived there.
-__device__ inline uint32_t bsyncLane(uint32_t m, volatile uint32_t* wait, const volatile uint32_t* live, uint32_t lane,
-                                     uint32_t pc, uint32_t* park) {
-  wait[lane] = pc;
-  __threadfence_block();
-  const uint32_t need = m & *live, me = 1u << lane;
-  bool here = true;
-  for (uint32_t k = need; k && here; k &= k - 1u) here = wait[__ffs(k) - 1u] == pc;
-  if (!here || (__activemask() & need) != need) { *park = here ? 2u : 1u; return 0u; }
-  // Every lane's reads of the others' arrivals before any clears its own.
+  // Every lane it waits for broken out, or this one: it goes on (`NV.SASS.Sem`'s barrier lets every lane here go),
+  // meeting the lanes it waits for when it is one of them.
+  const uint32_t me = 1u << lane;
   if (need & me) __syncwarp(need);
-  wait[lane] = 0xffffffffu;
   return need | me;
-}
-
-// `bsync` in chunks: as `bsyncLane`, its arrivals in the barrier's shared words (a kernel with BREAK).
-__device__ inline uint32_t bsyncIn(uint32_t* bar, uint32_t m, const volatile uint32_t* live, uint32_t lane,
-                                   uint32_t* park) {
-  atomicOr(&bar[0], 1u << lane);
-  const uint32_t need = m & *live & ~*(volatile uint32_t*)&bar[1];
-  const bool here = (*(volatile uint32_t*)&bar[0] & need) == need;
-  if (!here || (__activemask() & need) != need) { *park = here ? 2u : 1u; return 0u; }
-  __syncwarp(need);
-  return need;
 }
 
 // `.SAT` on a binary32 result (`NV.Num.satUnit`): NaN and negatives (-0 too) to +0, above one to one.

@@ -162,9 +162,10 @@ int main(int argc, char** argv) {
         std::sort(worst.rbegin(), worst.rend());
         // With it, `TSIM_STALLS=FILE`: every instruction's issues and its warps' waiting cycles by reason, a line each (byte
         // offset, form, issues, then the twelve reasons in tsim::stallName order), to match against a profiler's
-        // per-instruction samples.
+        // per-instruction samples; appended, each launch under its own header (a process each kernel under
+        // NVGPU_LEAN_TSIM starts at launch 0 again).
         if (const char* path = getenv("TSIM_STALLS")) {
-          FILE* o = fopen(path, i == 0 ? "w" : "a");
+          FILE* o = fopen(path, "a");
           if (!o) throw std::runtime_error(std::string("cannot write ") + path);
           fprintf(o, "# launch %zu %s: offset form issues", i, e.kernel.c_str());
           for (int r = 0; r < 12; ++r) fprintf(o, " %s", tsim::stallName(r));

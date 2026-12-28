@@ -131,6 +131,7 @@ struct Ev {
   int8_t bar = -1;   // mem: its write counter
   u64 issued = 0;    // mem
   bool readsPending = false;
+  int8_t readBar = -1;  // mem, async: the read counter its deferred read of its vector registers releases (readsDone)
   u64 load = 0;
   std::vector<u64> after;
   u64 cost = 0, floor = 0;  // fence
@@ -642,6 +643,15 @@ class Engine {
     return false;
   }
 
+  // readsDone: a deferred request read its vector registers at t: its read counter's pending release is t
+  // (NV.Core.Engine's `readsDone`).
+  static void readsDone(Slot& s, int8_t bar, u64 t) {
+    if (bar < 0) return;
+    for (auto& x : s.sb[bar])
+      if (x >= pendingAt) { x = t; break; }
+    if (s.readyAt >= pendingAt) s.readyAt = t;
+  }
+
   // toMemory: a memory event reaches the memory system at t.
   void toMemory(St& st, u64 t, u64 si, u64 slot, Slot& s, const Ev& ev) {
     Origin o{si, s.smsp, s.cta, slot};
@@ -652,6 +662,7 @@ class Engine {
           if (isVector(l)) vr.push_back(l);
         s.pr->remove(vr);
       }
+      if (ev.readsPending) readsDone(s, ev.readBar, t);
       u64 id = smem[si].issue(t, o, ev.req, ev.issued) * nSms + si;
       st.memWbs[id] = MemWb{si, slot, ev.bar, (u64)ev.pc, ev.load};
       const MReq& r = *ev.req;
@@ -665,6 +676,7 @@ class Engine {
   // toAsync: an asynchronous event reaches the async units at t.
   void toAsync(St& st, u64 t, u64 si, u64 slot, Slot& s, const Ev& ev) {
     const Static& in = ins(ev.pc);
+    readsDone(s, ev.readBar, t);
     if (s.pr) s.pr->remove(vectorRegs(in.reads));
     if (ev.op->kind == AsyncRec::mma) { s.PW().add(in.writes); s.PW().setMma(in.writes); }
     st.au->start(t, Origin{si, s.smsp, s.cta, slot}, ev.op, ev.pc, st.outs);
@@ -1194,7 +1206,7 @@ class Engine {
         if (l >= 512 && l < 528) s.guardAt[l] = t + in.guardLatency;
     int8_t commitBar = -1;
     u64 commitAt = 0;
-    u64 readAt = 0;  // a deferred request's source read (NV.Core.Engine's `readAt`)
+    bool readsLater = false;  // a request reading its sources when it reaches memory (NV.Core.Engine's `readsLater`)
     switch (e.kind) {
       case Kind::next: break;
       case Kind::reg: {
@@ -1230,9 +1242,10 @@ class Engine {
         Ev m;
         m.kind = Ev::mem; m.req = req; m.bar = in.wbar; m.issued = t; m.pc = (long)pc; m.load = load; m.after = after;
         m.readsPending = in.rbar >= 0;
+        m.readBar = in.rbar;
         st.wbs.push(at, Wb{si, pick, std::move(m)});
         s.lastMem = at;
-        if (in.rbar >= 0) readAt = at;
+        if (in.rbar >= 0) readsLater = true;
         if (in.rbar >= 0) pr.add(vectorRegs(in.reads), on);
         pw.add(in.writes, on);
         if (req->space == Space::global && !s.accessed) { s.accessed = true; s.firstAccessUnfenced = true; }
@@ -1321,14 +1334,17 @@ class Engine {
         Ev a;
         a.kind = Ev::async; a.op = x; a.pc = (long)pc;
         if (in.isArrives && (s.lastMem > t || !s.held.empty())) {
+          a.readBar = in.rbar;
+          readsLater = in.rbar >= 0;
           st.wbs.push(std::max(t, s.lastMem), Wb{si, pick, std::move(a)});
           pr.add(vectorRegs(in.reads), on);
         } else if (in.rbar >= 0) {
           u64 rr = in.readRelease == 0 ? p.readRelease : in.readRelease;
           u64 at = std::max(t + rr, s.lastMem);
+          a.readBar = in.rbar;
           st.wbs.push(at, Wb{si, pick, std::move(a)});
           s.lastMem = at;
-          readAt = at;
+          readsLater = true;
           pr.add(vectorRegs(in.reads), on);
         } else {
           st.au->start(t, Origin{si, q, s.cta, pick}, x, pc, st.outs);
@@ -1351,8 +1367,10 @@ class Engine {
     }
     if (in.rbar >= 0) {
       u64 rr = in.readRelease == 0 ? p.readRelease : in.readRelease;
-      // Not before the request reads its sources (`readAt`, NV.Core.Engine's).
-      u64 release = std::max(t + rr, readAt);
+      // A deferred read's when the request reads its sources (`readsDone`, NV.Core.Engine's).
+      u64 release = readsLater ? pendingAt : t + rr;
+      // A commit's counter on read alone is the commit's release (NV.Core.Engine's `commitBar`).
+      if (commitBar == in.rbar && in.wbar != in.rbar) release = commitAt;
       auto& v = s.sb[in.rbar];
       v.erase(std::remove_if(v.begin(), v.end(), [t](u64 x) { return x <= t; }), v.end());
       v.push_back(release);

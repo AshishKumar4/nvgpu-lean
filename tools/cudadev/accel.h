@@ -486,7 +486,8 @@ static int accelBuild(const char *name, const char *dir, const char *lifted, uns
     // A kernel lifted in chunks (lift.py's `LIFT_CHUNKED`: one of thousands of instructions) built with NVVM's
     // optimizers from its first build: unoptimized, its 52,120 instructions (a Pallas flash attention forward) gave
     // 67 MB of PTX that ptxas's -O0 had not assembled in 25 minutes; optimized, NVVM took 125 s and ptxas's -O0 76 s.
-    if (!optimized && opt[0]) {
+    // A default only: NVGPU_LEAN_ACCEL_OPTIMIZE=0 keeps NVVM's optimizers off here too.
+    if (!optimized && opt[0] && !accelNeverOptimize()) {
       snprintf(path, sizeof path, "%s/lifted.cu", work);
       char head[2048] = "";
       FILE *lf = fopen(path, "r");
