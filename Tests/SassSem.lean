@@ -518,7 +518,7 @@ def yieldReleases : Kernel :=
     ins 0x90 "IADD3" #[] #[r 6, r 6, .imm 0xffffffff, .reg Reg.RZ] (ctrl 4),
     ins 0xa0 "ISETP" #["EQ", "U32", "AND"] #[.reg ⟨.p, 1⟩, .reg Reg.PT, r 1, .reg Reg.RZ, .reg Reg.PT] (ctrl 4 none 0b100),
     ins 0xb0 "ISETP" #["NE", "U32", "AND"] #[.reg ⟨.p, 2⟩, .reg Reg.PT, r 6, .reg Reg.RZ, .reg Reg.PT] (ctrl 4),
-    g 1 true (ins 0xc0 "BRA" #[] #[.target 0x110] (ctrl 4)),
+    g 1 true (ins 0xc0 "BRA" #[] #[.target 0x60] (ctrl 4)),
     g 2 true (ins 0xd0 "BRA" #[] #[.target 0x100] (ctrl 4)),
     ins 0xe0 "YIELD" #[] #[] (ctrl 1),
     ins 0xf0 "BRA" #[] #[.target 0x80] (ctrl 4),
@@ -530,6 +530,27 @@ def yieldReleases : Kernel :=
     ins 0x150 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10),
     ins 0x160 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0x170 "EXIT" #[] #[] (ctrl 5)] }
+
+/-- `out[t] = 1`: lanes 0-15 set convergence barrier B0 and skip its `BSYNC`; lanes 16-31, outside it, reach that
+`BSYNC` and go on, and the warp meets at `BSYNC B1`. Waiting there for lanes 0-15, which wait at `BSYNC B1` for
+them, the warp deadlocked. -/
+def bsyncOutside : Kernel :=
+  let b (n : Nat) : Operand := .reg ⟨.b, n⟩
+  let g (i : Nat) (neg : Bool) (x : Instr) : Instr := { x with guard := some (⟨.p, i⟩, neg) }
+  { name := "bsyncoutside", regs := 8, sharedBytes := 0, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "BSSY" #[] #[b 1, .target 0x90] (ctrl 1),
+    ins 0x30 "ISETP" #["GE", "U32", "AND"] #[.reg ⟨.p, 0⟩, .reg Reg.PT, r 0, .imm 16, .reg Reg.PT] (ctrl 4 none 0b1),
+    g 0 false (ins 0x40 "BRA" #[] #[.target 0x70] (ctrl 4)),
+    ins 0x50 "BSSY" #[] #[b 0, .target 0x80] (ctrl 1),
+    ins 0x60 "BRA" #[] #[.target 0x80] (ctrl 4),
+    ins 0x70 "BSYNC" #[] #[b 0] (ctrl 1),
+    ins 0x80 "BSYNC" #[] #[b 1] (ctrl 1),
+    ins 0x90 "IADD3" #[] #[r 3, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4),
+    ins 0xa0 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10),
+    ins 0xb0 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
+    ins 0xc0 "EXIT" #[] #[] (ctrl 5)] }
 
 /-- `out[t] = max(in)` over binary32 on sm_100: `CREDUX.MAX.F32` (PTX `redux.sync.max.f32`), its inputs one 0.5, a NaN and
 -1e9 elsewhere: the maximum is 0.5 (the NaN left out), where the bits' integer maximum would be -1e9's. -/
@@ -792,6 +813,9 @@ def checkTiming : IO (List String) := do
   | .error e => out := out ++ [s!"a yielding spin counts as arrived at a convergence barrier: {e}"]
   | .ok bs =>
     out := out ++ compare "a yielding spin counts as arrived at a convergence barrier" bs[0]! ((List.range 32).map fun t => (t, 1))
+  match ← run bsyncOutside 1 32 [Array.replicate 32 0] with
+  | .error e => out := out ++ [s!"lanes outside a convergence barrier pass its BSYNC: {e}"]
+  | .ok bs => out := out ++ compare "lanes outside a convergence barrier pass its BSYNC" bs[0]! ((List.range 32).map fun t => (t, 1))
   match ← run sleepYields 1 32 [Array.replicate 32 0] with
   | .error e => out := out ++ [s!"a sleeping spin gives way: {e}"]
   | .ok bs => out := out ++ compare "a sleeping spin gives way" bs[0]! ((List.range 32).map fun t => (t, 1))

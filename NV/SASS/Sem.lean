@@ -347,21 +347,25 @@ def jumpEach (x : Issue) (what : String) (to : Nat → Option Nat) : Out :=
 
 /-- The lanes here reach a barrier that waits for `expect`: everyone at this instruction goes on
 when all live lanes of `expect` are here, clearing convergence barrier `clear` if one is given, else
-they wait. -/
+they wait. At a convergence barrier, lanes that yielded count as arrived, and lanes outside its mask
+are no participants and go on: lanes that a yield left behind reach a barrier the others cleared and
+set again without them (a loop's region) and wait there for no one. -/
 def barrier (x : Issue) (expect : UInt32) (clear : Option Nat := none) : Out :=
-  let w := x.w
-  -- At a convergence barrier, lanes that yielded count as arrived.
+  let outside := if clear.isSome then x.m &&& ~~~expect else 0
+  let w := if outside != 0 then x.w.advance outside x.pc else x.w
+  let m := x.m &&& ~~~outside
+  if m == 0 then .next w else
   let yielded := if clear.isSome then w.sleeping else 0
-  let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn x.m l || w.pc l == x.pc || Warp.laneOn yielded l
+  let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn m l || w.pc l == x.pc || Warp.laneOn yielded l
   let atPc := (lanes w.live).foldl (fun acc l =>
     if w.pc l == x.pc then acc ||| ((1 : UInt32) <<< l.toUInt32) else acc) 0
   if here then
     let b := match clear with | some n => w.b.set! n 0 | none => w.b
     .next ({ w with waiting := w.waiting &&& ~~~atPc, b }.advance atPc x.pc)
-  else if x.m &&& w.waiting == x.m && (w.live &&& ~~~w.waiting) == 0 then
+  else if m &&& w.waiting == m && (w.live &&& ~~~w.waiting) == 0 then
     -- Where every live lane waits: the lanes this one waits for are at the others.
     .fault s!"{x.i.full} at {x.i.pc}: convergence deadlock (waiting for {String.ofList (Nat.toDigits 16 (w.live &&& expect).toNat)}; lanes at {w.places fun q => (x.k.code[q]?).map (·.pc)})"
-  else .next { w with waiting := w.waiting ||| x.m }
+  else .next { w with waiting := w.waiting ||| m }
 
 /-- The lanes waiting at a `BSYNC` go on when every live lane its barrier waits for is waiting there or has yielded
 (`yielded`), the barrier cleared, as when they meet (`barrier`); every barrier is the view's (`Footprint`: a yield
