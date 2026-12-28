@@ -379,7 +379,12 @@ def formFootprint (i : Instr) : Footprint :=
       | some h, none => { reads := operand (o 1), writes := #[.rpc h] }
       | none, some h => { reads := #[.rpc h], writes := dst (o 0) }
       | _, _ => { reads := rd (List.range nOps) }
-    | "BRA" | "WARPSYNC" | "ENDCOLLECTIVE" | "RET" | "EXIT" | "NOP" | "DEPBAR" | "NANOSLEEP" | "YIELD" | "PMTRIG"
+    -- A yield reads and sets the convergence barriers: those whose waiting lanes it lets go are cleared (`Sem`'s
+    -- `releaseYielded`).
+    | "NANOSLEEP" | "YIELD" =>
+      let bars := (List.range Warp.convergenceBarriers).toArray.map Loc.b
+      { reads := rd (List.range nOps) ++ bars, sets := bars }
+    | "BRA" | "WARPSYNC" | "ENDCOLLECTIVE" | "RET" | "EXIT" | "NOP" | "DEPBAR" | "PMTRIG"
     | "BPT" | "MEMBAR" | "FENCE" | "ERRBAR" | "CGAERRBAR" | "CCTL" =>
       { reads := rd (List.range nOps) }
     | "IMNMX" =>

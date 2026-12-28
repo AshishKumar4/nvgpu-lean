@@ -27,10 +27,13 @@ reads the old register values here as on silicon. Memory loads write back the sa
 Divergence follows the convergence-barrier model of `sm_70` and later: `BSSY Bx` records the
 lanes that will meet at the matching `BSYNC Bx`; a lane reaching `BSYNC` (or `WARPSYNC`) waits
 until every live lane it waits for has arrived, and the warp meanwhile runs its other lanes
-(`Warp.current`); the lanes' meeting clears the barrier (their synchronization clears it: NVIDIA,
-US 10,067,768 B2, "Execution of divergent threads using a convergence barrier"). Lanes of an earlier
-entry still inside a region another subset entered after them, as a lifted kernel's interruptible
-wait has them, so find it cleared and go on, rather than waiting for lanes that have left.
+(`Warp.current`); the lanes' meeting clears the barrier. Lanes that yielded (`YIELD`, `NANOSLEEP`,
+`Warp.sleeping`) count as arrived at a convergence barrier, as a spin loop's do, so the lanes waiting
+there go on and the barrier is cleared: the forward progress that keeps a spin from blocking the lanes
+it waits for (NVIDIA, US 10,067,768 B2, "Execution of divergent threads using a convergence barrier":
+disabled, yielded threads are ignored for the synchronization, which clears the barrier). Lanes of an
+entry still inside a region when it is cleared find it cleared and go on, rather than waiting for lanes
+that have left.
 -/
 
 namespace NV.SASS
@@ -347,7 +350,9 @@ when all live lanes of `expect` are here, clearing convergence barrier `clear` i
 they wait. -/
 def barrier (x : Issue) (expect : UInt32) (clear : Option Nat := none) : Out :=
   let w := x.w
-  let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn x.m l || w.pc l == x.pc
+  -- At a convergence barrier, lanes that yielded count as arrived.
+  let yielded := if clear.isSome then w.sleeping else 0
+  let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn x.m l || w.pc l == x.pc || Warp.laneOn yielded l
   let atPc := (lanes w.live).foldl (fun acc l =>
     if w.pc l == x.pc then acc ||| ((1 : UInt32) <<< l.toUInt32) else acc) 0
   if here then
@@ -357,6 +362,24 @@ def barrier (x : Issue) (expect : UInt32) (clear : Option Nat := none) : Out :=
     -- Where every live lane waits: the lanes this one waits for are at the others.
     .fault s!"{x.i.full} at {x.i.pc}: convergence deadlock (waiting for {String.ofList (Nat.toDigits 16 (w.live &&& expect).toNat)}; lanes at {w.places fun q => (x.k.code[q]?).map (·.pc)})"
   else .next { w with waiting := w.waiting ||| x.m }
+
+/-- The lanes waiting at a `BSYNC` go on when every live lane its barrier waits for is waiting there or has yielded
+(`yielded`), the barrier cleared, as when they meet (`barrier`); every barrier is the view's (`Footprint`: a yield
+reads and sets them all). -/
+def releaseYielded (x : Issue) (yielded : UInt32) (w : Warp) : Warp := Id.run do
+  let mut w := { w with b := (List.range Warp.convergenceBarriers).toArray.map x.v.getB }
+  for l in lanes w.waiting do
+    if !Warp.laneOn w.waiting l then continue
+    let q := w.pc l
+    let some i := x.k.code[q]? | continue
+    if i.opcode != "BSYNC" then continue
+    let some (.reg ⟨.b, n⟩ _) := i.operands[0]? | continue
+    let atQ := (lanes w.waiting).foldl (fun acc l' =>
+      if w.pc l' == q then acc ||| ((1 : UInt32) <<< l'.toUInt32) else acc) 0
+    let expect := w.live &&& w.b[n]!
+    if expect &&& ~~~(atQ ||| yielded) == 0 then
+      w := { w with waiting := w.waiting &&& ~~~atQ, b := w.b.set! n 0 }.advance atQ q
+  return w
 
 /-- The NUL-terminated string at `a` in the module's data, if it lies there. -/
 def cString (k : Kernel) (a : UInt64) : Option String := do
@@ -561,13 +584,15 @@ def decodeCtrl (d : Dec) : Option Run :=
   -- `PMTRIG` (a performance-monitor trigger): nothing the model observes.
   | "NANOSLEEP" | "YIELD" =>
     -- Its lanes give way to the warp's other runnable lanes until they move again (`Warp.current`); no time passes here.
-    -- When every runnable lane sleeps, only these stay marked, so the others take their turns first: kept marked, the
-    -- lowest addresses' sleepers ran again each time, and sleepers above them that they waited for never did.
+    -- They count as arrived at the convergence barriers lanes wait at (`releaseYielded`). When every runnable lane
+    -- sleeps, only these stay marked, so the others take their turns first: kept marked, the lowest addresses'
+    -- sleepers ran again each time, and sleepers above them that they waited for never did.
     some <| d.run fun x =>
       let w := x.fin x.w
       let these := x.on &&& w.live
-      let sleeping := w.sleeping ||| these
-      let sleeping := if w.live &&& ~~~w.waiting &&& ~~~sleeping == 0 then these else sleeping
+      let yielded := w.sleeping ||| these
+      let w := x.releaseYielded yielded w
+      let sleeping := if w.live &&& ~~~w.waiting &&& ~~~yielded == 0 then these else yielded
       .next { w with sleeping }
   | "NOP" | "DEPBAR" | "PMTRIG" => some <| d.run fun x => .next (x.fin x.w)
   | "BPT" => some fun _ _ _ _ => .fault s!"{i.full} at {i.pc}: trap"

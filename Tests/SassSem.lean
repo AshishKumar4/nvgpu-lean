@@ -473,9 +473,8 @@ def sleepYields : Kernel :=
     ins 0xf0 "EXIT" #[] #[] (ctrl 5)] }
 
 /-- `out[t] = 1`: lanes 16-31 enter a convergence region (`BSSY B0`) and sleep in it, so lanes 0-15 enter it after them,
-while they are still inside, and branch straight to its end, where they meet alone and clear the barrier; lanes
-16-31 reach it cleared and go on, and the warp meets at the outer `BSYNC B1`. With the barrier left at lanes 0-15,
-lanes 16-31 waited at `BSYNC B0` for lanes waiting at `BSYNC B1`: a deadlock. -/
+while they are still inside, and branch straight to its end; every lane finishes and the warp meets at the outer
+`BSYNC B1`. -/
 def lateEntry : Kernel :=
   let b (n : Nat) : Operand := .reg ⟨.b, n⟩
   let g (i : Nat) (neg : Bool) (x : Instr) : Instr := { x with guard := some (⟨.p, i⟩, neg) }
@@ -498,6 +497,39 @@ def lateEntry : Kernel :=
     ins 0xf0 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10),
     ins 0x100 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0x110 "EXIT" #[] #[] (ctrl 5)] }
+
+/-- `out[t] = 1`: lanes 0-15 reach a convergence barrier (`BSYNC B0`) first, and lanes 16-31 spin with a `YIELD` on a
+shared flag that lanes 0-15 set past it: the yielding lanes count as arrived, so lanes 0-15 go on, set the flag, and
+the spin ends. Waiting for the spinners, lanes 0-15 never set it; the spin gives up after 64 rounds, writing 2. -/
+def yieldReleases : Kernel :=
+  let shz : Operand := .mem (some ⟨.r, 255⟩) false none none 0
+  let b (n : Nat) : Operand := .reg ⟨.b, n⟩
+  let g (i : Nat) (neg : Bool) (x : Instr) : Instr := { x with guard := some (⟨.p, i⟩, neg) }
+  { name := "yieldrelease", regs := 8, sharedBytes := 1024, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "IADD3" #[] #[r 6, .reg Reg.RZ, .imm 64, .reg Reg.RZ] (ctrl 4),
+    ins 0x30 "BSSY" #[] #[b 0, .target 0x130] (ctrl 1),
+    ins 0x40 "ISETP" #["GE", "U32", "AND"] #[.reg ⟨.p, 0⟩, .reg Reg.PT, r 0, .imm 16, .reg Reg.PT] (ctrl 4 none 0b1),
+    g 0 false (ins 0x50 "BRA" #[] #[.target 0x80] (ctrl 4)),
+    ins 0x60 "IADD3" #[] #[r 3, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4),
+    ins 0x70 "BRA" #[] #[.target 0x120] (ctrl 4),
+    ins 0x80 "LDS" #[] #[r 1, shz] (ctrl 1 (some 2)),
+    ins 0x90 "IADD3" #[] #[r 6, r 6, .imm 0xffffffff, .reg Reg.RZ] (ctrl 4),
+    ins 0xa0 "ISETP" #["EQ", "U32", "AND"] #[.reg ⟨.p, 1⟩, .reg Reg.PT, r 1, .reg Reg.RZ, .reg Reg.PT] (ctrl 4 none 0b100),
+    ins 0xb0 "ISETP" #["NE", "U32", "AND"] #[.reg ⟨.p, 2⟩, .reg Reg.PT, r 6, .reg Reg.RZ, .reg Reg.PT] (ctrl 4),
+    g 1 true (ins 0xc0 "BRA" #[] #[.target 0x110] (ctrl 4)),
+    g 2 true (ins 0xd0 "BRA" #[] #[.target 0x100] (ctrl 4)),
+    ins 0xe0 "YIELD" #[] #[] (ctrl 1),
+    ins 0xf0 "BRA" #[] #[.target 0x80] (ctrl 4),
+    ins 0x100 "IADD3" #[] #[r 3, .reg Reg.RZ, .imm 2, .reg Reg.RZ] (ctrl 4),
+    ins 0x110 "BRA" #[] #[.target 0x120] (ctrl 4),
+    ins 0x120 "BSYNC" #[] #[b 0] (ctrl 1),
+    ins 0x130 "IADD3" #[] #[r 7, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4),
+    ins 0x140 "STS" #[] #[shz, r 7] (ctrl 1),
+    ins 0x150 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10),
+    ins 0x160 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
+    ins 0x170 "EXIT" #[] #[] (ctrl 5)] }
 
 /-- `out[t] = max(in)` over binary32 on sm_100: `CREDUX.MAX.F32` (PTX `redux.sync.max.f32`), its inputs one 0.5, a NaN and
 -1e9 elsewhere: the maximum is 0.5 (the NaN left out), where the bits' integer maximum would be -1e9's. -/
@@ -756,6 +788,10 @@ def checkTiming : IO (List String) := do
   match ← run lateEntry 1 32 [Array.replicate 32 0] with
   | .error e => out := out ++ [s!"a convergence region entered late: {e}"]
   | .ok bs => out := out ++ compare "a convergence region entered late" bs[0]! ((List.range 32).map fun t => (t, 1))
+  match ← run yieldReleases 1 32 [Array.replicate 32 0] with
+  | .error e => out := out ++ [s!"a yielding spin counts as arrived at a convergence barrier: {e}"]
+  | .ok bs =>
+    out := out ++ compare "a yielding spin counts as arrived at a convergence barrier" bs[0]! ((List.range 32).map fun t => (t, 1))
   match ← run sleepYields 1 32 [Array.replicate 32 0] with
   | .error e => out := out ++ [s!"a sleeping spin gives way: {e}"]
   | .ok bs => out := out ++ compare "a sleeping spin gives way" bs[0]! ((List.range 32).map fun t => (t, 1))

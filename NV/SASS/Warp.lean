@@ -73,6 +73,9 @@ structure Warp where
 
 namespace Warp
 
+/-- Convergence barrier registers a warp has (`B0`-`B15`). -/
+def convergenceBarriers : Nat := 16
+
 /-- Uniform registers the model gives a warp: the most any target encodes (`URZ` is `UR255`). -/
 def uniformRegs : Fact Nat :=
   { value := 255, kind := .inferred, source := { ref := "fixtures", loc := "instruction encodings" }
@@ -85,7 +88,7 @@ def init (regs lanes : Nat) : Warp where
   ur := Array.replicate uniformRegs.value 0
   p := Array.replicate 7 0
   up := Array.replicate 7 false
-  b := Array.replicate 16 0
+  b := Array.replicate convergenceBarriers 0
 
 def done (w : Warp) : Bool := w.live == 0
 
@@ -314,7 +317,7 @@ namespace Warp
 (a decoder reads them through its `View`), and the convergence barriers zero (an instruction that
 sets one at issue sets it here). -/
 def blank (w : Warp) : Warp :=
-  { w with r := #[], ur := #[], p := #[], up := #[], b := Array.replicate 16 0, printf := #[],
+  { w with r := #[], ur := #[], p := #[], up := #[], b := Array.replicate convergenceBarriers 0, printf := #[],
            barResult := 0, rpc := #[], printing := 0 }
 
 theorem blank_congr {w w' : Warp} (h : w.ctrl = w'.ctrl) : w.blank = w'.blank := by
