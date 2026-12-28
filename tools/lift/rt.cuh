@@ -1282,6 +1282,30 @@ __device__ inline uint32_t bsync(uint32_t* bar, uint32_t m, const volatile uint3
   return need;
 }
 
+// `BSYNC` on the warp's B register `*breg` in chunks (lift.py's WARP_BARS, `NV.SASS.Sem`'s barrier): this lane waits at
+// `pc` (`wait`, the warp's lanes' waiting instructions) until every live lane the register names waits there, and they
+// go on together, the register's live lanes the result; 0 (park) as soon as one of those lanes is not in the chunk's
+// call (`inw`). Every lane of them waits here before any goes on (the warp sync after the check), so none clears its
+// wait while another still reads it.
+__device__ inline uint32_t bsyncWarp(volatile uint32_t* breg, volatile uint32_t* wait, const volatile uint32_t* live,
+                                     uint32_t lane, const uint32_t* inw, uint32_t pc) {
+  wait[lane] = pc;
+  __threadfence_block();
+  uint32_t need;
+  for (unsigned ns = 8;; ns = min(2 * ns, 256u)) {
+    need = *breg & *live;
+    if (need & ~*(const volatile uint32_t*)inw) { wait[lane] = 0xffffffffu; return 0u; }
+    bool all = true;
+    for (uint32_t m = need; m && all; m &= m - 1u) all = wait[__ffs(m) - 1u] == pc;
+    if (all) break;
+    __nanosleep(ns);
+  }
+  const uint32_t me = 1u << lane;
+  if (need & me) __syncwarp(need);
+  wait[lane] = 0xffffffffu;
+  return need | me;
+}
+
 // `bsync` in chunks: 0 (park: lift.py's print_chunked) as soon as a lane it waits for is not in the current chunk's
 // call (`in`), which cannot run until the call returns; else as `bsync`.
 __device__ inline uint32_t bsyncIn(uint32_t* bar, uint32_t m, const volatile uint32_t* live, uint32_t lane,
