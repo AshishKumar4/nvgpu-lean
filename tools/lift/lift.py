@@ -519,9 +519,19 @@ def f_brx(i):
                         f"switch (_t) {{ {cases} default: atomicOr(&FAULT, 128u); LIFT_EXIT }} }}")
 
 
+# In chunks the B registers are the warp's, as the engine's are (`NV.SASS.Sem`'s BSSY, BSYNC, BREAK on `Warp.b`), in shared
+# memory (`WBREG`): a callee's BSSY by the lanes that called it sets the register its caller's waiting lanes then wait
+# on, and a BSYNC lets its lanes go when every live lane the register names waits at this instruction (`bsyncWarp`,
+# which parks when one of them is not in the chunk's call). Each lane's own copy (`BREG`) let callers and the rest
+# disagree on who a barrier waits for across a call, and the per-register arrival state a callee's BSSY cleared.
+WARP_BARS = False
+
+
 @form("BSSY")
 def f_bssy(i):
     b = i["ops"][0]["r"]["i"]
+    if WARP_BARS:
+        return f"{{ const uint32_t _m = act; if (lane == __ffs(_m) - 1u) WBREG({b}) = _m; __syncwarp(_m); }}"
     if not SHARED_BARS:
         return f"BREG({b}) = act;"
     # The barrier's shared state cleared by one lane before any of them arrives or breaks out.
@@ -535,12 +545,17 @@ def f_break(i):
     o = i["ops"][0]
     if o["k"] != "reg" or o["r"]["f"] != "b":
         raise Lift("BREAK operand")
+    if WARP_BARS:
+        return f"atomicAnd((uint32_t*)&WBREG({o['r']['i']}), ~(1u << lane));"
     return f"atomicOr(&s_bar[warp][{o['r']['i']}][1], 1u << lane);"
 
 
 @form("BSYNC")
 def f_bsync(i):
     b = i["ops"][0]["r"]["i"]
+    if WARP_BARS:
+        return (f"{{ const uint32_t _bq = bsyncWarp(&WBREG({b}), _waitw, &LIVE, lane, _inw, {i['pc']:#x}u); if (!_bq) "
+                f"{{ _park = 1u; _pc = {i['pc']:#x}u; LIFT_LEAVE return; }} act = _bq; }}")
     if SHARED_BARS:
         return f"act = bsync(s_bar[warp][{b}], BREG({b}), &LIVE, lane);"
     return f"{{ __syncwarp(BREG({b}) & LIVE); act = BREG({b}) & LIVE; }}"
@@ -2218,6 +2233,8 @@ def park_mask(body):
     convergence deadlock on the emulated H100)."""
     if "barrier." in body or "__syncwarp(LIVE)" in body:
         return "LIVE"
+    if "bsyncWarp(" in body:
+        return None
     b = re.search(r"bsync\(s_bar\[warp\]\[(\d+)\]", body)
     if b:
         return f"(BREG({b[1]}) & LIVE & ~s_bar[warp][{b[1]}][1])"
@@ -2256,7 +2273,8 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     if SHARED_BARS:
         fields.append("uint32_t (*s_bar)[16][2];")
     # `in`: the lanes in the current chunk's call (the kernel loop's ballot); `park`: this lane parked (LIFT_PARK).
-    print("struct LiftFrame { " + " ".join(fields) + " uint32_t pc; uint32_t* inw; uint32_t park; };")
+    print("struct LiftFrame { " + " ".join(fields) + " uint32_t pc; uint32_t* inw; uint32_t park; uint32_t* bregw; uint32_t* waitw; };")
+    print("#define WBREG(b) (((volatile uint32_t*)_bregw)[(b)])")
     # `IN`: the lanes in the current chunk's call, the loop's ballot, each lane out as it leaves (LIFT_LEAVE).
     print("#define IN (*(volatile uint32_t*)_inw)")
     print("#define LIFT_PARK(m, here) if (((m) & ~IN) != 0u) { _park = 1u; _pc = (here); LIFT_LEAVE return; }")
@@ -2272,6 +2290,8 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
         names.append("uint32_t (*const s_bar)[16][2] = _frame.s_bar;")
     names.append("uint32_t& _pc = _frame.pc;")
     names.append("uint32_t* const _inw = _frame.inw;")
+    names.append("uint32_t* const _bregw = _frame.bregw; (void)_bregw;")
+    names.append("uint32_t* const _waitw = _frame.waitw; (void)_waitw;")
     names.append("uint32_t& _park = _frame.park;")
     for c, (text, b) in enumerate(zip(texts, ends)):
         print(f"static __device__ __noinline__ void lift_chunk{c}(LiftFrame& _frame) {{")
@@ -2296,8 +2316,11 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
     print("  PROLOGUE")
     print(f"  uint32_t _jnv[{max(len(kept), 1)}] = {{}};")
     init = [f"&{n}" if ref else n for t, n, ref in FRAME_FIELDS] + (["s_bar"] if SHARED_BARS else [])
-    print("  __shared__ uint32_t s_in[LIFT_WARPS];")
-    print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u, &s_in[warp], 0u}};")
+    print("  __shared__ uint32_t s_in[LIFT_WARPS], s_breg[LIFT_WARPS][16], s_wait[LIFT_WARPS][32];")
+    print("  if (lane < 16) s_breg[warp][lane] = 0u;")
+    print("  s_wait[warp][lane] = 0xffffffffu;")
+    print("  __syncwarp(LIVE);")
+    print(f"  LiftFrame _frame = {{{', '.join(init)}, {prog[0]['pc']:#x}u, &s_in[warp], 0u, s_breg[warp], s_wait[warp]}};")
     # One chunk at a time a warp: the one holding the lowest next instruction of the warp's live lanes (`LIVE`, which
     # a thread's exit leaves), chosen alike by every lane, and entered by the lanes whose next instruction it holds;
     # the rest wait for them past the call. Lanes in two chunks at once (each lane calling its own) deadlocked: those
@@ -2328,14 +2351,15 @@ def print_chunked(prog, rows, pieces, kept, parks=frozenset()):
 def main():
     lines = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
     meta, prog = lines[0], lines[1:]
-    global SHARED_BARS, CODE_OFFSET
+    global SHARED_BARS, WARP_BARS, CODE_OFFSET
     # A `BSYNC` as `__syncwarp` waits for any `__syncwarp` of its lanes, not its own: a collective
     # `WARPSYNC` of lanes still in the region (a `BRA.DIV`'s slow path) would release the lanes
     # waiting at its end early, to run on beside them. With `BREAK` or such a `WARPSYNC`, its lanes
     # arrive in shared memory instead (`rt.cuh`'s `bsync`).
-    # In chunks (past CHUNK_FROM instructions) every convergence barrier is a shared one: its wait can park (`bsyncIn`).
-    SHARED_BARS = len(prog) > CHUNK_FROM or any(i["op"] == "BREAK" or (i["op"] == "WARPSYNC" and "ALL" not in i["mods"])
-                                               for i in prog)
+    # In chunks (past CHUNK_FROM instructions) the B registers are the warp's (WARP_BARS), its own state, not s_bar's.
+    WARP_BARS = len(prog) > CHUNK_FROM
+    SHARED_BARS = not WARP_BARS and any(i["op"] == "BREAK" or (i["op"] == "WARPSYNC" and "ALL" not in i["mods"])
+                                        for i in prog)
     CODE_OFFSET = meta.get("codeOffset", 0)
     EXTERNS.update({int(a): n for a, n in meta.get("externs", {}).items()})
     BANKS.update({int(b): ws for b, ws in meta.get("banks", {}).items()})
@@ -2381,11 +2405,8 @@ def main():
                        for s in sorted(meets.get(pc, ()), reverse=True))
         lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
         pm = park_mask(body) if pieces else None
-        if pieces:
-            body = re.sub(r"act = bsync\((s_bar\[warp\]\[\d+\]), (BREG\(\d+\)), &LIVE, lane\);",
-                          lambda m: (f"{{ const uint32_t _bq = bsyncIn({m[1]}, {m[2]}, &LIVE, lane, _inw); if (!_bq) "
-                                     f"{{ _park = 1u; _pc = {pc:#x}u; LIFT_LEAVE return; }} act = _bq; }}"), body)
-        if pieces and (join or pm):
+        # (A warp-register BSYNC parks by itself, `bsyncWarp`, resuming at its own label too.)
+        if pieces and (join or pm or "bsyncWarp(" in body):
             parks.add(pc)
             lab += f"P_{pc:x}: "
             body = (park(pm) if pm else "") + body
@@ -2400,6 +2421,7 @@ def main():
     print(f"#define LIFT_UREGS {max(64, max(uniform_registers(prog), default=0) + 4)}")
     print(f"#define LIFT_THREADS {THREADS}")
     print(f"#define LIFT_SHARED_BARS {int(SHARED_BARS)}")
+    print(f"#define LIFT_WARP_BARS {int(WARP_BARS)}")
     # A kernel that reads the clock writes what no simulator's run can match (main.cu reports it).
     print(f"#define LIFT_CLOCK {int(READS_CLOCK)}")
     # Lifted in chunks (`chunks`): built with NVVM's optimizers from its first build (accel.h reads this line).
