@@ -347,7 +347,7 @@ def formFootprint (i : Instr) : Footprint :=
       | none => conservative
     | "BSSY" => { sets := dst (o 0) }
     | "BREAK" => { reads := rd [0], sets := dst (o 0) }
-    | "BSYNC" => { reads := rd [0] }
+    | "BSYNC" => { reads := rd [0], sets := dst (o 0) }
     | "BMOV" =>
       -- `BMOV.32 Bx, Ra` sets the barrier at issue; `BMOV.32[.CLEAR] Rd, Bx` writes Rd back and
       -- clears Bx at issue.

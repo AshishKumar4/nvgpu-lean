@@ -447,6 +447,33 @@ def lop3PredOr : Kernel :=
     ins 0x50 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
     ins 0x60 "EXIT" #[] #[] (ctrl 5)] }
 
+/-- `out[t] = 1`: lanes 0-15 set B0 at their `BSSY` and branch ahead; lanes 16-31 set B0 again at their own, meet at
+their `BSYNC B0` (clearing it) and wait at the outer `BSYNC B1`; lanes 0-15 reach their `BSYNC B0` with it cleared
+and go on, and the warp meets at `BSYNC B1`. Without the clearing, lanes 0-15 waited for lanes 16-31, which waited
+for them: a deadlock (ptxas -O0's code, lift.py's f64divrel in chunks). -/
+def bsyncClears : Kernel :=
+  let b (n : Nat) : Operand := .reg ⟨.b, n⟩
+  let g (i : Nat) (neg : Bool) (x : Instr) : Instr := { x with guard := some (⟨.p, i⟩, neg) }
+  { name := "bsyncclears", regs := 8, sharedBytes := 0, params := #[(0, 8)], paramBytes := 8, code := #[
+    ins 0x00 "S2R" #[] #[r 0, .name "SR_TID.X"] (ctrl 1 (some 0)),
+    ins 0x10 "LDC" #["64"] #[r 4, .cbank 0 none 0x210] (ctrl 1 (some 1)),
+    ins 0x20 "BSSY" #[] #[b 1, .target 0xd0] (ctrl 1),
+    ins 0x30 "ISETP" #["GE", "U32", "AND"] #[.reg ⟨.p, 0⟩, .reg Reg.PT, r 0, .imm 16, .reg Reg.PT] (ctrl 4 none 0b1),
+    g 0 false (ins 0x40 "BRA" #[] #[.target 0x80] (ctrl 4)),
+    ins 0x50 "BSSY" #[] #[b 0, .target 0xc0] (ctrl 1),
+    ins 0x60 "BRA" #[] #[.target 0xb0] (ctrl 4),
+    ins 0x70 "NOP" #[] #[] (ctrl 1),
+    ins 0x80 "BSSY" #[] #[b 0, .target 0xa0] (ctrl 1),
+    ins 0x90 "BSYNC" #[] #[b 0] (ctrl 1),
+    ins 0xa0 "BRA" #[] #[.target 0xd0] (ctrl 4),
+    ins 0xb0 "BSYNC" #[] #[b 0] (ctrl 1),
+    ins 0xc0 "BRA" #[] #[.target 0xd0] (ctrl 4),
+    ins 0xd0 "BSYNC" #[] #[b 1] (ctrl 1),
+    ins 0xe0 "IADD3" #[] #[r 3, .reg Reg.RZ, .imm 1, .reg Reg.RZ] (ctrl 4),
+    ins 0xf0 "IMAD" #["WIDE", "U32"] #[r 4, r 0, .imm 4, r 4] (ctrl 4 none 0b10),
+    ins 0x100 "STG" #["E"] #[gaddr 4, r 3] (ctrl 1),
+    ins 0x110 "EXIT" #[] #[] (ctrl 5)] }
+
 /-- `out[t] = max(in)` over binary32 on sm_100: `CREDUX.MAX.F32` (PTX `redux.sync.max.f32`), its inputs one 0.5, a NaN and
 -1e9 elsewhere: the maximum is 0.5 (the NaN left out), where the bits' integer maximum would be -1e9's. -/
 def credMaxF32 : Kernel :=
@@ -701,6 +728,9 @@ def checkTiming : IO (List String) := do
   match ← run lop3PredOr 1 32 [Array.replicate 32 0] with
   | .error e => out := out ++ [s!"LOP3 predicate or: {e}"]
   | .ok bs => out := out ++ compare "LOP3 predicate or" bs[0]! ((List.range 32).map fun t => (t, 1))
+  match ← run bsyncClears 1 32 [Array.replicate 32 0] with
+  | .error e => out := out ++ [s!"a convergence barrier's meeting clears it: {e}"]
+  | .ok bs => out := out ++ compare "a convergence barrier's meeting clears it" bs[0]! ((List.range 32).map fun t => (t, 1))
   let credIn := (List.range 32).toArray.map fun t =>
     (if t == 0 then 0x3f000000 else if t == 5 then 0x7fc00000 else 0xce6e6b28 : UInt32)
   match ← run credMaxF32 1 32 [Array.replicate 32 0, credIn] with

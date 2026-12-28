@@ -27,7 +27,11 @@ reads the old register values here as on silicon. Memory loads write back the sa
 Divergence follows the convergence-barrier model of `sm_70` and later: `BSSY Bx` records the
 lanes that will meet at the matching `BSYNC Bx`; a lane reaching `BSYNC` (or `WARPSYNC`) waits
 until every live lane it waits for has arrived, and the warp meanwhile runs its other lanes
-(`Warp.current`).
+(`Warp.current`); the lanes' meeting at a `BSYNC` clears its barrier (NVIDIA, US 10,067,768 B2,
+"Execution of divergent threads using a convergence barrier": the synchronized threads are released
+and the barrier cleared). ptxas -O0 relies on it: two divergent groups each set one barrier at their
+own `BSSY`, and the group the later one left out reaches its `BSYNC` after the other's meeting, which
+it must not wait for again (lift.py's f64divrel in chunks, deadlocked otherwise).
 -/
 
 namespace NV.SASS
@@ -340,13 +344,16 @@ def jumpEach (x : Issue) (what : String) (to : Nat → Option Nat) : Out :=
   | none => .fault s!"{x.i.full} at {x.i.pc}: {what} to no instruction"
 
 /-- The lanes here reach a barrier that waits for `expect`: everyone at this instruction goes on
-when all live lanes of `expect` are here, else they wait. -/
-def barrier (x : Issue) (expect : UInt32) : Out :=
+when all live lanes of `expect` are here, clearing convergence barrier `clear` if one is given, else
+they wait. -/
+def barrier (x : Issue) (expect : UInt32) (clear : Option Nat := none) : Out :=
   let w := x.w
   let here := (lanes (w.live &&& expect)).all fun l => Warp.laneOn x.m l || w.pc l == x.pc
   let atPc := (lanes w.live).foldl (fun acc l =>
     if w.pc l == x.pc then acc ||| ((1 : UInt32) <<< l.toUInt32) else acc) 0
-  if here then .next ({ w with waiting := w.waiting &&& ~~~atPc }.advance atPc x.pc)
+  if here then
+    let b := match clear with | some n => w.b.set! n 0 | none => w.b
+    .next ({ w with waiting := w.waiting &&& ~~~atPc, b }.advance atPc x.pc)
   else if x.m &&& w.waiting == x.m && (w.live &&& ~~~w.waiting) == 0 then
     -- Where every live lane waits: the lanes this one waits for are at the others.
     .fault s!"{x.i.full} at {x.i.pc}: convergence deadlock (waiting for {String.ofList (Nat.toDigits 16 (w.live &&& expect).toNat)}; lanes at {w.places fun q => (x.k.code[q]?).map (·.pc)})"
@@ -448,7 +455,7 @@ def decodeCtrl (d : Dec) : Option Run :=
     | some n => d.run fun x => .next (x.fin { x.w with b := x.w.b.set! n x.on })
     | none => d.fault
   | "BSYNC" => some <| match barReg with
-    | some n => d.run fun x => if x.on != x.m then .fault x.bad else x.barrier (x.v.getB n)
+    | some n => d.run fun x => if x.on != x.m then .fault x.bad else x.barrier (x.v.getB n) (some n)
     | none => d.fault
   | "BREAK" => some <| match barReg with
     | some n => d.run fun x => .next (x.fin { x.w with b := x.w.b.set! n ((x.v.getB n) &&& ~~~x.on) })
