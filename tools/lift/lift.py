@@ -2381,8 +2381,16 @@ def main():
         # In chunks, a wait on lanes not in this call parks first (`park_mask`, LIFT_PARK): the join's and the body's.
         park = (lambda m: f"LIFT_PARK({m}, {pc:#x}u) ") if pieces else (lambda m: "")
         # The innermost branch's lanes first: a lane sent ahead by an outer one is not among them.
-        join = "".join(f"if (_jn{s:x}) {{ const uint32_t _m = _jn{s:x} & LIVE; {park('_m')}_jn{s:x} = 0u; __syncwarp(_m); act = _m; }} "
-                       for s in sorted(meets.get(pc, ()), reverse=True))
+        # In chunks a join waits interruptibly (bsyncLane), its flag kept until it goes on: the warp sync behind the
+        # park's check deadlocked once a lane it named left the call after the check (f64divrel: the branch around a
+        # call to another chunk rejoining at the BSYNC).
+        if pieces:
+            join = "".join(f"if (_jn{s:x}) {{ const uint32_t _bq = bsyncLane(_jn{s:x}, _waitw, &LIVE, lane, _inw, {pc:#x}u); "
+                           f"if (!_bq) {{ _park = 1u; _pc = {pc:#x}u; LIFT_LEAVE return; }} _jn{s:x} = 0u; act = _bq; }} "
+                           for s in sorted(meets.get(pc, ()), reverse=True))
+        else:
+            join = "".join(f"if (_jn{s:x}) {{ const uint32_t _m = _jn{s:x} & LIVE; _jn{s:x} = 0u; __syncwarp(_m); act = _m; }} "
+                           for s in sorted(meets.get(pc, ()), reverse=True))
         lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
         pm = park_mask(body) if pieces else None
         if pieces:
