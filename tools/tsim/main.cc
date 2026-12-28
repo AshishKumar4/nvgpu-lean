@@ -160,6 +160,22 @@ int main(int argc, char** argv) {
           if (n) worst.push_back({n, pc});
         }
         std::sort(worst.rbegin(), worst.rend());
+        // With it, `TSIM_STALLS=FILE`: every instruction's issues and its warps' waiting cycles by reason, a line each (byte
+        // offset, form, issues, then the twelve reasons in tsim::stallName order), to match against a profiler's
+        // per-instruction samples.
+        if (const char* path = getenv("TSIM_STALLS")) {
+          FILE* o = fopen(path, i == 0 ? "w" : "a");
+          if (!o) throw std::runtime_error(std::string("cannot write ") + path);
+          fprintf(o, "# launch %zu %s: offset form issues", i, e.kernel.c_str());
+          for (int r = 0; r < 12; ++r) fprintf(o, " %s", tsim::stallName(r));
+          fprintf(o, "\n");
+          for (size_t pc = 0; pc < at.size(); ++pc) {
+            fprintf(o, "%#06x %s %llu", e.ins(pc).byteOffset, e.ins(pc).form.c_str(), issues[pc]);
+            for (int r = 0; r < 12; ++r) fprintf(o, " %llu", at[pc][r]);
+            fprintf(o, "\n");
+          }
+          fclose(o);
+        }
         fprintf(stderr, "tsim: waited on most (offset form: share of all waiting, issues, cycles an issue by reason):\n");
         for (size_t k = 0; k < std::min<size_t>(30, worst.size()); ++k) {
           auto [n, pc] = worst[k];
