@@ -428,15 +428,24 @@ def split(i, conds, taken, to=None):
             f"if (_c) {{ act = _cm; {taken} }} act &= ~_cm; }}")
 
 
-def apart(i, t, switch):
-    """A transfer to a computed place `t` (C, 32 bits), then `switch` on `_t` to it: the lanes whose guard holds go,
+def apart(i, t, sites, bad):
+    """A transfer to a computed place `t` (C, 32 bits), one of `sites` (else `bad`): the lanes whose guard holds go,
     those going to one place as a group, the others on to the next instruction. Lanes apart each stop where they
-    are for the kernel's loop (`LIFT_STOP`), whose lowest place goes first."""
-    g = guard_of(i)
-    return (f"{{ const bool _c = {g}; const uint32_t _cm = __ballot_sync(act, _c); if (_c) {{ "
+    are for the kernel's loop (`LIFT_STOP`), whose lowest place goes first (`print_dispatched`: each site and the
+    next instruction are places to resume at, `RESUME`)."""
+    RESUME.update(sites)
+    RESUME.add(i["pc"] + 16)
+    go = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(sites))
+    stop = " ".join(f"case {pc:#x}u:" for pc in sorted(sites))
+    return (f"{{ const bool _c = {guard_of(i)}; const uint32_t _cm = __ballot_sync(act, _c); if (_c) {{ "
             f"const uint32_t _t = {t}; const uint32_t _gm = __match_any_sync(_cm, _t); "
-            f"if (_gm != act) {{ act = _gm; LIFT_STOP(_t) }} {switch} }} "
+            f"if (_gm != act) {{ act = _gm; switch (_t) {{ {stop} LIFT_STOP(_t) default: {bad} }} }} "
+            f"switch (_t) {{ {go} default: {bad} }} }} "
             f"if (_cm != 0u) {{ act &= ~_cm; LIFT_STOP({i['pc'] + 16:#x}u) }} }}")
+
+
+# The places a lane may stop at and resume from beside the transfers' targets (`apart`'s next instructions).
+RESUME = set()
 
 
 @form("BRA")
@@ -511,11 +520,10 @@ def f_ret(i):
     ops = i["ops"]
     if len(ops) != 2 or ops[1]["k"] != "target":
         raise Lift("RET form")
-    cases = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(RET_SITES))
     # `RET.ABS`: Ra holds a code address, the kernel's place in the module's code plus the site's
     # offset (below 2^32: its low word is the offset's).
     to = f"({val(ops[0])} - {CODE_OFFSET:#x}u)" if "ABS" in i["mods"] else val(ops[0])
-    return apart(i, f"{ops[1]['pc']:#x}u + {to}", f"switch (_t) {{ {cases} default: __trap(); }}")
+    return apart(i, f"{ops[1]['pc']:#x}u + {to}", RET_SITES, "__trap();")
 
 
 @form("BRX", "BRXU")
@@ -531,10 +539,8 @@ def f_brx(i):
     sites = BRX_SITES.get(i["pc"])
     if not sites:
         raise Lift("BRX with no jump table in the constant banks")
-    cases = " ".join(f"case {pc:#x}u: goto L_{pc:x};" for pc in sorted(sites))
     # A place past 32 bits is no instruction: it faults, as the switch's default does.
-    return apart(i, f"(uint32_t)({t} >> 32 ? 0xfffffff0ull : {t})",
-                 f"switch (_t) {{ {cases} default: atomicOr(&FAULT, 128u); LIFT_EXIT }}")
+    return apart(i, f"(uint32_t)({t} >> 32 ? 0xfffffff0ull : {t})", sites, "{ atomicOr(&FAULT, 128u); LIFT_EXIT }")
 
 
 # The convergence barriers are the warp's (`NV.SASS.Sem`), one word each in the host GPU's shared memory (`BW`), which
@@ -2253,14 +2259,12 @@ def print_dispatched(prog, rows, pieces):
     ends = pieces + [len(prog)]
     texts = ["\n".join(rows[a:b]) for a, b in zip(starts, ends)]
     parks = [sorted(int(x, 16) for x in re.findall(r"P_([0-9a-f]+):", t)) for t in texts]
-    owner = lambda pc: next(c for c in reversed(range(len(starts))) if prog[starts[c]]["pc"] <= pc)
     # The labels each chunk is entered at: its first instruction, and every one another chunk branches to.
     gone = [sorted({int(t, 16) for t in re.findall(r"goto L_([0-9a-f]+);", text)}
                    - {i["pc"] for i in prog[a:b]}) for text, a, b in zip(texts, starts, ends)]
-    entries = [{prog[a]["pc"]} for a in starts]
-    for out in gone:
-        for t in out:
-            entries[owner(t)].add(t)
+    # The labels each chunk is entered at: every one it holds (its first instruction's among them), each a place a
+    # lane may stop at or another chunk branches to.
+    entries = [{int(x, 16) for x in re.findall(r"L_([0-9a-f]+): TRACE", t)} for t in texts]
     print("constexpr uint32_t LIFT_DONE = 0xffffffffu;")
     # A lane's place between turns: `pc`, its next instruction; `park`, waiting there (`LIFT_SYNC`) for the loop, its
     # wait's `kind` (1, a convergence barrier's lanes, `arg` its index; 2, the live lanes of mask `arg`, the lowest
@@ -2409,17 +2413,16 @@ def main():
     # Each chunk entered at its first instruction (`print_dispatched`), the kernel's first among them.
     targets |= {prog[k]["pc"] for k in [0] + pieces}
     # Where lanes apart may meet: every place a transfer reaches, and the next instruction of one that may part them.
-    meet = targets | {i["pc"] + 16 for i in prog if i["op"] in ("BRA", "CALL") and (i["guard"] or "DIV" in i["mods"]
-                                                                                  or any(is_pred(o) for o in i["ops"]))}
+    meet = targets | RESUME | {i["pc"] + 16 for i in prog if i["op"] in ("BRA", "CALL") and
+                               (i["guard"] or "DIV" in i["mods"] or any(is_pred(o) for o in i["ops"]))}
     rows = []
     for i in prog:
         pc = i["pc"]
         if pc not in bodies:
             continue
         body = bodies[pc]
-        lab = f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets else ""
-        if pc in meet:
-            lab += f"LIFT_AT({pc:#x}u) "
+        # Every place a lane may stop at has its label, which the turn resumes it at (`print_dispatched`).
+        lab = f"L_{pc:x}: TRACE({pc:#x}u); LIFT_AT({pc:#x}u) " if pc in meet else ""
         w = wait_of(i, body)
         if w:
             # The kernel's loop orders it: the lanes it lets go here resume at `P_`.
