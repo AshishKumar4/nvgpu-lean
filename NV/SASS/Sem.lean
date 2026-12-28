@@ -568,7 +568,14 @@ def decodeCtrl (d : Dec) : Option Run :=
   -- `PMTRIG` (a performance-monitor trigger): nothing the model observes.
   | "NANOSLEEP" | "YIELD" =>
     -- Its lanes give way to the warp's other runnable lanes until they move again (`Warp.current`); no time passes here.
-    some <| d.run fun x => let w := x.fin x.w; .next { w with sleeping := w.sleeping ||| (x.on &&& w.live) }
+    -- When every runnable lane sleeps, only these stay marked, so the others take their turns first: kept marked, the
+    -- lowest addresses' sleepers ran again each time, and sleepers above them that they waited for never did.
+    some <| d.run fun x =>
+      let w := x.fin x.w
+      let these := x.on &&& w.live
+      let sleeping := w.sleeping ||| these
+      let sleeping := if w.live &&& ~~~w.waiting &&& ~~~sleeping == 0 then these else sleeping
+      .next { w with sleeping }
   | "NOP" | "DEPBAR" | "PMTRIG" => some <| d.run fun x => .next (x.fin x.w)
   | "BPT" => some fun _ _ _ _ => .fault s!"{i.full} at {i.pc}: trap"
   | _ => none
