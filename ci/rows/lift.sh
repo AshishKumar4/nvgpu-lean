@@ -141,7 +141,7 @@ for n in control f64divrel reduce welford; do
     if ! grep -q "BIT-EXACT" "$one/chunk.txt"; then
       echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d)"; tail -5 "$one/chunk.txt"
       # Where it stopped, in the compiled chunks' listing (a fault names a byte offset), and the kernel's loop.
-      at=$(grep -o ' at [0-9]*: ' "$one/chunk.txt" | head -1 | grep -o '[0-9]*')
+      at=$(grep -o ' at [0-9]*: ' "$one/chunk.txt" | head -1 | grep -o '[0-9]*' || true)
       if [ -n "$at" ]; then
         hex=$(printf '%04x' "$at")
         objdump="$(dirname "$(command -v "${NVCC:-nvcc}")")/cuobjdump"
@@ -153,7 +153,7 @@ for n in control f64divrel reduce welford; do
       # The whole listing and source, kept as the row's artifacts, and the convergence barriers' and warp syncs' places.
       grep -n 'BSSY\|BSYNC\|WARPSYNC\|BREAK\|EXIT\|RET\|REDUX' "$one/chunk.sass" 2>/dev/null | head -40
       if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
-        cp "$one/chunk.sass" "$one/chunk.txt" "$d/lifted.cu" "$d/kernel.jsonl" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
+        for f in chunk.sass chunk.txt; do [ ! -f "$one/$f" ] || cp "$one/$f" "$ARMADA_ARTIFACTS/$n-$f"; done; cp "$d/lifted.cu" "$ARMADA_ARTIFACTS/$n-lifted.cu"
       fi
       # Last, as the row's log keeps its end: what failed (every case run first).
       echo "lift-run on the emulated H100: $n in chunks not bit-exact or past 600 s ($d): $(grep -v '^ *differs at' "$one/chunk.txt" | tail -3 | tr '\n' ' ' | cut -c1-400)" >> "$one/chunk-failed.txt"
