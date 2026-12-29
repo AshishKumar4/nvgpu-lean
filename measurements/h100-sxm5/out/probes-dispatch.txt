@@ -1,0 +1,20 @@
+# measurements/probes.py (shfl_tput, drain, ctarate) on a Modal NVIDIA H100 80GB HBM3, driver 620.70.10, SM clock 1980 MHz (nvidia-smi, unlocked), 2026-12-29
+probe shfl_tput warps=1 cycles=1034 sm_cycles_per_shfl=4.039
+probe shfl_tput warps=4 cycles=1042 sm_cycles_per_shfl=1.018
+probe shfl_tput warps=8 cycles=2054 sm_cycles_per_shfl=1.003
+probe shfl_tput warps=16 cycles=4152 sm_cycles_per_shfl=1.014
+probe shfl_tput warps=32 cycles=8314 sm_cycles_per_shfl=1.015
+probe exitdrain stores=0 threads=128 spacing_cycles=436
+probe exitdrain stores=1 threads=128 spacing_cycles=517
+probe exitdrain stores=2 threads=128 spacing_cycles=586
+probe exitdrain stores=8 threads=128 spacing_cycles=1088
+probe exitdrain stores=0 threads=512 spacing_cycles=456
+probe exitdrain stores=1 threads=512 spacing_cycles=602
+probe exitdrain stores=0 threads=1024 spacing_cycles=567
+probe exitdrain stores=1 threads=1024 spacing_cycles=1157
+probe ctarate threads=128 spin=0 ctas=8448 ns_per_cta=0.606
+probe ctarate threads=128 spin=2000 ctas=8448 ns_per_cta=1.053
+probe ctarate threads=512 spin=0 ctas=8448 ns_per_cta=0.606
+probe ctarate threads=512 spin=2000 ctas=8448 ns_per_cta=3.289
+probe ctarate threads=1024 spin=0 ctas=8448 ns_per_cta=1.159
+probe ctarate threads=1024 spin=2000 ctas=8448 ns_per_cta=5.501
