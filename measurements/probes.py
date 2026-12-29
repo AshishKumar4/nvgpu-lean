@@ -9,6 +9,8 @@ names others (comma-separated):
 - ctagap: a CTA slot's turnover on its SM (a start less the latest end before it), by CTA size and work.
 - ldsdep: shared loads' latency under load, one CTA of 1 to 32 warps of dependent LDS.32 or LDS.128 chains.
 - loadlat: a global load's latency distribution under a streaming grid's load (PROBE_PER_SM CTAs of 512 threads an SM).
+- rowbar: a row-wise kernel's shape (512-thread CTAs, a 16-byte load a thread, a warp reduction, a barrier, a store):
+  its CTAs' warps' load spread and the barrier's release past the CTA's start.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
   loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
   a bank shows as a tail).
@@ -438,6 +440,34 @@ DE:
 DDONE:
   ret;
 }
+.visible .entry rowbar(.param .u64 src, .param .u64 dst, .param .u64 out) {
+  .reg .b32 %rt, %rc, %lane, %w, %x<4>, %y; .reg .b64 %a, %b, %o, %off, %c0, %c1, %c2; .reg .pred %z;
+  .shared .align 4 .b32 part[16];
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x; and.b32 %lane, %rt, 31; shr.u32 %w, %rt, 5;
+  mov.u64 %c0, %clock64;
+  mul.wide.u32 %off, %rc, 8192; cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a;
+  ld.param.u64 %a, [src]; add.u64 %a, %a, %off;
+  ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
+  add.u32 %y, %x0, %x1; add.u32 %y, %y, %x2; add.u32 %y, %y, %x3;
+  shfl.sync.bfly.b32 %x0, %y, 16, 31, -1; add.u32 %y, %y, %x0;
+  shfl.sync.bfly.b32 %x0, %y, 8, 31, -1; add.u32 %y, %y, %x0;
+  mov.u64 %c1, %clock64;
+  setp.ne.u32 %z, %lane, 0;
+  shl.b32 %x3, %w, 2; mov.u32 %x2, part; add.u32 %x3, %x3, %x2;
+  @!%z st.shared.u32 [%x3], %y;
+  bar.sync 0;
+  ld.shared.u32 %x1, [part];
+  mov.u64 %c2, %clock64;
+  add.u32 %x0, %x0, %x1;
+  ld.param.u64 %b, [dst]; add.u64 %b, %b, %off;
+  st.global.v4.u32 [%b], {%x0, %x1, %x2, %x3};
+  @%z bra RDONE;
+  ld.param.u64 %o, [out];
+  mad.lo.u32 %x2, %rc, 16, %w; mul.wide.u32 %off, %x2, 24; add.u64 %o, %o, %off;
+  st.global.u64 [%o], %c0; st.global.u64 [%o+8], %c1; st.global.u64 [%o+16], %c2;
+RDONE:
+  ret;
+}
 .visible .entry chase(.param .u64 buf, .param .u64 out, .param .u32 steps) {
   .reg .b64 %p, %o, %i, %a, %t, %w; .reg .b32 %k, %n; .reg .pred %q;
   ld.param.u64 %p, [buf]; ld.param.u64 %o, [out]; ld.param.u32 %n, [steps];
@@ -599,6 +629,24 @@ if want('loadlat'):
     q = lambda x: lat[min(len(lat) - 1, int(x * len(lat)))]
     print(f"probe loadlat ctas={n} iters={min(iters, 64)} p10={q(.1)} p50={q(.5)} p90={q(.9)} p99={q(.99)} "
           f"mean={sum(lat) / len(lat):.0f} n={len(lat)}")
+
+if want('rowbar'):
+    # A row-wise kernel's shape (a Rime RMS norm forward's): CTAs of 512 threads, each thread one 16-byte load of its
+    # CTA's 8 KiB row, a warp reduction, a CTA barrier and one 16-byte store, PROBE_PER_SM CTAs an SM (24) of 4
+    # resident; each warp's SM clock at its start, its load's use and the barrier's release. The spread of a CTA's
+    # warps' loads (the last less the first), its barrier's release past its first warp's start, and the kernel's span.
+    per = int(os.environ.get("PROBE_PER_SM", "24")); n = sms * per
+    src = alloc(n * 8192); dst = alloc(n * 8192); out = alloc(24 * 16 * n)
+    ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 8192)), "memset")
+    f = fn("rowbar"); launch(f, n, 512, 0, src, dst, out)
+    h = get(out, 3 * 16 * n); spread, life, starts, ends = [], [], [], []
+    for c in range(n):
+        w = [(h[3 * (16 * c + i)], h[3 * (16 * c + i) + 1], h[3 * (16 * c + i) + 2]) for i in range(16)]
+        spread.append(max(x[1] for x in w) - min(x[1] for x in w)); life.append(max(x[2] for x in w) - min(x[0] for x in w))
+    spread.sort(); life.sort()
+    pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
+    print(f"probe rowbar ctas={n} spread_p50={pc(spread, .5)} spread_p90={pc(spread, .9)} life_p10={pc(life, .1)} "
+          f"life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
 
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
