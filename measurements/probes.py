@@ -7,6 +7,8 @@ names others (comma-separated):
 - ctarate: the GPU's CTA dispatch, PROBE_PER_SM CTAs an SM (64), each thread 0 stamping the global timer at its start
   and every warp spinning PROBE_SPINS cycles (0 and 2000): the starts' rate past the first quarter, by CTA size.
 - ctagap: a CTA slot's turnover on its SM (a start less the latest end before it), by CTA size and work.
+- ldsdep: shared loads' latency under load, one CTA of 1 to 32 warps of dependent LDS.32 or LDS.128 chains.
+- loadlat: a global load's latency distribution under a streaming grid's load (PROBE_PER_SM CTAs of 512 threads an SM).
 - chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
   loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
   a bank shows as a tail).
@@ -368,6 +370,74 @@ GE:
 GDONE:
   ret;
 }
+.visible .entry loadlat(.param .u64 buf, .param .u64 out, .param .u32 iters, .param .u64 stride) {
+  .reg .b32 %rt, %lane, %k, %n, %acc, %w, %nw; .reg .b64 %a, %s, %o, %off, %c0, %c1, %d, %gt; .reg .pred %z, %more;
+  .reg .b32 %x<4>;
+  mov.u32 %rt, %tid.x; and.b32 %lane, %rt, 31;
+  mov.u32 %w, %ctaid.x; mov.u32 %nw, %ntid.x; shr.u32 %nw, %nw, 5;
+  mad.lo.u32 %w, %w, %nw, 0; shr.u32 %k, %rt, 5; add.u32 %w, %w, %k;
+  ld.param.u32 %n, [iters]; ld.param.u64 %s, [stride];
+  mov.u32 %k, %ctaid.x; mov.u32 %nw, %ntid.x; mad.lo.u32 %k, %k, %nw, %rt;
+  mul.wide.u32 %off, %k, 16; ld.param.u64 %a, [buf]; add.u64 %a, %a, %off;
+  mul.wide.u32 %off, %w, 8; mul.lo.u64 %off, %off, 64; ld.param.u64 %o, [out]; add.u64 %o, %o, %off;
+  mov.u32 %acc, 0; mov.u32 %k, 0;
+LL:
+  setp.lt.u32 %more, %k, %n;
+  @!%more bra LE;
+  mov.u64 %c0, %clock64;
+  ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
+  add.u32 %acc, %acc, %x0; add.u32 %acc, %acc, %x3;
+  mov.u64 %c1, %clock64;
+  setp.ne.u32 %z, %lane, 0;
+  sub.u64 %d, %c1, %c0;
+  @!%z st.global.u64 [%o], %d;
+  add.u64 %o, %o, 8; add.u64 %a, %a, %s; add.u32 %k, %k, 1;
+  bra LL;
+LE:
+  setp.eq.u32 %z, %acc, 12345;
+  @%z st.global.u32 [%a], %acc;
+  ret;
+}
+.visible .entry ldsdep(.param .u64 out, .param .u32 steps, .param .u32 wide) {
+  .shared .align 16 .b32 sm[4096];
+  .reg .b32 %rt, %nt, %i, %n, %p, %v, %q, %wd, %lane, %b, %ad, %acc, %x<4>; .reg .b64 %c0, %c1, %d, %o, %off; .reg .pred %z, %more, %isw;
+  mov.u32 %rt, %tid.x; mov.u32 %nt, %ntid.x; ld.param.u32 %n, [steps]; ld.param.u32 %wd, [wide];
+  mov.u32 %b, sm;
+  setp.ne.u32 %isw, %wd, 0;
+  mov.u32 %i, %rt;
+FILL:
+  setp.lt.u32 %more, %i, 4096;
+  @!%more bra FDONE;
+  add.u32 %v, %i, 128; and.b32 %v, %v, 4095; shl.b32 %v, %v, 2;
+  shl.b32 %q, %i, 2; add.u32 %ad, %b, %q; st.shared.u32 [%ad], %v;
+  add.u32 %i, %i, %nt;
+  bra FILL;
+FDONE:
+  bar.sync 0;
+  and.b32 %lane, %rt, 31;
+  shl.b32 %p, %lane, 4;
+  @!%isw shl.b32 %p, %lane, 2;
+  mov.u32 %i, 0; mov.u32 %acc, 0; mov.u32 %x1, 0; mov.u32 %x2, 0; mov.u32 %x3, 0;
+  mov.u64 %c0, %clock64;
+DL:
+  setp.lt.u32 %more, %i, %n;
+  @!%more bra DE;
+  add.u32 %ad, %b, %p;
+  @%isw ld.shared.v4.u32 {%x0, %x1, %x2, %x3}, [%ad];
+  @!%isw ld.shared.u32 %x0, [%ad];
+  mov.u32 %p, %x0; add.u32 %acc, %acc, %x1; xor.b32 %acc, %acc, %x2; add.u32 %acc, %acc, %x3;
+  add.u32 %i, %i, 1;
+  bra DL;
+DE:
+  mov.u64 %c1, %clock64;
+  setp.ne.u32 %z, %lane, 0;
+  @%z bra DDONE;
+  shr.u32 %q, %rt, 5;
+  ld.param.u64 %o, [out]; mul.wide.u32 %off, %q, 16; add.u64 %o, %o, %off;
+  sub.u64 %d, %c1, %c0; st.global.u64 [%o], %d; add.u32 %p, %p, %acc; st.global.u32 [%o+8], %p;
+DDONE:
+  ret;
+}
 .visible .entry chase(.param .u64 buf, .param .u64 out, .param .u32 steps) {
   .reg .b64 %p, %o, %i, %a, %t, %w; .reg .b32 %k, %n; .reg .pred %q;
   ld.param.u64 %p, [buf]; ld.param.u64 %o, [out]; ld.param.u32 %n, [steps];
@@ -503,6 +573,32 @@ if want('ctagap'):
             pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else -1
             print(f"probe ctagap threads={threads} iters={iters} life_p50={pc(lives, .5)} gap_p10={pc(gaps, .1)} "
                   f"gap_p50={pc(gaps, .5)} gap_p90={pc(gaps, .9)} n={len(gaps)}")
+
+if want('ldsdep'):
+    # Shared memory's latency under load: one CTA of W warps, each a dependent chain of conflict-free shared loads (each
+    # lane's next address the value it loaded), LDS.32 and LDS.128; cycles a load of the slowest warp.
+    f = fn("ldsdep"); out = alloc(16 * 32); steps = 256
+    for wide in (0, 1):
+        for w in (1, 4, 8, 16, 32):
+            runs = []
+            for _ in range(max(REPS, 1)):
+                launch(f, 1, 32 * w, 0, out, steps, wide); runs.append(max(get(out, 2 * w)[0::2]))
+            print(f"probe ldsdep bytes={16 if wide else 4} warps={w} cycles_per_load={statistics.median(runs) / steps:.2f}")
+
+if want('loadlat'):
+    # A global load's latency under a stream's load: PROBE_PER_SM CTAs of 512 threads an SM (16), each thread ITERS
+    # 16-byte loads striding the grid's span over 512 MiB, each timed by its warp's clock reads around it and its use;
+    # the latencies' percentiles and the stream's bytes a cycle.
+    per = int(os.environ.get("PROBE_PER_SM", "16")); threads = 512; n = sms * per; tot = n * threads
+    span = tot * 16; iters = max(1, (512 << 20) // span); warps = n * threads // 32
+    big = alloc(span * iters); out = alloc(8 * 64 * warps)
+    ck(cu.cuMemsetD8_v2(big, 1, ctypes.c_size_t(span * iters)), "memset")
+    ck(cu.cuMemsetD8_v2(out, 0, ctypes.c_size_t(8 * 64 * warps)), "memset")
+    f = fn("loadlat"); launch(f, n, threads, 0, big, out, min(iters, 64), ctypes.c_uint64(span))
+    h = get(out, 64 * warps); lat = sorted(v for wi in range(warps) for v in h[64 * wi: 64 * wi + min(iters, 64)][1:])
+    q = lambda x: lat[min(len(lat) - 1, int(x * len(lat)))]
+    print(f"probe loadlat ctas={n} iters={min(iters, 64)} p10={q(.1)} p50={q(.5)} p90={q(.9)} p99={q(.99)} "
+          f"mean={sum(lat) / len(lat):.0f} n={len(lat)}")
 
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
