@@ -45,6 +45,10 @@ struct Config {
   // A write-back waits there while reads go first; the channel drains it once it holds that many (down to half), or
   // when no read waits.
   u64 writeBuffer = 0;
+  // What-ifs, 0 changing nothing: the order a channel serves its queued reads in (`dramOrder`: 0 one SM's at a time in
+  // turn, 1 as they arrived, 2 a read to an open row first, the oldest the first of those), and with 2 how long a read
+  // may wait behind later ones before it goes first (`rowHitCap`, cycles; 0 no bound).
+  u64 dramOrder = 0, rowHitCap = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -70,6 +74,8 @@ struct Config {
     if (j.has("dirtyLines")) dirtyLines = j["dirtyLines"].num();
     if (j.has("writeMissBytes")) writeMissBytes = j["writeMissBytes"].num();
     if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
+    if (j.has("dramOrder")) dramOrder = j["dramOrder"].num();
+    if (j.has("rowHitCap")) rowHitCap = j["rowHitCap"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);

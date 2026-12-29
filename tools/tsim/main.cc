@@ -117,6 +117,12 @@ int main(int argc, char** argv) {
           fprintf(stderr, "tsim: DRAM reads %llu, cycles each: queued %.0f, on the channel %.0f, bank %.0f, then %.0f\n",
                   (unsigned long long)e.l2->reads, (double)e.l2->readQueued / e.l2->reads, (double)e.l2->readOnChan / e.l2->reads,
                   (double)e.l2->readBank / e.l2->reads, (double)e.l2->readFixed / e.l2->reads);
+        if (e.l2 && !e.l2->readLat.empty()) {
+          std::vector<uint32_t> v = e.l2->readLat;
+          std::sort(v.begin(), v.end());
+          auto q = [&](double x) { return v[std::min(v.size() - 1, (size_t)(x * v.size()))]; };
+          fprintf(stderr, "tsim: DRAM read cycles, queued to filled: p10 %u, p50 %u, p90 %u, p99 %u\n", q(.1), q(.5), q(.9), q(.99));
+        }
         // The issue mix: warp instructions by form (opcode and modifiers), the most issued first.
         std::map<std::string, unsigned long long> byForm;
         unsigned long long all = 0;

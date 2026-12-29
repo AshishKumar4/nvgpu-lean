@@ -4,6 +4,7 @@
 #pragma once
 #include <deque>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -57,6 +58,10 @@ struct L2Mem {
   std::unordered_map<u64, u64> dramOf;  // (slice, line) -> dram read
   std::map<std::pair<u64, u64>, std::deque<u64>> chanQ;  // (channel, sm) -> reads
   std::vector<std::deque<u64>> chanTurn;
+  // Under Config::dramOrder: per channel, its queued reads in arrival order.
+  std::vector<std::deque<u64>> chanFifo;
+  // Every DRAM read's cycles from its queueing to its line's fill (the profile's percentiles).
+  std::vector<uint32_t> readLat;
   std::vector<bool> chanArmed;
   std::vector<u64> bankFree;
   std::vector<std::pair<u64, u64>> bankRow;
@@ -282,11 +287,37 @@ struct L2Mem {
     u64 ch = channelOf(line);
     if (chanTurn.size() <= ch) chanTurn.resize(ch + 1);
     if (chanArmed.size() <= ch) chanArmed.resize(ch + 1, false);
-    auto& q = chanQ[{ch, sm}];
-    if (q.empty()) chanTurn[ch].push_back(sm);
-    q.push_back(id);
+    if (c.dramOrder != 0) {
+      if (chanFifo.size() <= ch) chanFifo.resize(std::max<u64>(ch + 1, c.channels));
+      chanFifo[ch].push_back(id);
+    } else {
+      auto& q = chanQ[{ch, sm}];
+      if (q.empty()) chanTurn[ch].push_back(sm);
+      q.push_back(id);
+    }
     dramOf[pairKey(s, line)] = id;
     armChan(ch, t);
+  }
+
+  // Whether line's bank on channel ch holds its row open (dramOrder 2's row hit).
+  bool rowOpen(u64 ch, u64 line) const {
+    if (c.dramBanks == 0) return false;
+    u64 grp = (line >> c.chanShift) / c.channels;
+    u64 i = ch * c.dramBanks + spread(grp, c.dramBanks);
+    return i < bankRow.size() && bankRow[i].first == grp + 1;
+  }
+
+  // dramOrder's next read on channel ch: its id, taken from the channel's queue; none when it holds none.
+  std::optional<u64> nextOrdered(u64 t, u64 ch) {
+    if (ch >= chanFifo.size() || chanFifo[ch].empty()) return std::nullopt;
+    auto& q = chanFifo[ch];
+    size_t pick = 0;
+    if (c.dramOrder == 2 && !(c.rowHitCap != 0 && t - std::min(t, dram[q[0]].queued) >= c.rowHitCap))
+      for (size_t k = 0; k < q.size() && k < 64; ++k)
+        if (rowOpen(ch, dram[q[k]].line)) { pick = k; break; }
+    u64 id = q[pick];
+    q.erase(q.begin() + pick);
+    return id;
   }
 
   void chanStage(u64 t, u64 ch) {
@@ -294,7 +325,8 @@ struct L2Mem {
     u64 ci = chanBase() + ch;
     auto freeIn = [&]() { return (u64)(ports[ci].free / std::max<u64>(c.channel.units, 1)); };
     if (freeIn() > t) { armChan(ch, freeIn()); return; }
-    bool reads = ch < chanTurn.size() && !chanTurn[ch].empty();
+    bool reads = c.dramOrder != 0 ? ch < chanFifo.size() && !chanFifo[ch].empty()
+                                  : ch < chanTurn.size() && !chanTurn[ch].empty();
     if (ch < writeQ.size() && !writeQ[ch].empty()) {
       // The write buffer drains from full down to half, and whenever no read waits.
       auto& q = writeQ[ch];
@@ -308,24 +340,30 @@ struct L2Mem {
       }
     }
     if (!reads) return;
-    u64 sm = chanTurn[ch].front();
-    chanTurn[ch].pop_front();
-    auto it = chanQ.find({ch, sm});
-    if (it == chanQ.end() || it->second.empty()) {
-      // The SM's queue was empty: its turn is dropped.
-      if (ch < writeQ.size() && !writeQ[ch].empty()) armChan(ch, t + 1);
-      return;
+    u64 id;
+    if (c.dramOrder != 0) {
+      id = *nextOrdered(t, ch);
+    } else {
+      u64 sm = chanTurn[ch].front();
+      chanTurn[ch].pop_front();
+      auto it = chanQ.find({ch, sm});
+      if (it == chanQ.end() || it->second.empty()) {
+        // The SM's queue was empty: its turn is dropped.
+        if (ch < writeQ.size() && !writeQ[ch].empty()) armChan(ch, t + 1);
+        return;
+      }
+      id = it->second.front();
+      it->second.pop_front();
+      if (!it->second.empty()) chanTurn[ch].push_back(sm);
+      else chanQ.erase(it);
     }
-    u64 id = it->second.front();
-    it->second.pop_front();
-    if (!it->second.empty()) chanTurn[ch].push_back(sm);
-    else chanQ.erase(it);
     DramRead d = std::move(dram[id]);
     u64 cLast = takeChan(ch, t, popcount(d.mask) * c.sectorBytes, false).second;
     u64 wait = bankAccess(ch, d.line, t, c.bankCycles);
     u64 fill = std::max(d.after, cLast + wait + c.dramExtra);
     readQueued += t - std::min(t, d.queued); readOnChan += cLast - std::min(cLast, t); readBank += wait;
     readFixed += fill - (cLast + wait); reads += 1;
+    readLat.push_back((uint32_t)std::min<u64>(fill - std::min(fill, d.queued), 0xffffffffu));
     auto& f = l2Fill[d.slice];
     auto fe = f.find(d.line);
     u64 m = fe != f.end() ? fe->second.first : d.mask;
@@ -336,7 +374,8 @@ struct L2Mem {
     e.kind = L2Ev::filled; e.id = d.slice; e.line = d.line; e.ready = fill;
     push(fill, e);
     for (auto& [ready, ev] : d.waiters) push(std::max(ready, fill), ev);
-    if (!chanTurn[ch].empty() || (ch < writeQ.size() && !writeQ[ch].empty())) armChan(ch, std::max(t, freeIn()));
+    bool more = c.dramOrder != 0 ? !chanFifo[ch].empty() : !chanTurn[ch].empty();
+    if (more || (ch < writeQ.size() && !writeQ[ch].empty())) armChan(ch, std::max(t, freeIn()));
   }
 
   void dropCopies(const LineReq& x) {
