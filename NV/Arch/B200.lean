@@ -398,7 +398,7 @@ def b300 : Params := { b200 with
     -- probes.py's dram_chase: one thread's loads over a random cycle of 512 MiB, median 946 cycles; past it by 185 at
     -- p95 and 505 at p99, 5.7% of loads by more than 150 and 3.3% by more than 300. A bank refreshing for 590 cycles
     -- (290 ns) once each 3.9 µs (HBM3's refresh interval, JEDEC JESD238) delays a load (590 - d) / 7920 of the
-    -- time by more than d: 5.5%, 3.7%, 5.1% and 1.1% at those four.
+    -- time by more than d: 5.1%, 1.1%, 5.5% and 3.7% at those four.
     dramRefreshIntervalPs := inferred 3900000 "meas" "measurements/b300/out/probes.txt:7"
       "the chase's tail; HBM3's 3.9 µs refresh interval fits it"
     dramRefreshBankPs := inferred 290000 "meas" "measurements/b300/out/probes.txt:7"
