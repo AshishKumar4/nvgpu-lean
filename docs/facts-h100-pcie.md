@@ -395,6 +395,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `launch.kernelGapPdlPs` | 512000 | measured (H200) | engine | `meas-h200`  |  |
 | `launch.ctaDispatchCycles` | 1 (first wave), 2 (after) | inferred | engine | `nvidia-forum-337324` post 2 (NVIDIA staff, 2026-05-29) |  |
 | `launch.gpcLaunchCycles` | 3880 | inferred | engine | `meas-h100`  |  |
+| `launch.ctaRelaunchCycles` | 250 | inferred | engine | `meas` measurements/h100-sxm5/out/probes-ctagap.txt:3-11 | the gaps' medians less the model's: 179, 503 and 225 at 128, 512 and 1024 threads |
 
 ## Links between GPUs (a mesh's collectives)
 

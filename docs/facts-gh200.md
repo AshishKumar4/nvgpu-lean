@@ -395,6 +395,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `launch.kernelGapPdlPs` | 512000 | measured | engine | `meas-h200`  |  |
 | `launch.ctaDispatchCycles` | 1 (first wave), 2 (after) | inferred | engine | `nvidia-forum-337324` post 2 (NVIDIA staff, 2026-05-29) |  |
 | `launch.gpcLaunchCycles` | 2775 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `launch.ctaRelaunchCycles` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
 
 ## Links between GPUs (a mesh's collectives)
 
