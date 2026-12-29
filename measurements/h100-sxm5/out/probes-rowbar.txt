@@ -1,0 +1,6 @@
+# measurements/probes.py (rowbar at PROBE_PER_SM=24 and 221, ctagap at 24) on a Modal NVIDIA H100 80GB HBM3, driver 620.70.10, SM clock 1980 MHz (nvidia-smi, unlocked), 2026-12-29
+probe rowbar ctas=3168 spread_p50=1813 spread_p90=3905 life_p10=1486 life_p50=2885 life_p90=5744
+probe rowbar ctas=29172 spread_p50=2939 spread_p90=4239 life_p10=3690 life_p50=5001 life_p90=6339
+probe ctagap threads=128 iters=200 life_p50=12461 gap_p10=158 gap_p50=519 gap_p90=1053 n=1058
+probe ctagap threads=512 iters=200 life_p50=12239 gap_p10=373 gap_p50=610 gap_p90=2913 n=2378
+probe ctagap threads=1024 iters=200 life_p50=12604 gap_p10=147 gap_p50=384 gap_p90=472 n=2392
