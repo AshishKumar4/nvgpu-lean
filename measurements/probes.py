@@ -440,8 +440,8 @@ DE:
 DDONE:
   ret;
 }
-.visible .entry rowbar(.param .u64 src, .param .u64 dst, .param .u64 out) {
-  .reg .b32 %rt, %rc, %lane, %w, %x<4>, %y; .reg .b64 %a, %b, %o, %off, %c0, %c1, %c2; .reg .pred %z;
+.visible .entry rowbar(.param .u64 src, .param .u64 dst, .param .u64 out, .param .u32 nostore) {
+  .reg .b32 %rt, %rc, %lane, %w, %x<4>, %y, %ns, %sm; .reg .b64 %a, %b, %o, %off, %c0, %c1, %c2, %v; .reg .pred %z, %skip;
   .shared .align 4 .b32 part[16];
   mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x; and.b32 %lane, %rt, 31; shr.u32 %w, %rt, 5;
   mov.u64 %c0, %clock64;
@@ -460,11 +460,13 @@ DDONE:
   mov.u64 %c2, %clock64;
   add.u32 %x0, %x0, %x1;
   ld.param.u64 %b, [dst]; add.u64 %b, %b, %off;
-  st.global.v4.u32 [%b], {%x0, %x1, %x2, %x3};
+  ld.param.u32 %ns, [nostore]; setp.ne.u32 %skip, %ns, 0;
+  @!%skip st.global.v4.u32 [%b], {%x0, %x1, %x2, %x3};
   @%z bra RDONE;
   ld.param.u64 %o, [out];
-  mad.lo.u32 %x2, %rc, 16, %w; mul.wide.u32 %off, %x2, 24; add.u64 %o, %o, %off;
+  mad.lo.u32 %x2, %rc, 16, %w; mul.wide.u32 %off, %x2, 32; add.u64 %o, %o, %off;
   st.global.u64 [%o], %c0; st.global.u64 [%o+8], %c1; st.global.u64 [%o+16], %c2;
+  mov.u32 %sm, %smid; cvt.u64.u32 %v, %sm; st.global.u64 [%o+24], %v;
 RDONE:
   ret;
 }
@@ -632,21 +634,28 @@ if want('loadlat'):
 
 if want('rowbar'):
     # A row-wise kernel's shape (a Rime RMS norm forward's): CTAs of 512 threads, each thread one 16-byte load of its
-    # CTA's 8 KiB row, a warp reduction, a CTA barrier and one 16-byte store, PROBE_PER_SM CTAs an SM (24) of 4
-    # resident; each warp's SM clock at its start, its load's use and the barrier's release. The spread of a CTA's
-    # warps' loads (the last less the first), its barrier's release past its first warp's start, and the kernel's span.
+    # CTA's 8 KiB row, a warp reduction, a CTA barrier and one 16-byte store (none with nostore), PROBE_PER_SM CTAs an
+    # SM (24) of 4 resident; each warp's SM clock at its start, its load's use and the barrier's release, and its SM.
+    # The spread of a CTA's warps' loads (the last less the first), its life (the barrier's release past its first
+    # warp's start), and each SM's period (its CTAs' starts' span over its slots' turns) less the life: the store,
+    # the exit and the relaunch.
     per = int(os.environ.get("PROBE_PER_SM", "24")); n = sms * per
-    src = alloc(n * 8192); dst = alloc(n * 8192); out = alloc(24 * 16 * n)
+    src = alloc(n * 8192); dst = alloc(n * 8192); out = alloc(32 * 16 * n)
     ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 8192)), "memset")
-    f = fn("rowbar"); launch(f, n, 512, 0, src, dst, out)
-    h = get(out, 3 * 16 * n); spread, life, starts, ends = [], [], [], []
-    for c in range(n):
-        w = [(h[3 * (16 * c + i)], h[3 * (16 * c + i) + 1], h[3 * (16 * c + i) + 2]) for i in range(16)]
-        spread.append(max(x[1] for x in w) - min(x[1] for x in w)); life.append(max(x[2] for x in w) - min(x[0] for x in w))
-    spread.sort(); life.sort()
-    pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
-    print(f"probe rowbar ctas={n} spread_p50={pc(spread, .5)} spread_p90={pc(spread, .9)} life_p10={pc(life, .1)} "
-          f"life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
+    f = fn("rowbar"); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
+    for nostore in (0, 1):
+        launch(f, n, 512, 0, src, dst, out, nostore)
+        h = get(out, 4 * 16 * n); spread, life, by = [], [], {}
+        for c in range(n):
+            w = [h[4 * (16 * c + i): 4 * (16 * c + i) + 4] for i in range(16)]
+            s0 = min(x[0] for x in w); s2 = max(x[2] for x in w)
+            spread.append(max(x[1] for x in w) - min(x[1] for x in w)); life.append(s2 - s0)
+            by.setdefault(w[0][3], []).append(s0)
+        periods = sorted((max(v) - min(v)) * 4 / max(1, len(v) - 4) for v in by.values() if len(v) > 8)
+        spread.sort(); life.sort()
+        print(f"probe rowbar store={1 - nostore} ctas={n} spread_p50={pc(spread, .5)} spread_p90={pc(spread, .9)} "
+              f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)} period_p50={pc(periods, .5):.0f} "
+              f"after_life={pc(periods, .5) - pc(life, .5):.0f}")
 
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
