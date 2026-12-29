@@ -198,6 +198,11 @@ structure MemoryParams where
   /-- Picoseconds a read holds its bank (its row's activation, the transfer and the precharge: the row
   cycle). -/
   dramBankPs : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  /-- A DRAM bank's refresh, every `dramRefreshIntervalPs`, the banks' refreshes spread evenly over the interval: a
+  read to a bank refreshing waits `dramRefreshBankPs` at most, and finds its row closed after (a load's latency tail,
+  measurements/probes.py's dram_chase). 0: no such wait (refresh only `dramRefreshPermille`'s share of the rate). -/
+  dramRefreshIntervalPs : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
+  dramRefreshBankPs : Fact Nat := { value := 0, kind := .inferred, source := { ref := "", loc := "" } }
   /-- Cycles an atomic or reduction spends in its L2 slice's atomic unit beyond a hit, before
   its answer leaves (`L2.atomStage`); 0 where the unit answers with the hit's latency. -/
   l2AtomicCycles : Fact Nat :=

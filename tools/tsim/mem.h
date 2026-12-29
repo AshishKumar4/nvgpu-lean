@@ -35,6 +35,8 @@ struct Config {
   u64 chanShift = 2;
   // Cycles more a DRAM read whose row is closed takes than one whose row is open (0: none; a recording before it: 0).
   u64 rowMiss = 0;
+  // MemParams.dramRefreshIntervalPs, dramRefreshBankPs as cycles (0: none; a recording before them: none).
+  u64 refreshInterval = 0, refreshCycles = 0;
   // What-ifs, 0 (and a recording's absent field) changing nothing: the dirty lines a slice keeps before writing its
   // oldest back (`dirtyLines`), and the slice's bytes, at its read rate, a written sector the slice lacks takes beyond
   // its write (`writeMissBytes`).
@@ -60,6 +62,8 @@ struct Config {
     if (j.has("subStoreBytes")) subStoreBytes = j["subStoreBytes"].num();
     if (j.has("chanShift")) chanShift = j["chanShift"].num();
     if (j.has("rowMiss")) rowMiss = j["rowMiss"].num();
+    if (j.has("refreshInterval")) refreshInterval = j["refreshInterval"].num();
+    if (j.has("refreshCycles")) refreshCycles = j["refreshCycles"].num();
     if (j.has("dirtyLines")) dirtyLines = j["dirtyLines"].num();
     if (j.has("writeMissBytes")) writeMissBytes = j["writeMissBytes"].num();
     if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
