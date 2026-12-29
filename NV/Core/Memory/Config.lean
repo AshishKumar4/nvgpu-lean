@@ -133,6 +133,10 @@ structure Config where
   pairOut : Nat := 0
   pairBack : Nat := 0
   smemAtomInterval : Nat
+  /-- A 16-byte-a-lane shared load's extra data-stage cycles and answer latency (`MemParams.smemWideLoadCycles`,
+  `smemWideLoadLatency`). -/
+  wideLoadCycles : Nat := 0
+  wideLoadLatency : Nat := 0
   /-- `tcgen05.ld`/`st` to their data (`TensorParams.tmemLatency`). -/
   tmemLatency : Nat := 0
   /-- A warpgroup MMA's operand reads take the data stage at this many per mille of a cycle a
@@ -251,6 +255,8 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     pairOut := p.tensor.pairRoundTrip.value / 2
     pairBack := p.tensor.pairRoundTrip.value - p.tensor.pairRoundTrip.value / 2
     smemAtomInterval := m.smemAtomicInterval.value
+    wideLoadCycles := m.smemWideLoadCycles.value
+    wideLoadLatency := m.smemWideLoadLatency.value
     tmemLatency := p.tensor.tmemLatency.value
     wgmmaOperandData := p.tensor.wgmmaOperandDataPermille.value
     tryWaitLimit := p.sync.tryWaitLimit.value

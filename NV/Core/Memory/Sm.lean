@@ -932,12 +932,15 @@ private def tagStage (m : SmMem) (t id : Nat) (g : LineAccess) (snapshot : Store
     return m.sendLine t id g 0
   | .mbar _ => throw "an mbarrier object lives in shared memory (PTX ISA 9.5 §9.7.15.16.1)"
 
+/-- A shared load of 16 bytes a lane (`Config.wideLoadCycles`). -/
+private def wideLoad (r : Req) : Bool := r.op == .ld && r.bytes ≥ 16
+
 /-- The data port's wavefronts for `lanes` of `r`, the cycles they take, and the bank conflicts. -/
 private def bankCost (c : Config) (r : Req) (lanes : Array Nat) : Nat × Nat × Nat :=
   let addrs := (List.range r.addrs.size).toArray.map fun l => if lanes.contains l then r.addrs[l]! else none
   let (w, ideal) := wavefronts c.banks c.bankBytes r.bytes addrs
   let per := match r.op with | .atom .. | .red .. | .mbar _ => c.smemAtomInterval | _ => c.wavefrontCycles
-  (w, w * per, w - ideal)
+  (w, w * per + (if wideLoad r then c.wideLoadCycles else 0), w - ideal)
 
 private def countBank (m : SmMem) (w conflicts : Nat) : SmMem :=
   { m with counters := { m.counters with sharedWavefronts := m.counters.sharedWavefronts + w,
@@ -1011,7 +1014,7 @@ private def bankStage (m : SmMem) (t id cta : Nat) (lanes : Array Nat) (key : Ke
         let m := { m with held := m.held.insert k ((m.held.getD k #[]).push { req := id, cta, lanes, key, r, deadline }) }
         return if first then m.push deadline (.tryWaitEnd cta a.toNat id deadline) else m
   let (m, _) ← (m.countBank w conflicts).performShared t cta id key r lanes
-  return (m.passed id).complete id (last + c.backShared)
+  return (m.passed id).complete id (last + c.backShared + (if wideLoad r then c.wideLoadLatency else 0))
 
 /-- A held `try_wait` reaching its limit: its data-port event runs again, and answers. -/
 private def tryWaitEnd (m : SmMem) (t cta addr id deadline : Nat) : SmMem :=

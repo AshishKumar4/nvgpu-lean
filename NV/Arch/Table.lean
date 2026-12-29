@@ -126,7 +126,7 @@ def sections (p : Params) : List (String × List Row) :=
     dramBusBits, dramClockMHz, dramBytesPerSec, dramStreamBytesPerSec, dramChannels, mioQueueDepth,
     lsuInterval, addressInterval, storeRegCycles, subLoadBytesPerKCycle, subStoreBytesPerKCycle, l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs,
     l1StoreInvalidates, l2Ways, l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, xbarBytesPerCycle, gpcLinkBytesPerCycle, tpcLinkBytesPerCycle, xbarWriteBytesPerCycle, xbarRedBytesPerCycle, l2RedF32BytesPerSec,
-    dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle, smemAtomicInterval,
+    dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle, smemAtomicInterval, smemWideLoadCycles, smemWideLoadLatency,
     l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs, dramRefreshIntervalPs, dramRefreshBankPs, l2AtomicCycles, dramLatencyRefMHz⟩ := mem
   let ⟨fmaPerCycle16, fmaPerCycle8, fmaPerCycleTF32, fmaPerCycleF64, wgmmaLatency, wgmmaLatencyRS,
     mmaSyncLatency, wgmmaOperandDataPermille, wgmmaIssueSharePermille, wgmmaQueueCycles, wgmmaWaitCycles,
@@ -209,6 +209,7 @@ def sections (p : Params) : List (String × List Row) :=
      row "mem.smemCarveoutsKB" smemCarveoutsKB showList,
      rowN "mem.l2FarBytesPerCycle" l2FarBytesPerCycle,
      rowN "mem.smemAtomicInterval" smemAtomicInterval,
+     rowN "mem.smemWideLoadCycles" smemWideLoadCycles, rowN "mem.smemWideLoadLatency" smemWideLoadLatency,
      row "mem.l2FarCopiesNear" l2FarCopiesNear toString,
      rowN "mem.l2ClockRefMHz" l2ClockRefMHz,
      rowN "mem.l2LatencyFixedPermille" l2LatencyFixedPermille,

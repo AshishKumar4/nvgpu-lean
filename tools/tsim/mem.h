@@ -27,7 +27,7 @@ struct Config {
   u64 smsps, sectorBytes, lineBytes, banks, bankBytes, mioDepth, lsuInterval, addressInterval, storeRegCycles,
       wavefrontCycles, l1Sets, l1Ways, l1Mshrs, l1TagSectors, front, backL1, backShared, dramExtra, codeDramReads,
       slices, partitions, l2Sets, l2Ways, channels, gpcs, tpcs, sliceRead, sliceWrite, xbarWriteBytes, xbarRed,
-      turnBytes, dramBanks, bankCycles, atomCycles, dsmemOut, dsmemBack, pairOut, pairBack, smemAtomInterval,
+      turnBytes, dramBanks, bankCycles, atomCycles, dsmemOut, dsmemBack, pairOut, pairBack, smemAtomInterval, wideLoadCycles = 0, wideLoadLatency = 0,
       tmemLatency, wgmmaOperandData, tryWaitLimit, tryWaitWake, lookahead;
   // A sub-partition's shared-memory data path, bytes a thousand cycles (0: none; a recording before it has none).
   u64 subLoadBytes = 0, subStoreBytes = 0;
@@ -62,6 +62,9 @@ struct Config {
     if (j.has("subStoreBytes")) subStoreBytes = j["subStoreBytes"].num();
     if (j.has("chanShift")) chanShift = j["chanShift"].num();
     if (j.has("rowMiss")) rowMiss = j["rowMiss"].num();
+    // MemParams.smemWideLoadCycles, smemWideLoadLatency (a recording before them: none).
+    if (j.has("wideLoadCycles")) wideLoadCycles = j["wideLoadCycles"].num();
+    if (j.has("wideLoadLatency")) wideLoadLatency = j["wideLoadLatency"].num();
     if (j.has("refreshInterval")) refreshInterval = j["refreshInterval"].num();
     if (j.has("refreshCycles")) refreshCycles = j["refreshCycles"].num();
     if (j.has("dirtyLines")) dirtyLines = j["dirtyLines"].num();

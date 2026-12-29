@@ -56,6 +56,12 @@ def h100 : Params := {
       "the chase's tail; HBM3's 1.95 µs refresh interval (above 85 °C) fits it"
     dramRefreshBankPs := inferred 230000 "meas" "measurements/h100-sxm5/out/probes.txt:7"
       "the chase's tail: 7.7% and 3.6% of loads past the median by more than 150 and 300 cycles"
+    -- probes.py's ldsdep on an H100 SXM: a warp's dependent LDS.128 chain 54.3 cycles a load against LDS.32's 47.3 (the
+    -- model's 47.1 and 46.1), and 16 and 32 warps' 80.5 and 160.8 (the model's 64.3 and 128.3).
+    smemWideLoadCycles := inferred 1 "meas" "measurements/h100-sxm5/out/probes-loaded.txt:7-11"
+      "LDS.128 at 16 and 32 warps: 80.5 and 160.8 cycles a load, five a warp's load"
+    smemWideLoadLatency := inferred 6 "meas" "measurements/h100-sxm5/out/probes-loaded.txt:2,7"
+      "one warp's LDS.128 chain 7 cycles a load past LDS.32's and the model's 1, one of them the data stage's"
     l2RedF32BytesPerSec := inferred 2886250000000 "meas-h200" ""
       "" (some "H200")
     smemLatency := onH200 smemLatency
