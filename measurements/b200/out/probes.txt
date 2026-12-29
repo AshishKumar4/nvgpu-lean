@@ -1,6 +1,7 @@
 # measurements/probes.py on a Modal B200, driver 620.70.10, SM clock 1965 MHz (nvidia-smi, unlocked), 2026-12-29
 probe shfl_bfly_latency_cycles=23.9
-probe exitdrain stores=0 threads=128 spacing_cycles=448
-probe exitdrain stores=1 threads=128 spacing_cycles=527
-probe exitdrain stores=2 threads=128 spacing_cycles=602
-probe exitdrain stores=8 threads=128 spacing_cycles=1040
+probe exitdrain stores=0 threads=128 spacing_cycles=449
+probe exitdrain stores=1 threads=128 spacing_cycles=529
+probe exitdrain stores=2 threads=128 spacing_cycles=601
+probe exitdrain stores=8 threads=128 spacing_cycles=1041
+probe dram_chase p10=582 p50=936 p90=1007 p95=1119 p99=1448 p99.9=1508 max=1807 over_med_150=0.0601 over_med_300=0.0356 n=19899

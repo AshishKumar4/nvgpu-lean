@@ -201,6 +201,14 @@ def b200 : Params := {
     -- `dram.cu`'s read, 167.7 µs a GiB by events (a few µs of it the launch's); the model's 155.3 µs at the
     -- channels' full rate, 174.3 µs at 50.
     dramRefreshPermille := inferred 25 "meas" "b200/out/dram.txt:2" "the read's best of five by events, less ~3 µs of launch"
+    -- probes.py's dram_chase: one thread's loads over a random cycle of 512 MiB. The B200: median 936 cycles, past it by
+    -- 183 at p95 and 512 at p99, 6.0% of loads by more than 150 and 3.6% by more than 300 (the B300: 946; 185, 505;
+    -- 5.7%, 3.3%). A bank refreshing for 590 cycles (290 ns) once each 3.9 µs (HBM3's refresh interval, JEDEC JESD238)
+    -- delays a load (590 - d) / 7920 of the time by more than d: 5.2%, 1.0%, 5.5% and 3.7% at the B200's four.
+    dramRefreshIntervalPs := inferred 3900000 "meas" "measurements/b200/out/probes.txt:7"
+      "the chase's tail; HBM3's 3.9 µs refresh interval fits it (the B300's alike, measurements/b300/out/probes.txt:7)"
+    dramRefreshBankPs := inferred 290000 "meas" "measurements/b200/out/probes.txt:7"
+      "the chase's tail: p95 and p99 past the median by 183 and 512 cycles (the B300's 185 and 505)"
     dramChannels := inferred 120 "meas" ""
       "" }
   tensor := {
@@ -394,15 +402,7 @@ def b300 : Params := { b200 with
     -- 128/394 and 212/737 at 125000 (as the H100's); STS.32 107/524 and STS.64 154/710, its stores' least-squares
     -- fit over the address interval.
     subLoadBytesPerKCycle := measOn 125000 "b300/modal/out/mioq.txt" "one_partition lines, LDS.32 to LDS.128"
-    subStoreBytesPerKCycle := measOn 69600 "b300/modal/out/mioq.txt" "one_partition lines, STS.32 and STS.64"
-    -- probes.py's dram_chase: one thread's loads over a random cycle of 512 MiB, median 946 cycles; past it by 185 at
-    -- p95 and 505 at p99, 5.7% of loads by more than 150 and 3.3% by more than 300. A bank refreshing for 590 cycles
-    -- (290 ns) once each 3.9 µs (HBM3's refresh interval, JEDEC JESD238) delays a load (590 - d) / 7920 of the
-    -- time by more than d: 5.1%, 1.1%, 5.5% and 3.7% at those four.
-    dramRefreshIntervalPs := inferred 3900000 "meas" "measurements/b300/out/probes.txt:7"
-      "the chase's tail; HBM3's 3.9 µs refresh interval fits it"
-    dramRefreshBankPs := inferred 290000 "meas" "measurements/b300/out/probes.txt:7"
-      "the chase's tail: p95 and p99 past the median by 185 and 505 cycles" } }
+    subStoreBytesPerKCycle := measOn 69600 "b300/modal/out/mioq.txt" "one_partition lines, STS.32 and STS.64" } }
 
 theorem b300_sms_gpcs : b300.gpcSMs.value.sum = b300.sms.value := by decide
 
