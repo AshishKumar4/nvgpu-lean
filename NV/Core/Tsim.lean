@@ -219,6 +219,7 @@ def config (c : Memory.Config) : Json := Json.mkObj [
   ("refreshCycles", n c.refreshCycles), ("atom", rate c.atom),
   ("atomCycles", n c.atomCycles), ("dsmem", rate c.dsmem), ("dsmemOut", n c.dsmemOut), ("dsmemBack", n c.dsmemBack),
   ("pairOut", n c.pairOut), ("pairBack", n c.pairBack), ("smemAtomInterval", n c.smemAtomInterval),
+  ("wideLoadCycles", n c.wideLoadCycles), ("wideLoadLatency", n c.wideLoadLatency),
   ("tmemLatency", n c.tmemLatency), ("wgmmaOperandData", n c.wgmmaOperandData), ("tryWaitLimit", n c.tryWaitLimit),
   ("tryWaitWake", n c.tryWaitWake), ("lookahead", n c.lookahead)]
 

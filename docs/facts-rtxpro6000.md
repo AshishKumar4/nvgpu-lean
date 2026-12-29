@@ -321,6 +321,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.smemCarveoutsKB` | 0, 8, 16, 32, 64, 100 | documented | engine | `cuda-guide` §5.1.3 Table 35, compute capability 12.0 |  |
 | `mem.l2FarBytesPerCycle` | 0 | documented | engine | `rtxpro-whitepaper` p. 9: one L2, no far partition |  |
 | `mem.smemAtomicInterval` | 2 | inferred (H100 PCIe) | engine | `chipsandcheese-mi300x` Local Memory Atomics Latency: 36.32 ns (H100 PCIe) |  |
+| `mem.smemWideLoadCycles` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
+| `mem.smemWideLoadLatency` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
 | `mem.l2FarCopiesNear` | false | documented | engine | `rtxpro-whitepaper` p. 9: one L2 |  |
 | `mem.l2ClockRefMHz` | 2617 | inferred | engine | `rtxpro-whitepaper` Table 1: boost clock 2617 MHz (workstation) |  |
 | `mem.l2LatencyFixedPermille` | 0 | inferred | engine | `meas-gh200`  |  |

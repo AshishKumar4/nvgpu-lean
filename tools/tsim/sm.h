@@ -839,7 +839,11 @@ struct SmMem {
   std::tuple<u64, u64, u64> bankCost(const MReq& r, uint32_t lanes) const {
     auto [w, ideal] = wavefronts(c.banks, c.bankBytes, r.bytes, lanes & r.mask, r.addr.data());
     u64 per = (r.op == Op::atom || r.op == Op::red || r.op == Op::mbar) ? c.smemAtomInterval : c.wavefrontCycles;
-    return {w, w * per, w - ideal};
+    return {w, w * per + (wideLoad(r) ? c.wideLoadCycles : 0), w - ideal};
+  }
+
+  // SmMem's wideLoad: a shared load of 16 bytes a lane.
+  static bool wideLoad(const MReq& r) { return r.op == Op::ld && r.bytes >= 16;
   }
 
   void countBank(u64 w, u64 conflicts) {
@@ -953,7 +957,7 @@ struct SmMem {
     }
     performShared(t, cta, r, lanes);
     passed(id);
-    complete(id, last + c.backShared);
+    complete(id, last + c.backShared + (wideLoad(r) ? c.wideLoadLatency : 0));
   }
 
   void tryWaitEnd(u64 t, u64 cta, u64 addr, u64 id, u64 deadline) {

@@ -209,6 +209,13 @@ def b200 : Params := {
       "the chase's tail; HBM3's 3.9 µs refresh interval fits it (the B300's alike, measurements/b300/out/probes.txt:7)"
     dramRefreshBankPs := inferred 290000 "meas" "measurements/b200/out/probes.txt:7"
       "the chase's tail: p95 and p99 past the median by 183 and 512 cycles (the B300's 185 and 505)"
+    -- probes.py's ldsdep on a B300: a warp's dependent LDS.128 chain 52.2 cycles a load against LDS.32's 45.2 (the
+    -- model's 46.2 and 45.2), and 16 and 32 warps' 80.5 and 160.6 (the model's 64.4 and 128.5): five cycles of the
+    -- data stage a conflict-free LDS.128 where its four wavefronts take four. A B200 SM's taken as the B300's.
+    smemWideLoadCycles := inferred 1 "meas" "measurements/b300/out/probes-loaded.txt:7-11"
+      "LDS.128 at 16 and 32 warps: 80.5 and 160.6 cycles a load, five a warp's load"
+    smemWideLoadLatency := inferred 5 "meas" "measurements/b300/out/probes-loaded.txt:2,7"
+      "one warp's LDS.128 chain 7 cycles a load past LDS.32's, one of them the data stage's"
     dramChannels := inferred 120 "meas" ""
       "" }
   tensor := {

@@ -1,0 +1,12 @@
+# measurements/probes.py (ldsdep, loadlat with PROBE_PER_SM=16) on a Modal NVIDIA H100 80GB HBM3, driver 620.70.10, SM clock 1980 MHz (nvidia-smi, unlocked), 2026-12-29
+probe ldsdep bytes=4 warps=1 cycles_per_load=47.32
+probe ldsdep bytes=4 warps=4 cycles_per_load=47.36
+probe ldsdep bytes=4 warps=8 cycles_per_load=48.65
+probe ldsdep bytes=4 warps=16 cycles_per_load=53.16
+probe ldsdep bytes=4 warps=32 cycles_per_load=78.92
+probe ldsdep bytes=16 warps=1 cycles_per_load=54.30
+probe ldsdep bytes=16 warps=4 cycles_per_load=54.36
+probe ldsdep bytes=16 warps=8 cycles_per_load=57.51
+probe ldsdep bytes=16 warps=16 cycles_per_load=80.54
+probe ldsdep bytes=16 warps=32 cycles_per_load=160.78
+probe loadlat ctas=2112 iters=31 p10=1697 p50=2657 p90=4083 p99=5843 mean=2798 n=1013760

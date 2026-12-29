@@ -1,0 +1,12 @@
+# measurements/probes.py (ldsdep, loadlat with PROBE_PER_SM=16) on a Modal NVIDIA B300 SXM6 AC, driver 620.70.10, SM clock 2032 MHz (nvidia-smi, unlocked), 2026-12-29
+probe ldsdep bytes=4 warps=1 cycles_per_load=45.16
+probe ldsdep bytes=4 warps=4 cycles_per_load=45.19
+probe ldsdep bytes=4 warps=8 cycles_per_load=45.27
+probe ldsdep bytes=4 warps=16 cycles_per_load=50.84
+probe ldsdep bytes=4 warps=32 cycles_per_load=75.37
+probe ldsdep bytes=16 warps=1 cycles_per_load=52.16
+probe ldsdep bytes=16 warps=4 cycles_per_load=63.18
+probe ldsdep bytes=16 warps=8 cycles_per_load=55.51
+probe ldsdep bytes=16 warps=16 cycles_per_load=80.45
+probe ldsdep bytes=16 warps=32 cycles_per_load=160.62
+probe loadlat ctas=2368 iters=27 p10=866 p50=1414 p90=2327 p99=3655 mean=1537 n=985088

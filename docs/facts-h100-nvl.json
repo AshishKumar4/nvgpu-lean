@@ -5812,6 +5812,28 @@
    "name": "mem.smemAtomicInterval",
    "measuredOn": "H100 PCIe",
    "kind": "inferred"},
+  {"value": "1",
+   "source":
+   {"ref": "meas", "loc": "measurements/h100-sxm5/out/probes-loaded.txt:7-11"},
+   "section": "Memory (cycles)",
+   "role": "engine",
+   "number": 1,
+   "note":
+   "LDS.128 at 16 and 32 warps: 80.5 and 160.8 cycles a load, five a warp's load",
+   "name": "mem.smemWideLoadCycles",
+   "measuredOn": null,
+   "kind": "inferred"},
+  {"value": "6",
+   "source":
+   {"ref": "meas", "loc": "measurements/h100-sxm5/out/probes-loaded.txt:2,7"},
+   "section": "Memory (cycles)",
+   "role": "engine",
+   "number": 6,
+   "note":
+   "one warp's LDS.128 chain 7 cycles a load past LDS.32's and the model's 1, one of them the data stage's",
+   "name": "mem.smemWideLoadLatency",
+   "measuredOn": null,
+   "kind": "inferred"},
   {"value": "true",
    "source":
    {"ref": "a100-whitepaper",

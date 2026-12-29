@@ -176,6 +176,12 @@ structure MemoryParams where
   l2FarBytesPerCycle : Fact Nat
   /-- Cycles one shared-memory atomic wavefront occupies the shared memory pipeline. -/
   smemAtomicInterval : Fact Nat
+  /-- A shared load of 16 bytes a lane (LDS.128): the cycles it holds the data stage beyond its wavefronts', and the
+  cycles its answer takes beyond a narrower load's (probes.py's ldsdep). 0: none. -/
+  smemWideLoadCycles : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" }, note := "unmeasured on this part: none" }
+  smemWideLoadLatency : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" }, note := "unmeasured on this part: none" }
   /-- A read of a line homed in the far L2 partition leaves a copy in the reader's partition. -/
   l2FarCopiesNear : Fact Bool
   /-- The SM clock the per-cycle L2-side rates (`l2SliceBytesPerCycle`, `l2SliceWriteBytesPerCycle`,
