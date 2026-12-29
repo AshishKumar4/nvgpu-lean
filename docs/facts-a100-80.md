@@ -287,6 +287,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.smemCarveoutsKB` | 0, 8, 16, 32, 64, 100, 132, 164 | documented | engine | `ampere-tuning` §1.4.2.3: shared memory capacity 0, 8, 16, 32, 64, 100, 132 or 164 KB |  |
 | `mem.l2FarBytesPerCycle` | 1280 | inferred | engine | `a100-whitepaper` p. 35: L2 read bandwidth 5120 bytes/clk |  |
 | `mem.smemAtomicInterval` | 2 | inferred (H100 PCIe) | engine | `chipsandcheese-mi300x` Local Memory Atomics Latency: 36.32 ns (H100 PCIe) |  |
+| `mem.smemWideLoadCycles` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
+| `mem.smemWideLoadLatency` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
 | `mem.l2FarCopiesNear` | false | measured | engine | `meas` a100-sxm4-40gb/out/l2hist.txt:1 |  |
 | `mem.l2ClockRefMHz` | 1410 | inferred | engine | `a100-whitepaper` Table 4: boost clock 1410 MHz |  |
 | `mem.l2LatencyFixedPermille` | 0 | inferred | engine | `meas-gh200`  |  |

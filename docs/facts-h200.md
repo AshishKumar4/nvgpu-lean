@@ -312,6 +312,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.smemCarveoutsKB` | 0, 8, 16, 32, 64, 100, 132, 164, 196, 228 | documented | engine | `cuda-guide` §5.1.3 Table 35, compute capability 9.0: SMEM capacity sizes (KB) |  |
 | `mem.l2FarBytesPerCycle` | 1090 | inferred (H100 PCIe) | engine | `chipsandcheese-h100` L2 bandwidth: 5563 GB/s with 16 MB (near partition), 3827 GB/s with 40 MB (both partitions) |  |
 | `mem.smemAtomicInterval` | 2 | inferred (H100 PCIe) | engine | `chipsandcheese-mi300x` Local Memory Atomics Latency: 36.32 ns (H100 PCIe) |  |
+| `mem.smemWideLoadCycles` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
+| `mem.smemWideLoadLatency` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
 | `mem.l2FarCopiesNear` | true | inferred (A100) | engine | `a100-whitepaper` p. 35: each L2 partition localizes and caches data for memory accesses from SMs in the GPCs directly connected to the partition |  |
 | `mem.l2ClockRefMHz` | 1830 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2LatencyFixedPermille` | 489 | inferred (GH200) | engine | `meas-gh200`  |  |

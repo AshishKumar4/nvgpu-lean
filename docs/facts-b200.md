@@ -343,6 +343,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.smemCarveoutsKB` | 0, 8, 16, 32, 64, 100, 132, 164, 196, 228 | inferred | engine | `cuda-guide` §5.1.3 Table 35, compute capability 9.0 |  |
 | `mem.l2FarBytesPerCycle` | 2900 | inferred | engine | `meas`  |  |
 | `mem.smemAtomicInterval` | 2 | inferred (H100 PCIe) | engine | `chipsandcheese-mi300x` Local Memory Atomics Latency: 36.32 ns (H100 PCIe) |  |
+| `mem.smemWideLoadCycles` | 1 | inferred | engine | `meas` measurements/b300/out/probes-loaded.txt:7-11 | LDS.128 at 16 and 32 warps: 80.5 and 160.6 cycles a load, five a warp's load |
+| `mem.smemWideLoadLatency` | 5 | inferred | engine | `meas` measurements/b300/out/probes-loaded.txt:2,7 | one warp's LDS.128 chain 7 cycles a load past LDS.32's, one of them the data stage's |
 | `mem.l2FarCopiesNear` | true | inferred (A100) | engine | `a100-whitepaper` p. 35: each L2 partition localizes and caches data for memory accesses from SMs in the GPCs directly connected to the partition |  |
 | `mem.l2ClockRefMHz` | 1830 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.l2LatencyFixedPermille` | 489 | inferred (GH200) | engine | `meas-gh200`  |  |
