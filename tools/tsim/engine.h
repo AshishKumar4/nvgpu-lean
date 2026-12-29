@@ -50,7 +50,7 @@ struct Params {
       constCacheBytes, constLineBytes, constMissCycles, constMissSwitchCycles, constSharedLinesPerKCycle,
       wgmmaIssueSharePermille, wgmmaQueueCycles, wgmmaWaitCycles, wgmmaPipeSharePermille, clusterBarrierCycles,
       barArriveCycles, errbarCycles, printfPs, printfLanePs, commitCycles, kernelGapPs, kernelGapPdlPs,
-      ctaDispatchFirst, ctaDispatchLater, gpcLaunchCycles;
+      ctaDispatchFirst, ctaDispatchLater, gpcLaunchCycles, ctaRelaunchCycles = 0;
   bool stallZeroInterlocks, rotateCtaWarps;
   std::vector<u64> gpcSMs;
   std::vector<std::pair<u64, u64>> codeCaches;
@@ -78,6 +78,8 @@ struct Params {
     for (auto& x : j["fenceDrainCycles"].a) fenceDrainCycles[x[0].s] = {x[1].num(), x[2].num()};
     ctaDispatchFirst = j["ctaDispatchCycles"][0].num();
     ctaDispatchLater = j["ctaDispatchCycles"][1].num();
+    // LaunchParams.ctaRelaunchCycles (a recording before it: none).
+    if (j.has("ctaRelaunchCycles")) ctaRelaunchCycles = j["ctaRelaunchCycles"].num();
   }
 };
 
@@ -1491,7 +1493,7 @@ class Engine {
           u64 id = st.reserved.front();
           st.reserved.erase(st.reserved.begin());
           u64 nci = sm.ctas.size();
-          placeCta(si, id, t + p.ctaDispatchLater);
+          placeCta(si, id, t + p.ctaDispatchLater + p.ctaRelaunchCycles);
           st.placed.push_back({si, nci});
         }
       }
@@ -1651,6 +1653,8 @@ class Engine {
       }
       for (auto& [si, id] : placements) {
         u64 start = (u64)dispatcher.reserve(t, id < nSms * ctasPerSM ? p.ctaDispatchFirst : p.ctaDispatchLater);
+        // A CTA past the first wave takes a slot another left: its launch on the SM after (Engine's).
+        if (id >= nSms * ctasPerSM) start += p.ctaRelaunchCycles;
         resident[si] += 1;
         placeFor.push_back({si, id, start});
         dir.add(clusterOfId(id), rankOf(id), si, ctasOn[si]);

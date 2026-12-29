@@ -85,7 +85,7 @@ def roles : List (String × Role) := [
   ("tma.copyDram", .observed), ("tma.copyL2", .observed), ("tma.issueBytesPerSec", .engine),
   ("launch.emptyGraphPs", .observed), ("launch.kernelGapPs", .engine),
   ("launch.kernelGapPdlPs", .engine), ("launch.ctaDispatchCycles", .engine),
-  ("launch.gpcLaunchCycles", .engine),
+  ("launch.gpcLaunchCycles", .engine), ("launch.ctaRelaunchCycles", .engine),
   ("link.peerGBps", .mesh), ("link.kinds", .mesh)]
 
 /-- The role of a field (`mem.*`, `tensor.*`… not listed are the engine's). -/

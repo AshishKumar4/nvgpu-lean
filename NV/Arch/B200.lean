@@ -293,7 +293,13 @@ def b200 : Params := {
     kernelGapPs := measOn 768000 "" ""
     kernelGapPdlPs := measOn 512000 ""
     ctaDispatchCycles
-    gpcLaunchCycles := onH200 gpcLaunchCycles }
+    gpcLaunchCycles := onH200 gpcLaunchCycles
+    -- probes.py's ctagap on a B300 (64 CTAs an SM, 200 dependent multiply-adds a thread, its CTAs' lives the model's
+    -- within 2%): a CTA's start less the latest end on its SM, median 426, 531 and 524 cycles at 128, 512 and 1024
+    -- threads, where the model's were 170, 166 and 194; its 10th percentile 201, 360 and 349 against 36, 40 and 66.
+    -- A B200 SM's taken as the B300's (inferred).
+    ctaRelaunchCycles := inferred 350 "meas" "measurements/b300/out/probes-ctagap.txt:3-11"
+      "the gaps' medians and 10th percentiles less the model's at 512 and 1024 threads: 365, 320, 330, 283" }
   link := {
     peerGBps := doc 900 "hgx-b200" "HGX B200 and HGX B300: NVLink GPU-to-GPU bandwidth 1.8 TB/s"
       ""

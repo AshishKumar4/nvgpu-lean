@@ -1,0 +1,13 @@
+# measurements/probes.py (ctagap, PROBE_PER_SM=64) on a Modal NVIDIA H100 80GB HBM3, driver 620.70.10, SM clock 1980 MHz (nvidia-smi, unlocked), 2026-12-29
+probe ctagap threads=128 iters=0 life_p50=85 gap_p10=11 gap_p50=84 gap_p90=315 n=6339
+probe ctagap threads=128 iters=200 life_p50=12752 gap_p10=33 gap_p50=294 gap_p90=569 n=6336
+probe ctagap threads=128 iters=500 life_p50=31978 gap_p10=32 gap_p50=327 gap_p90=589 n=6338
+probe ctagap threads=128 iters=2000 life_p50=127273 gap_p10=120 gap_p50=467 gap_p90=1159 n=6336
+probe ctagap threads=512 iters=0 life_p50=144 gap_p10=26 gap_p50=178 gap_p90=371 n=6363
+probe ctagap threads=512 iters=200 life_p50=12256 gap_p10=375 gap_p50=647 gap_p90=2864 n=6345
+probe ctagap threads=512 iters=500 life_p50=31259 gap_p10=379 gap_p50=761 gap_p90=8217 n=6351
+probe ctagap threads=512 iters=2000 life_p50=126230 gap_p10=409 gap_p50=1410 gap_p90=25469 n=6341
+probe ctagap threads=1024 iters=0 life_p50=269 gap_p10=266 gap_p50=451 gap_p90=569 n=6364
+probe ctagap threads=1024 iters=200 life_p50=12612 gap_p10=150 gap_p50=382 gap_p90=466 n=6364
+probe ctagap threads=1024 iters=500 life_p50=31830 gap_p10=147 gap_p50=384 gap_p90=468 n=6357
+probe ctagap threads=1024 iters=2000 life_p50=126822 gap_p10=348 gap_p50=426 gap_p90=28450 n=6336

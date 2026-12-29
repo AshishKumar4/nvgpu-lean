@@ -117,7 +117,12 @@ def h100 : Params := {
     kernelGapPdlPs := onH200 kernelGapPdlPs
     ctaDispatchCycles
     gpcLaunchCycles := inferred 3880 "meas-h100" ""
-      "" }
+      ""
+    -- probes.py's ctagap on an H100 SXM (64 CTAs an SM, 200 dependent multiply-adds a thread): a CTA's start less the
+    -- latest end on its SM, median 294, 647 and 382 cycles at 128, 512 and 1024 threads, where the model's were 115,
+    -- 144 and 157 (its 512-thread gaps' tail past 2800 cycles, some SMs left waiting).
+    ctaRelaunchCycles := inferred 250 "meas" "measurements/h100-sxm5/out/probes-ctagap.txt:3-11"
+      "the gaps' medians less the model's: 179, 503 and 225 at 128, 512 and 1024 threads" }
   link := {
     peerGBps := doc 450 "h100-product" "Interconnect, H100 SXM: NVIDIA NVLink 900GB/s"
       ""

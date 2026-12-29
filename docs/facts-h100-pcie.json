@@ -6388,6 +6388,17 @@
    "name": "launch.gpcLaunchCycles",
    "measuredOn": null,
    "kind": "inferred"},
+  {"value": "250",
+   "source":
+   {"ref": "meas", "loc": "measurements/h100-sxm5/out/probes-ctagap.txt:3-11"},
+   "section": "Launch (picoseconds)",
+   "role": "engine",
+   "number": 250,
+   "note":
+   "the gaps' medians less the model's: 179, 503 and 225 at 128, 512 and 1024 threads",
+   "name": "launch.ctaRelaunchCycles",
+   "measuredOn": null,
+   "kind": "inferred"},
   {"value": "300",
    "source":
    {"ref": "h100-pcie-brief",
