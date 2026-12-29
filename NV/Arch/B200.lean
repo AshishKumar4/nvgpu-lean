@@ -342,12 +342,14 @@ def b300 : Params := { b200 with
   sms := inferred 148 "hgx-b200" "HGX B300 and HGX B200: FP32 600 TFLOPS, FP16/BF16 36 and FP8 72 PFLOPS sparse alike"
     ""
   -- First match wins (`Params.timingOf`): MUFU.EX2's rule ahead of MUFU's.
-  -- SHFL's latency cap 17 on sm_103a (the B200's 23): ptxas for sm_103a waits 17 cycles after it (the
-  -- differential test mmasp's SHFL.IDX, tests/diff/mmasp.ptx).
+  -- SHFL's latency 24 on the B300, a warp's dependent chain of shfl.sync.bfly (measurements/probes.py), though ptxas
+  -- for sm_103a waits only 17 cycles after one (the differential test mmasp's SHFL.IDX, tests/diff/mmasp.ptx): the
+  -- 17 the model took from it left a Rime RMS norm's reductions short of the B300's short-scoreboard stalls.
   ops := #[ex2x2Ultra, ex2Ultra] ++ b200.ops.map fun r =>
-    if r.opcode == "SHFL" && !r.indexed && r.timing.value.latency > 17 then
-      { r with timing := { r.timing with value := { r.timing.value with latency := 17 }, kind := .inferred,
-                                         source := { ref := "meas", loc := "tests/diff/mmasp.ptx" }, note := "" } }
+    if r.opcode == "SHFL" && !r.indexed then
+      { r with timing := { r.timing with value := { r.timing.value with latency := 24 }, kind := .measured,
+                                         source := { ref := "meas", loc := "measurements/b300/out/probes.txt:2" },
+                                         note := "" } }
     else r
   -- `sync.cu` on the B300 (measurements/b300/out/sync.txt): the CTA's mbarrier hop slower, the cluster's
   -- faster, the system fence over twice the B200's, and L2's atomics and releases sooner. Each fence's own
