@@ -1,12 +1,19 @@
-"""Two probes of a GPU through its driver alone (PTX the driver compiles; no toolkit): a shuffle's latency, one warp's
-dependent chain of shfl.sync.bfly; and a CTA's residency after its last stores (one CTA an SM at a time, dynamic shared
-memory past half the SM's, its start spacing per SM with S = 0, 1, 2, 8 stores of 16 bytes a thread to lines no other
-CTA writes: what the stores add is the warps' drain at EXIT); and DRAM's latency distribution, one thread chasing a
-random cycle of 128-byte lines over 512 MiB (L2-cached loads, the cycle far past any L2), each load's cycles the spacing
-of the clock reads it separates (its percentiles: a refresh blocking a channel shows as a tail). Prints `probe
-key=value` lines; clock64 cycles."""
+"""Probes of a GPU through its driver alone (PTX the driver compiles; no toolkit), each section run unless PROBE_ONLY
+names others (comma-separated):
+- shfl: a shuffle's latency, one warp's dependent chain of shfl.sync.bfly.
+- shfl_tput: shuffles' throughput, one CTA of 1 to 32 warps, eight independent chains a warp.
+- drain: a CTA's residency after its last stores (one CTA an SM at a time, dynamic shared memory past half the SM's): its
+  start spacing per SM by CTA size and stores of 16 bytes a thread to lines no other CTA writes.
+- ctarate: the GPU's CTA dispatch, PROBE_PER_SM CTAs an SM (64), each thread 0 stamping the global timer at its start
+  and every warp spinning PROBE_SPINS cycles (0 and 2000): the starts' rate past the first quarter, by CTA size.
+- chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
+  loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
+  a bank shows as a tail).
+Prints `probe key=value` lines; clock64 cycles, global-timer nanoseconds. PROBE_REPS repeats (5)."""
 import ctypes, os, statistics, sys
 REPS = int(os.environ.get("PROBE_REPS", "5"))
+ONLY = os.environ.get("PROBE_ONLY", "")
+want = lambda k: not ONLY or k in ONLY.split(",")
 
 cu = ctypes.CDLL("libcuda.so.1")
 def ck(r, what):
@@ -34,6 +41,305 @@ PTX = r"""
   st.global.u64 [%p], %d;
   st.global.u32 [%p+8], %v;
 DONE:
+  ret;
+}
+.visible .entry shfl_tput(.param .u64 out, .param .u32 seed) {
+  .reg .b32 %v<8>; .reg .b64 %t0, %t1, %d, %p, %off; .reg .pred %z; .reg .b32 %rt, %lane, %w;
+  ld.param.u32 %v0, [seed];
+  mov.u32 %rt, %tid.x;
+  add.u32 %v0, %v0, %rt; add.u32 %v1, %v0, 1; add.u32 %v2, %v0, 2; add.u32 %v3, %v0, 3;
+  add.u32 %v4, %v0, 4; add.u32 %v5, %v0, 5; add.u32 %v6, %v0, 6; add.u32 %v7, %v0, 7;
+  bar.sync 0;
+  mov.u64 %t0, %clock64;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  shfl.sync.bfly.b32 %v0, %v0, 1, 31, -1;
+  shfl.sync.bfly.b32 %v1, %v1, 1, 31, -1;
+  shfl.sync.bfly.b32 %v2, %v2, 1, 31, -1;
+  shfl.sync.bfly.b32 %v3, %v3, 1, 31, -1;
+  shfl.sync.bfly.b32 %v4, %v4, 1, 31, -1;
+  shfl.sync.bfly.b32 %v5, %v5, 1, 31, -1;
+  shfl.sync.bfly.b32 %v6, %v6, 1, 31, -1;
+  shfl.sync.bfly.b32 %v7, %v7, 1, 31, -1;
+  mov.u64 %t1, %clock64;
+  and.b32 %lane, %rt, 31;
+  setp.ne.u32 %z, %lane, 0;
+  @%z bra TDONE;
+  shr.u32 %w, %rt, 5;
+  ld.param.u64 %p, [out];
+  sub.u64 %d, %t1, %t0;
+  mul.wide.u32 %off, %w, 16; add.u64 %p, %p, %off;
+  st.global.u64 [%p], %d;
+  add.u32 %v0, %v0, %v1; add.u32 %v2, %v2, %v3; add.u32 %v4, %v4, %v5; add.u32 %v6, %v6, %v7;
+  add.u32 %v0, %v0, %v2; add.u32 %v4, %v4, %v6; add.u32 %v0, %v0, %v4;
+  st.global.u32 [%p+8], %v0;
+TDONE:
+  ret;
+}
+.visible .entry ctarate(.param .u64 stamp, .param .u32 spin) {
+  .reg .b32 %rt, %rc, %n; .reg .b64 %g, %a, %off, %c0, %c1, %e; .reg .pred %z, %more;
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x;
+  ld.param.u32 %n, [spin];
+  setp.ne.u32 %z, %rt, 0;
+  @%z bra SPIN;
+  mov.u64 %g, %globaltimer;
+  ld.param.u64 %a, [stamp];
+  mul.wide.u32 %off, %rc, 8; add.u64 %a, %a, %off;
+  st.global.u64 [%a], %g;
+SPIN:
+  mov.u64 %c0, %clock64;
+SL:
+  mov.u64 %c1, %clock64;
+  sub.u64 %e, %c1, %c0;
+  cvt.u64.u32 %off, %n;
+  setp.lt.u64 %more, %e, %off;
+  @%more bra SL;
   ret;
 }
 .visible .entry chase(.param .u64 buf, .param .u64 out, .param .u32 steps) {
@@ -103,42 +409,69 @@ def launch(f, grid, block, shared, *args):
 def get(p, n):
     b = (ctypes.c_uint64 * n)(); ck(cu.cuMemcpyDtoH_v2(b, p, ctypes.c_size_t(8 * n)), "copy"); return list(b)
 
-out = alloc(64); f = fn("shfl_lat")
-lat = []
-for _ in range(max(REPS, 1) + 4):
-    launch(f, 1, 32, 0, out, 7); lat.append(get(out, 1)[0] / 128)
-print(f"probe shfl_bfly_latency_cycles={statistics.median(lat):.1f}")
+if want('shfl'):
+    out = alloc(64); f = fn("shfl_lat")
+    lat = []
+    for _ in range(max(REPS, 1) + 4):
+        launch(f, 1, 32, 0, out, 7); lat.append(get(out, 1)[0] / 128)
+    print(f"probe shfl_bfly_latency_cycles={statistics.median(lat):.1f}")
 
-f = fn("drain"); ck(cu.cuFuncSetAttribute(f, 8, smem), "smem attr")
-threads, per = 128, 48; ctas = sms * per
-stamp = alloc(16 * ctas); maxs = 8; buf = alloc(ctas * maxs * threads * 16)
-for stores in (0, 1, 2, 8):
-    runs = []
-    for _ in range(REPS):
-        ck(cu.cuMemsetD8_v2(buf, 0, ctypes.c_size_t(ctas * maxs * threads * 16)), "memset")
-        launch(f, ctas, threads, smem, stamp, buf, stores)
-        h = get(stamp, 2 * ctas); by = {}
-        for c in range(ctas): by.setdefault(h[2 * c + 1], []).append(h[2 * c])
-        gaps = sorted(b - a for v in by.values() for a, b in zip(sorted(v), sorted(v)[1:]))
-        runs.append(gaps[len(gaps) // 2])
-    print(f"probe exitdrain stores={stores} threads={threads} spacing_cycles={statistics.median(runs):.0f}")
+if want('shfl_tput'):
+    # Shuffle throughput: one CTA of W warps, each 256 shuffles over 8 independent chains; the slowest warp's cycles over
+    # the CTA's shuffles: cycles a warp's shuffle takes the SM.
+    f = fn("shfl_tput"); out = alloc(16 * 32)
+    for w in (1, 4, 8, 16, 32):
+        runs = []
+        for _ in range(max(REPS, 1) + 2):
+            launch(f, 1, 32 * w, 0, out, 3); runs.append(max(get(out, 2 * w)[0::2]))
+        m = statistics.median(runs)
+        print(f"probe shfl_tput warps={w} cycles={m:.0f} sm_cycles_per_shfl={m / (256 * w):.3f}")
 
-# DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
-import random
-LINES, STEPS = 1 << 22, int(os.environ.get("PROBE_CHASE", "20000"))
-order = list(range(1, LINES)); random.Random(7).shuffle(order); order = [0] + order
-nxt = [0] * LINES
-for a, b in zip(order, order[1:] + order[:1]): nxt[a] = b
-words = (ctypes.c_uint64 * (LINES * 16))()
-for a in range(LINES): words[a * 16] = nxt[a]
-chain = alloc(LINES * 128); ck(cu.cuMemcpyHtoD_v2(chain, words, ctypes.c_size_t(LINES * 128)), "chain")
-del words
-outs = alloc(8 * (STEPS + 1)); f = fn("chase")
-ck(cu.cuMemsetD8_v2(outs, 0, ctypes.c_size_t(8 * (STEPS + 1))), "memset")
-launch(f, 1, 1, 0, chain, outs, 64)  # warm the code
-launch(f, 1, 1, 0, chain, outs, STEPS)
-t = get(outs, STEPS); lat = sorted(b - a for a, b in zip(t[100:], t[101:]))
-q = lambda x: lat[min(len(lat) - 1, int(x * len(lat)))]
-med = q(0.5)
-print("probe dram_chase " + " ".join(f"p{int(x * 1000) / 10:g}={q(x)}" for x in (0.1, 0.5, 0.9, 0.95, 0.99, 0.999)) +
-      f" max={lat[-1]} over_med_150={sum(v > med + 150 for v in lat) / len(lat):.4f} over_med_300={sum(v > med + 300 for v in lat) / len(lat):.4f} n={len(lat)}")
+if want('drain'):
+    f = fn("drain"); ck(cu.cuFuncSetAttribute(f, 8, smem), "smem attr")
+    per = 48; ctas = sms * per
+    stamp = alloc(16 * ctas); maxs = 8; buf = alloc(ctas * maxs * 1024 * 16)
+    for threads, stores in ((128, 0), (128, 1), (128, 2), (128, 8), (512, 0), (512, 1), (1024, 0), (1024, 1)):
+        runs = []
+        for _ in range(REPS):
+            ck(cu.cuMemsetD8_v2(buf, 0, ctypes.c_size_t(ctas * maxs * threads * 16)), "memset")
+            launch(f, ctas, threads, smem, stamp, buf, stores)
+            h = get(stamp, 2 * ctas); by = {}
+            for c in range(ctas): by.setdefault(h[2 * c + 1], []).append(h[2 * c])
+            gaps = sorted(b - a for v in by.values() for a, b in zip(sorted(v), sorted(v)[1:]))
+            runs.append(gaps[len(gaps) // 2])
+        print(f"probe exitdrain stores={stores} threads={threads} spacing_cycles={statistics.median(runs):.0f}")
+
+if want('ctarate'):
+    # The GPU's CTA dispatch: a grid of many CTAs, several an SM, each thread 0 stamping the global timer at its start;
+    # the starts' rate past the first wave (ns a CTA), by CTA size and its life (cycles it spins).
+    f = fn("ctarate"); n = sms * int(os.environ.get("PROBE_PER_SM", "64")); stamp = alloc(8 * n)
+    for threads in (128, 512, 1024):
+        for spin in map(int, os.environ.get("PROBE_SPINS", "0,2000").split(",")):
+            runs = []
+            for _ in range(max(REPS, 1)):
+                launch(f, n, threads, 0, stamp, spin)
+                t = sorted(get(stamp, n)); body = t[n // 4: 3 * n // 4]
+                runs.append((body[-1] - body[0]) / (len(body) - 1))
+            print(f"probe ctarate threads={threads} spin={spin} ctas={n} ns_per_cta={statistics.median(runs):.3f}")
+
+if want('chase'):
+    # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
+    import random
+    LINES, STEPS = 1 << 22, int(os.environ.get("PROBE_CHASE", "20000"))
+    order = list(range(1, LINES)); random.Random(7).shuffle(order); order = [0] + order
+    nxt = [0] * LINES
+    for a, b in zip(order, order[1:] + order[:1]): nxt[a] = b
+    words = (ctypes.c_uint64 * (LINES * 16))()
+    for a in range(LINES): words[a * 16] = nxt[a]
+    chain = alloc(LINES * 128); ck(cu.cuMemcpyHtoD_v2(chain, words, ctypes.c_size_t(LINES * 128)), "chain")
+    del words
+    outs = alloc(8 * (STEPS + 1)); f = fn("chase")
+    ck(cu.cuMemsetD8_v2(outs, 0, ctypes.c_size_t(8 * (STEPS + 1))), "memset")
+    launch(f, 1, 1, 0, chain, outs, 64)  # warm the code
+    launch(f, 1, 1, 0, chain, outs, STEPS)
+    t = get(outs, STEPS); lat = sorted(b - a for a, b in zip(t[100:], t[101:]))
+    q = lambda x: lat[min(len(lat) - 1, int(x * len(lat)))]
+    med = q(0.5)
+    print("probe dram_chase " + " ".join(f"p{int(x * 1000) / 10:g}={q(x)}" for x in (0.1, 0.5, 0.9, 0.95, 0.99, 0.999)) +
+          f" max={lat[-1]} over_med_150={sum(v > med + 150 for v in lat) / len(lat):.4f} over_med_300={sum(v > med + 300 for v in lat) / len(lat):.4f} n={len(lat)}")

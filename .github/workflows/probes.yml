@@ -1,0 +1,74 @@
+# The model's answers to measurements/probes.py on request, the probes a real GPU answers on its own
+# (`gh workflow run probes.yml -f bundle=bundle-<sha12> -f parts='b300 h100' -f only=ctarate`): each part's
+# emulated GPU from a released bundle, timed by the Lean engine (an in-kernel clock64 under tsim reads the
+# functional pass), its output an artifact (probes-<part>).
+name: probes
+on:
+  workflow_dispatch:
+    inputs:
+      bundle:
+        description: the bundle release (bundle-<sha12>)
+        required: true
+      parts:
+        description: the emulated parts, space-separated
+        required: true
+        default: b300 h100
+      only:
+        description: PROBE_ONLY, the probes' sections (empty for all)
+        required: false
+        default: ''
+      env:
+        description: more of the probes' environment, space-separated NAME=VALUE (PROBE_SPINS=2000 PROBE_PER_SM=12)
+        required: false
+        default: 'PROBE_REPS=1'
+permissions:
+  contents: read
+jobs:
+  parts:
+    runs-on: ubuntu-22.04
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - id: list
+        env:
+          PARTS: ${{ inputs.parts }}
+        run: echo "list=$(printf '%s\n' $PARTS | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+  probes:
+    needs: parts
+    runs-on: ubuntu-22.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        part: ${{ fromJSON(needs.parts.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: measurements/probes.py
+          sparse-checkout-cone-mode: false
+      - name: Bundle
+        env:
+          BUNDLE: ${{ inputs.bundle }}
+        run: |
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/$BUNDLE/nvgpu-lean-bundle.tar.gz"
+          curl -fsSL -o b.tgz "$url" && curl -fsSL -o b.tgz.sha256 "$url.sha256"
+          sed -i 's/nvgpu-lean-bundle.tar.gz/b.tgz/' b.tgz.sha256 && sha256sum -c b.tgz.sha256
+          mkdir -p b && tar xzf b.tgz -C b
+      - name: Probes
+        env:
+          PART: ${{ matrix.part }}
+          PROBE_ONLY: ${{ inputs.only }}
+          MORE: ${{ inputs.env }}
+        run: |
+          export NVGPU_LEAN_HOME="$PWD/b/nvgpu-lean" NVGPU_LEAN_CACHE="$PWD/cache"
+          . "$NVGPU_LEAN_HOME/env.sh"
+          unset NVGPU_LEAN_TSIM
+          set +e
+          env $MORE NVGPU_LEAN_GPU="$PART" NVGPU_LEAN_TIMED=1 python3 measurements/probes.py > "probes-$PART.txt" 2>&1
+          echo "exit $?" >> "probes-$PART.txt"
+          grep -a 'probe\|^exit' "probes-$PART.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probes-${{ matrix.part }}
+          path: probes-${{ matrix.part }}.txt
