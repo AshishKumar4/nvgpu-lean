@@ -48,6 +48,14 @@ def h100 : Params := {
     l2NearHitLatency := onH200 l2NearHitLatency
     dramChannels := inferred 80 "hopper-whitepaper" "Table 3, H100 SXM5: 5120-bit HBM3"
       ""
+    -- probes.py's dram_chase on a Modal H100 SXM at 1980 MHz: one thread's loads over a random cycle of 512 MiB, median
+    -- 726 cycles, past it by 253 at p95 and 468 at p99, 7.7% of loads by more than 150 and 3.6% by more than 300. A
+    -- bank refreshing for 455 cycles (230 ns) once each 1.95 µs (HBM3's refresh interval above 85 °C, JEDEC JESD238)
+    -- delays a load (455 - d) / 3861 of the time by more than d: 5.2%, 0%, 7.9% and 4.0% at those four.
+    dramRefreshIntervalPs := inferred 1950000 "meas" "measurements/h100-sxm5/out/probes.txt:7"
+      "the chase's tail; HBM3's 1.95 µs refresh interval (above 85 °C) fits it"
+    dramRefreshBankPs := inferred 230000 "meas" "measurements/h100-sxm5/out/probes.txt:7"
+      "the chase's tail: 7.7% and 3.6% of loads past the median by more than 150 and 300 cycles"
     l2RedF32BytesPerSec := inferred 2886250000000 "meas-h200" ""
       "" (some "H200")
     smemLatency := onH200 smemLatency

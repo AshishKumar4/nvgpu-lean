@@ -1,6 +1,7 @@
-# measurements/probes.py on a fleet NVIDIA H100 80GB HBM3, 570.148.08, 1830 MHz, 1980 MHz (name, driver, SM clock, max), 2026-12-29
+# measurements/probes.py on a Modal NVIDIA H100 80GB HBM3, driver 620.70.10, SM clock 1980 MHz (nvidia-smi, unlocked), 2026-12-29
 probe shfl_bfly_latency_cycles=23.9
-probe exitdrain stores=0 threads=128 spacing_cycles=426
-probe exitdrain stores=1 threads=128 spacing_cycles=506
-probe exitdrain stores=2 threads=128 spacing_cycles=580
-probe exitdrain stores=8 threads=128 spacing_cycles=1060
+probe exitdrain stores=0 threads=128 spacing_cycles=437
+probe exitdrain stores=1 threads=128 spacing_cycles=517
+probe exitdrain stores=2 threads=128 spacing_cycles=586
+probe exitdrain stores=8 threads=128 spacing_cycles=1108
+probe dram_chase p10=561 p50=726 p90=829 p95=979 p99=1194 p99.9=1266 max=1505 over_med_150=0.0770 over_med_300=0.0358 n=19899
