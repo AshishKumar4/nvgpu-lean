@@ -6,6 +6,7 @@ names others (comma-separated):
   start spacing per SM by CTA size and stores of 16 bytes a thread to lines no other CTA writes.
 - ctarate: the GPU's CTA dispatch, PROBE_PER_SM CTAs an SM (64), each thread 0 stamping the global timer at its start
   and every warp spinning PROBE_SPINS cycles (0 and 2000): the starts' rate past the first quarter, by CTA size.
+- ctagap: a CTA slot's turnover on its SM (a start less the latest end before it), by CTA size and work.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
   loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
   a bank shows as a tail).
@@ -342,6 +343,31 @@ SL:
   @%more bra SL;
   ret;
 }
+.visible .entry ctagap(.param .u64 stamp, .param .u32 iters) {
+  .reg .b32 %rt, %rc, %n, %i, %x, %sm; .reg .b64 %a, %off, %c0, %c1, %v; .reg .pred %z, %more;
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x;
+  ld.param.u32 %n, [iters];
+  mov.u64 %c0, %clock64;
+  mov.u32 %x, %rt; mov.u32 %i, 0;
+GL:
+  setp.lt.u32 %more, %i, %n;
+  @!%more bra GE;
+  mad.lo.u32 %x, %x, 1664525, 1013904223;
+  add.u32 %i, %i, 1;
+  bra GL;
+GE:
+  bar.sync 0;
+  setp.ne.u32 %z, %rt, 0;
+  @%z bra GDONE;
+  mov.u64 %c1, %clock64; mov.u32 %sm, %smid;
+  ld.param.u64 %a, [stamp];
+  mul.wide.u32 %off, %rc, 32; add.u64 %a, %a, %off;
+  st.global.u64 [%a], %c0; st.global.u64 [%a+8], %c1;
+  cvt.u64.u32 %v, %sm; st.global.u64 [%a+16], %v;
+  cvt.u64.u32 %v, %x; st.global.u64 [%a+24], %v;
+GDONE:
+  ret;
+}
 .visible .entry chase(.param .u64 buf, .param .u64 out, .param .u32 steps) {
   .reg .b64 %p, %o, %i, %a, %t, %w; .reg .b32 %k, %n; .reg .pred %q;
   ld.param.u64 %p, [buf]; ld.param.u64 %o, [out]; ld.param.u32 %n, [steps];
@@ -454,6 +480,29 @@ if want('ctarate'):
                 t = sorted(get(stamp, n)); body = t[n // 4: 3 * n // 4]
                 runs.append((body[-1] - body[0]) / (len(body) - 1))
             print(f"probe ctarate threads={threads} spin={spin} ctas={n} ns_per_cta={statistics.median(runs):.3f}")
+
+if want('ctagap'):
+    # A CTA's slot turnover on its SM: many CTAs an SM, each thread 0 stamping its SM clock at its start and after its
+    # CTA's barrier at the end of ITERS dependent multiply-adds a thread; on each SM, a CTA's start less the latest end
+    # before it (the gap a freed slot waits for its next CTA), past the first wave.
+    f = fn("ctagap"); n = sms * int(os.environ.get("PROBE_PER_SM", "64")); stamp = alloc(32 * n)
+    for threads in (128, 512, 1024):
+        for iters in map(int, os.environ.get("PROBE_ITERS", "0,500").split(",")):
+            launch(f, n, threads, 0, stamp, iters)
+            h = get(stamp, 4 * n); by = {}
+            for c in range(n): by.setdefault(h[4 * c + 2], []).append((h[4 * c], h[4 * c + 1]))
+            gaps, lives = [], []
+            for v in by.values():
+                v.sort(); ends = []
+                for k2, (s0, e0) in enumerate(v):
+                    lives.append(e0 - s0)
+                    before = [e for e in ends if e <= s0]
+                    if k2 >= len(v) // 4 and before: gaps.append(s0 - max(before))
+                    ends.append(e0)
+            gaps.sort(); lives.sort()
+            pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else -1
+            print(f"probe ctagap threads={threads} iters={iters} life_p50={pc(lives, .5)} gap_p10={pc(gaps, .1)} "
+                  f"gap_p50={pc(gaps, .5)} gap_p90={pc(gaps, .9)} n={len(gaps)}")
 
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
