@@ -139,7 +139,7 @@ def sections (p : Params) : List (String × List Row) :=
     atomAcqRelGpu,
     atomRelaxedGpu, ldAcquireGpu, flagHopPs, printfPs, printfLanePs, tryWaitLimit, tryWaitWake, commitCycles⟩ := sync
   let ⟨copyDram, copyL2, issueBytesPerSec, storeCreditBytes⟩ := tma
-  let ⟨emptyGraphPs, kernelGapPs, kernelGapPdlPs, ctaDispatchCycles, gpcLaunchCycles⟩ := launch
+  let ⟨emptyGraphPs, kernelGapPs, kernelGapPdlPs, ctaDispatchCycles, gpcLaunchCycles, ctaRelaunchCycles⟩ := launch
   let ⟨peerGBps, kinds⟩ := link
   [("Structure and clock",
     [row "target" target id, row "features" features Features.render, rowN "sms" sms, row "gpcSMs" gpcSMs showList, rowN "smsps" smsps, rowN "clockMHz" clockMHz] ++
@@ -262,7 +262,7 @@ def sections (p : Params) : List (String × List Row) :=
     [rowN "launch.emptyGraphPs" emptyGraphPs, rowN "launch.kernelGapPs" kernelGapPs,
      rowN "launch.kernelGapPdlPs" kernelGapPdlPs,
      row "launch.ctaDispatchCycles" ctaDispatchCycles (fun (a, b) => s!"{a} (first wave), {b} (after)"),
-     rowN "launch.gpcLaunchCycles" gpcLaunchCycles]),
+     rowN "launch.gpcLaunchCycles" gpcLaunchCycles, rowN "launch.ctaRelaunchCycles" ctaRelaunchCycles]),
    ("Links between GPUs (a mesh's collectives)",
     [rowN "link.peerGBps" peerGBps, row "link.kinds" kinds LinkProto.renderKinds])]
 

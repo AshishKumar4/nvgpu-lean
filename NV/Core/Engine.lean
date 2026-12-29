@@ -2005,7 +2005,8 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             let id := reserved[0]!
             reserved := reserved.extract 1 reserved.size
             let ci := sm.ctas.size
-            let (sm', m', tr) := placeCta kit sm mem si id (t + p.launch.ctaDispatchCycles.value.2) traces
+            let (sm', m', tr) := placeCta kit sm mem si id
+              (t + p.launch.ctaDispatchCycles.value.2 + p.launch.ctaRelaunchCycles.value) traces
             sm := sm'; mem := m'; traces := tr
             placed := placed.push (si, ci, id, 0, k.sharedReserved + k.sharedBytes + l.dynShared)
       -- A barrier whose expected warps have all arrived releases its waiters `barrierCycles`
@@ -2599,6 +2600,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       let (firstWave, later) := p.launch.ctaDispatchCycles.value
       let (start, port) := dispatcher.reserve t (if id < nSms * ctasPerSM then firstWave else later)
       dispatcher := port
+      -- A CTA past the first wave takes a slot another left: its launch on the SM after (`ctaRelaunchCycles`).
+      let start := if id < nSms * ctasPerSM then start else start + p.launch.ctaRelaunchCycles.value
       resident := resident.modify si (· + 1)
       placeFor := placeFor.modify (wOf si) (·.push (si, id, start))
       -- Registered with the L2 side and the cluster directory now, so its cluster's peers reach its

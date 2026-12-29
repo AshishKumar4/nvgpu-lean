@@ -444,6 +444,10 @@ structure LaunchParams where
   /-- Cycles from a kernel's start on the GPCs to its first CTA's dispatch, counted in the kernel's
   elapsed cycles (`gpc__cycles_elapsed`). -/
   gpcLaunchCycles : Fact Nat
+  /-- Cycles from a CTA's end on its SM to the first issue of the CTA that takes its slot, past the first wave: the
+  slot's release and the next CTA's launch on the SM, beyond the dispatcher's own (`ctaDispatchCycles`). 0: none. -/
+  ctaRelaunchCycles : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" }, note := "unmeasured on this part: none" }
   deriving Repr, Inhabited
 
 /-- One of NCCL's protocols (LL, LL128, Simple) as NCCL's own tuning model takes it (NCCL

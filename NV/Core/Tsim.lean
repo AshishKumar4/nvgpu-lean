@@ -263,7 +263,7 @@ def params (p : Params) : Json :=
     ("printfPs", n s.printfPs.value), ("printfLanePs", n s.printfLanePs.value), ("commitCycles", n s.commitCycles.value),
     ("kernelGapPs", n p.launch.kernelGapPs.value), ("kernelGapPdlPs", n p.launch.kernelGapPdlPs.value),
     ("ctaDispatchCycles", Json.arr #[n p.launch.ctaDispatchCycles.value.1, n p.launch.ctaDispatchCycles.value.2]),
-    ("gpcLaunchCycles", n p.launch.gpcLaunchCycles.value)]
+    ("gpcLaunchCycles", n p.launch.gpcLaunchCycles.value), ("ctaRelaunchCycles", n p.launch.ctaRelaunchCycles.value)]
 
 /-- The file `trace.h`'s `Reader.read` reads: its JSON (`config`, `params`, `launch`), the instructions' static
 records, and each warp's events (by key `cta * warps + warp`, in key order), each warp's preceded by their bytes. -/
