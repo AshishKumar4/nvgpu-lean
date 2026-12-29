@@ -320,8 +320,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 39 | inferred (H100 SXM5) | engine | `meas` h100-sxm5/out/dram.ncu.csv | the read's gpu__time_duration, 342.4 µs a GiB |
 | `mem.dramBanks` | 16 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | twice the A100's eight: HBM3 splits a 64-bit channel into two pseudo-channels |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
-| `mem.dramRefreshIntervalPs` | 0 | inferred | engine | ``  |  |
-| `mem.dramRefreshBankPs` | 0 | inferred | engine | ``  |  |
+| `mem.dramRefreshIntervalPs` | 1950000 | inferred | engine | `meas` measurements/h100-sxm5/out/probes.txt:7 | the chase's tail; HBM3's 1.95 µs refresh interval (above 85 °C) fits it |
+| `mem.dramRefreshBankPs` | 230000 | inferred | engine | `meas` measurements/h100-sxm5/out/probes.txt:7 | the chase's tail: 7.7% and 3.6% of loads past the median by more than 150 and 300 cycles |
 
 ## Tensor cores (per SM per cycle, dense)
 

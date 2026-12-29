@@ -329,8 +329,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramRefreshPermille` | 0 | inferred | engine | `meas`  | GDDR7's refresh unmeasured |
 | `mem.dramBanks` | 0 | inferred | engine | `meas`  | GDDR7's banks unmeasured: a read waits on no bank |
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
-| `mem.dramRefreshIntervalPs` | 0 | inferred | engine | ``  |  |
-| `mem.dramRefreshBankPs` | 0 | inferred | engine | ``  |  |
+| `mem.dramRefreshIntervalPs` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
+| `mem.dramRefreshBankPs` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
 
 ## Tensor cores (per SM per cycle, dense)
 
