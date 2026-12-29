@@ -864,6 +864,14 @@ private def readiness (k : Kernel) (timings : Array (Option OpTiming))
     let drained := if s.lastMem > t then s.lastMem
       else if !s.held.isEmpty || !mem.performed si i then max (t + 1) ((mem.nextSm si).getD (t + 1)) else t
     if drained > wait then wait := drained; why := .barrier
+  -- A warp's lanes leave only once its memory requests are answered: an `EXIT` every lane takes holds it until
+  -- then (ncu's "drain" stall, the warp "after EXIT waiting for all memory instructions to complete so that warp
+  -- resources can be freed"; a CTA's last stores lengthen its residency, exitdrain on the A100 and the H100).
+  if ins.opcode == "EXIT" && ins.guard.isNone then
+    let drained := if s.lastMem > t then s.lastMem
+      else if !s.held.isEmpty || !s.mioHeld.isEmpty || !mem.answered si i then
+        max (t + 1) ((mem.nextSm si).getD (t + 1)) else t
+    if drained > wait then wait := drained; why := .fence
   if let some tm := timings[pc]?.join then
     let free := sm.pipes[q * Pipe.count + tm.pipe.index]!.free
     if free > wait then wait := free; why := .pipe

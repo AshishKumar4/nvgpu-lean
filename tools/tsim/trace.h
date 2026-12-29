@@ -63,12 +63,12 @@ struct Static {
   // A read of the SM clock (1) or the global timer (2), 0 none (TSIM0003 on).
   uint8_t clockRead = 0;
   // Derived once (`derive`), for the engine's hot paths: what the opcode and modifiers say.
-  bool isDepbar = false, isBar = false, isWarpgroup = false, isTryWait = false, isShfl = false, isLdsLike = false,
+  bool isDepbar = false, isExit = false, isBar = false, isWarpgroup = false, isTryWait = false, isShfl = false, isLdsLike = false,
        isUtcbar = false, isArrives = false, isSleep = false, sleepSyncs = false, isIndirect = false, isTransfer = false,
        isErrbar = false, isBra = false, braPlain = false, bothQueues = false, sharedQueue = false;
   std::string form;  // opcode.mod.mod…, a fence's name in the parameters
   void derive() {
-    isDepbar = opcode == "DEPBAR"; isBar = opcode == "BAR"; isWarpgroup = opcode == "WARPGROUP";
+    isDepbar = opcode == "DEPBAR"; isExit = opcode == "EXIT"; isBar = opcode == "BAR"; isWarpgroup = opcode == "WARPGROUP";
     isTryWait = opcode == "SYNCS" && hasMod("TRYWAIT"); isShfl = opcode == "SHFL";
     isLdsLike = opcode == "LDS" || opcode == "LDSM"; isUtcbar = opcode == "UTCBAR"; isArrives = opcode == "ARRIVES";
     isSleep = opcode == "NANOSLEEP"; sleepSyncs = hasMod("SYNCS"); isIndirect = opcode == "BRX" || opcode == "JMX";

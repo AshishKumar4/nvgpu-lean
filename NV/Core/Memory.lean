@@ -171,6 +171,9 @@ record, then the side out of the array (`NV.takeAt`). -/
 count. -/
 def performed (m : MemSys) (sm slot : Nat) : Bool := m.sms[sm]!.ordered slot
 
+/-- Whether SM `sm`'s warp in `slot` has every request answered (`SmMem.answered`). -/
+def answered (m : MemSys) (sm slot : Nat) : Bool := m.sms[sm]!.answered slot
+
 /-- A request's id across the GPU: each SM numbers its own requests, so the SM is folded in. -/
 private def globalId (m : MemSys) (sm id : Nat) : Nat := id * m.sms.size + sm
 
