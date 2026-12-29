@@ -2262,9 +2262,12 @@ def print_dispatched(prog, rows, pieces):
     # The labels each chunk is entered at: its first instruction, and every one another chunk branches to.
     gone = [sorted({int(t, 16) for t in re.findall(r"goto L_([0-9a-f]+);", text)}
                    - {i["pc"] for i in prog[a:b]}) for text, a, b in zip(texts, starts, ends)]
-    # The labels each chunk is entered at: every one it holds (its first instruction's among them), each a place a
-    # lane may stop at or another chunk branches to.
-    entries = [{int(x, 16) for x in re.findall(r"L_([0-9a-f]+): TRACE", t)} for t in texts]
+    # The labels each chunk is entered at: the places a lane may stop at it holds (`LIFT_AT`, its first instruction's
+    # among them), and those another chunk branches to.
+    entries = [{int(x, 16) for x in re.findall(r"LIFT_AT\((0x[0-9a-f]+)u\)", t)} for t in texts]
+    for out in gone:
+        for t in out:
+            entries[next(c for c in reversed(range(len(starts))) if prog[starts[c]]["pc"] <= t)].add(t)
     print("constexpr uint32_t LIFT_DONE = 0xffffffffu;")
     # A lane's place between turns: `pc`, its next instruction; `park`, waiting there (`LIFT_SYNC`) for the loop, its
     # wait's `kind` (1, a convergence barrier's lanes, `arg` its index; 2, the live lanes of mask `arg`, the lowest
@@ -2416,8 +2419,16 @@ def main():
     # Each chunk entered at its first instruction (`print_dispatched`), the kernel's first among them.
     targets |= {prog[k]["pc"] for k in [0] + pieces}
     # Where lanes apart may meet: every place a transfer reaches, and the next instruction of one that may part them.
-    meet = targets | RESUME | {i["pc"] + 16 for i in prog if i["op"] in ("BRA", "CALL") and
-                               (i["guard"] or "DIV" in i["mods"] or any(is_pred(o) for o in i["ops"]))}
+    # Where lanes apart may meet: the places a lane stops at, which are the only places lanes apart can be: a transfer
+    # that may part lanes (`parts`) its target and its next instruction, a return's or an indirect branch's sites and
+    # next instruction (RESUME), a chunk's first instruction. A transfer the warp's lanes take together leads to no
+    # such place: its target is no resume point, which a converged kernel's every label being one cost NVVM's -O0
+    # (cuBLAS's sm90 GEMMs past 4 GB).
+    lanes = lambda r: r["f"] == "p" and r["i"] != 7
+    parts = lambda i: i["op"] in ("BRA", "CALL") and ("DIV" in i["mods"] or (i["guard"] and lanes(i["guard"]["r"])) or
+                                                      any(is_pred(o) and lanes(o["r"]) for o in i["ops"]))
+    meet = RESUME | {prog[k]["pc"] for k in [0] + pieces} | {
+        x for i in prog if parts(i) for x in [i["pc"] + 16] + [o["pc"] for o in i["ops"] if o["k"] == "target"]}
     rows = []
     for i in prog:
         pc = i["pc"]
@@ -2425,7 +2436,7 @@ def main():
             continue
         body = bodies[pc]
         # Every place a lane may stop at has its label, which the turn resumes it at (`print_dispatched`).
-        lab = f"L_{pc:x}: TRACE({pc:#x}u); LIFT_AT({pc:#x}u) " if pc in meet else ""
+        lab = (f"L_{pc:x}: TRACE({pc:#x}u); " if pc in targets | meet else "") + (f"LIFT_AT({pc:#x}u) " if pc in meet else "")
         w = wait_of(i, body)
         if w:
             # The kernel's loop orders it: the lanes it lets go here resume at `P_`.
