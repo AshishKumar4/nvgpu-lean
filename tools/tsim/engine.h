@@ -587,12 +587,12 @@ class Engine {
       else drained = t;
       if (drained > waitC) { waitC = drained; why = Stall::barrier; }
     }
-    // Engine.readiness: an EXIT every lane takes waits for the warp's requests to be answered (ncu's drain).
+    // Engine.readiness: an EXIT every lane takes waits for the warp's requests to perform (ncu's drain).
     if (in.isExit && in.guard < 0) {
       u64 nx;
       u64 drained;
       if (s.lastMem > t) drained = s.lastMem;
-      else if (!s.held.empty() || !s.mioHeld.empty() || !smem[si].answered(i))
+      else if (!s.held.empty() || !s.mioHeld.empty() || !smem[si].ordered(i))
         drained = std::max(t + 1, memNextSm(si, nx) ? nx : t + 1);
       else drained = t;
       if (drained > waitC) { waitC = drained; why = Stall::fence; }

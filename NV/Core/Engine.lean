@@ -864,12 +864,14 @@ private def readiness (k : Kernel) (timings : Array (Option OpTiming))
     let drained := if s.lastMem > t then s.lastMem
       else if !s.held.isEmpty || !mem.performed si i then max (t + 1) ((mem.nextSm si).getD (t + 1)) else t
     if drained > wait then wait := drained; why := .barrier
-  -- A warp's lanes leave only once its memory requests are answered: an `EXIT` every lane takes holds it until
-  -- then (ncu's "drain" stall, the warp "after EXIT waiting for all memory instructions to complete so that warp
-  -- resources can be freed"; a CTA's last stores lengthen its residency, exitdrain on the A100 and the H100).
+  -- A warp's lanes leave only once its memory requests have left the SM: an `EXIT` every lane takes holds it
+  -- until they have performed, as a barrier arrival does (ncu's "drain" stall, the warp "after EXIT waiting for all
+  -- memory instructions to complete so that warp resources can be freed"). One CTA an SM at a time, each 16-byte
+  -- store a thread lengthens a CTA's residency by the time its data takes to leave, about 75 cycles for 128
+  -- threads on the A100, the H100, the B200 and the B300 alike (measurements/probes.py): not by an L2 round trip.
   if ins.opcode == "EXIT" && ins.guard.isNone then
     let drained := if s.lastMem > t then s.lastMem
-      else if !s.held.isEmpty || !s.mioHeld.isEmpty || !mem.answered si i then
+      else if !s.held.isEmpty || !s.mioHeld.isEmpty || !mem.performed si i then
         max (t + 1) ((mem.nextSm si).getD (t + 1)) else t
     if drained > wait then wait := drained; why := .fence
   if let some tm := timings[pc]?.join then

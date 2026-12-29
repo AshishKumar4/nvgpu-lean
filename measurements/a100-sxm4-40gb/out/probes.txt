@@ -1,0 +1,6 @@
+# measurements/probes.py on a fleet NVIDIA A100-SXM4-40GB, 570.148.08, 1095 MHz, 1410 MHz (name, driver, SM clock, max), 2026-12-29
+probe shfl_bfly_latency_cycles=23.9
+probe exitdrain stores=0 threads=128 spacing_cycles=372
+probe exitdrain stores=1 threads=128 spacing_cycles=445
+probe exitdrain stores=2 threads=128 spacing_cycles=516
+probe exitdrain stores=8 threads=128 spacing_cycles=1096

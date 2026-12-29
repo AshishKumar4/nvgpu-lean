@@ -321,9 +321,6 @@ def reserve (m : SmMem) (q cta queue : Nat) : SmMem :=
 accesses, by any warp, follow it: a barrier may count the warp's arrival. -/
 def ordered (m : SmMem) (slot : Nat) : Bool := (m.warps.get? slot).all (·.unordered == 0)
 
-/-- Whether every request of the warp in `slot` has been answered: none waiting to leave the SM, none in flight. -/
-def answered (m : SmMem) (slot : Nat) : Bool := (m.warps.get? slot).all fun w => w.queued == 0 && w.inflight == 0
-
 def next (m : SmMem) : Option Nat := m.events.minKey?
 
 private def push (m : SmMem) (t : Nat) (e : SmEv) : SmMem := { m with events := m.events.push t e }

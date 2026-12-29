@@ -12,7 +12,7 @@ def ck(r, what):
 
 PTX = r"""
 .version 8.0
-.target sm_90
+.target sm_80
 .address_size 64
 .extern .shared .align 16 .b8 pad[];
 .visible .entry shfl_lat(.param .u64 out, .param .u32 seed) {

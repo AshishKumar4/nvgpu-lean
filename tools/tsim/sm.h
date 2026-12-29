@@ -209,11 +209,6 @@ struct SmMem {
     auto it = warps.find(slot);
     return it == warps.end() || it->second.unordered == 0;
   }
-  // SmMem.answered: every request of the warp answered, none queued or in flight.
-  bool answered(u64 slot) const {
-    auto it = warps.find(slot);
-    return it == warps.end() || (it->second.queued == 0 && it->second.inflight == 0);
-  }
   bool next(u64& t) const { return events.minKey(t); }
   void push(u64 t, SmEv e) { events.push(t, std::move(e)); }
   void pushDone(u64 t, u64 id) {
