@@ -11,7 +11,8 @@ names others (comma-separated):
 - loadlat: a global load's latency distribution under a streaming grid's load (PROBE_PER_SM CTAs of 512 threads an SM).
 - rowbar: a row-wise kernel's shape (512-thread CTAs, a 16-byte load a thread, a warp reduction, a barrier, a store):
   its CTAs' warps' load spread and the barrier's release past the CTA's start.
-- bwcurve: DRAM's loaded latency against its read rate (512-thread CTAs, 1 to 8 loads a thread, 1 to 4 resident an SM).
+- bwcurve: DRAM's loaded latency against its read rate (512-thread CTAs, 1 to 8 dependent loads a thread, 1 to 4
+  resident an SM); bwilp the same with four independent loads a thread.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
   loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
   a bank shows as a tail).
@@ -498,6 +499,27 @@ BE:
 BDONE:
   ret;
 }
+.visible .entry bwilp(.param .u64 src, .param .u64 out) {
+  .reg .b32 %rt, %rc, %acc, %x<16>, %sm; .reg .b64 %a, %o, %off, %c0, %c2, %v; .reg .pred %z;
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x;
+  mov.u64 %c0, %clock64;
+  mul.wide.u32 %off, %rc, 32768; cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a;
+  ld.param.u64 %a, [src]; add.u64 %a, %a, %off;
+  ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
+  ld.global.v4.u32 {%x4, %x5, %x6, %x7}, [%a+8192];
+  ld.global.v4.u32 {%x8, %x9, %x10, %x11}, [%a+16384];
+  ld.global.v4.u32 {%x12, %x13, %x14, %x15}, [%a+24576];
+  add.u32 %acc, %x0, %x4; add.u32 %acc, %acc, %x8; add.u32 %acc, %acc, %x12; add.u32 %acc, %acc, %x3;
+  bar.sync 0;
+  mov.u64 %c2, %clock64;
+  setp.ne.u32 %z, %rt, 0;
+  @%z bra IDONE;
+  ld.param.u64 %o, [out]; mul.wide.u32 %off, %rc, 32; add.u64 %o, %o, %off;
+  st.global.u64 [%o], %c0; st.global.u64 [%o+8], %c2;
+  mov.u32 %sm, %smid; cvt.u64.u32 %v, %sm; st.global.u64 [%o+16], %v; cvt.u64.u32 %v, %acc; st.global.u64 [%o+24], %v;
+IDONE:
+  ret;
+}
 .visible .entry chase(.param .u64 buf, .param .u64 out, .param .u32 steps) {
   .reg .b64 %p, %o, %i, %a, %t, %w; .reg .b32 %k, %n; .reg .pred %q;
   ld.param.u64 %p, [buf]; ld.param.u64 %o, [out]; ld.param.u32 %n, [steps];
@@ -709,6 +731,25 @@ if want('bwcurve'):
             life.sort(); rates.sort()
             print(f"probe bwcurve resident={resident} unroll={unroll} bytes_per_cycle={pc(rates, .5) * len(by):.0f} "
                   f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
+
+if want('bwilp'):
+    # bwcurve with four independent 16-byte loads a thread (32 KiB a CTA in flight at once), 1, 2 and 4 CTAs resident.
+    f = fn("bwilp"); ck(cu.cuFuncSetAttribute(f, 8, smem), "smem attr")
+    n = sms * int(os.environ.get("PROBE_PER_SM", "64")); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
+    src = alloc(n * 32768); out = alloc(32 * n)
+    ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 32768)), "memset")
+    for resident in (1, 2, 4):
+        launch(f, n, 512, smem // resident - 1024, src, out)
+        h = get(out, 4 * n); life, by = [], {}
+        for c in range(n):
+            life.append(h[4 * c + 1] - h[4 * c]); by.setdefault(h[4 * c + 2], []).append((h[4 * c], h[4 * c + 1]))
+        rates = []
+        for v in by.values():
+            if len(v) < 8: continue
+            v.sort(); rates.append(len(v) * 32768 / (max(e for _, e in v) - v[0][0]))
+        life.sort(); rates.sort()
+        print(f"probe bwilp resident={resident} bytes_per_cycle={pc(rates, .5) * len(by):.0f} "
+              f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
 
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
