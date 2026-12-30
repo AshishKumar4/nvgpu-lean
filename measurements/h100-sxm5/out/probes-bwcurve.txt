@@ -1,0 +1,15 @@
+# measurements/probes.py (bwcurve, bwilp at PROBE_PER_SM=24) on a Modal NVIDIA H100 80GB HBM3, driver 620.70.10, SM clock 1980 MHz (nvidia-smi, unlocked), 2026-12-29; the smaller working sets fit the L2
+probe bwcurve resident=1 unroll=1 bytes_per_cycle=554 life_p10=873 life_p50=1158 life_p90=1521
+probe bwcurve resident=1 unroll=2 bytes_per_cycle=910 life_p10=835 life_p50=1674 life_p90=2461
+probe bwcurve resident=1 unroll=4 bytes_per_cycle=986 life_p10=3269 life_p50=3540 life_p90=3972
+probe bwcurve resident=1 unroll=8 bytes_per_cycle=1048 life_p10=6700 life_p50=7196 life_p90=7812
+probe bwcurve resident=2 unroll=1 bytes_per_cycle=1197 life_p10=808 life_p50=1063 life_p90=1501
+probe bwcurve resident=2 unroll=2 bytes_per_cycle=1833 life_p10=930 life_p50=1624 life_p90=2404
+probe bwcurve resident=2 unroll=4 bytes_per_cycle=1434 life_p10=4169 life_p50=4869 life_p90=5623
+probe bwcurve resident=2 unroll=8 bytes_per_cycle=1457 life_p10=9154 life_p50=10200 life_p90=11321
+probe bwcurve resident=4 unroll=1 bytes_per_cycle=1519 life_p10=1079 life_p50=1555 life_p90=2716
+probe bwcurve resident=4 unroll=2 bytes_per_cycle=2227 life_p10=1364 life_p50=2479 life_p90=4504
+probe bwcurve resident=4 unroll=4 bytes_per_cycle=1598 life_p10=7738 life_p50=9157 life_p90=10506
+probe bwilp resident=1 bytes_per_cycle=1033 life_p10=1256 life_p50=2185 life_p90=3147
+probe bwilp resident=2 bytes_per_cycle=1646 life_p10=2096 life_p50=2727 life_p90=4439
+probe bwilp resident=4 bytes_per_cycle=1621 life_p10=5204 life_p50=6278 life_p90=8283

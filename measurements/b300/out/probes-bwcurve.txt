@@ -1,0 +1,15 @@
+# measurements/probes.py (bwcurve, bwilp at PROBE_PER_SM=24) on a Modal NVIDIA B300 SXM6 AC, driver 620.70.10, SM clock 2032 MHz (nvidia-smi, unlocked), 2026-12-29; the smaller working sets fit the L2
+probe bwcurve resident=1 unroll=1 bytes_per_cycle=629 life_p10=746 life_p50=1135 life_p90=1447
+probe bwcurve resident=1 unroll=2 bytes_per_cycle=1103 life_p10=770 life_p50=1181 life_p90=2322
+probe bwcurve resident=1 unroll=4 bytes_per_cycle=1243 life_p10=1462 life_p50=2949 life_p90=4466
+probe bwcurve resident=1 unroll=8 bytes_per_cycle=1145 life_p10=6851 life_p50=7405 life_p90=8013
+probe bwcurve resident=2 unroll=1 bytes_per_cycle=1237 life_p10=752 life_p50=1140 life_p90=1457
+probe bwcurve resident=2 unroll=2 bytes_per_cycle=2059 life_p10=813 life_p50=1760 life_p90=2100
+probe bwcurve resident=2 unroll=4 bytes_per_cycle=2519 life_p10=1536 life_p50=3368 life_p90=4163
+probe bwcurve resident=2 unroll=8 bytes_per_cycle=2114 life_p10=7225 life_p50=7819 life_p90=8495
+probe bwcurve resident=4 unroll=1 bytes_per_cycle=2163 life_p10=797 life_p50=1187 life_p90=1792
+probe bwcurve resident=4 unroll=2 bytes_per_cycle=3222 life_p10=1021 life_p50=1933 life_p90=3229
+probe bwcurve resident=4 unroll=4 bytes_per_cycle=3976 life_p10=2065 life_p50=3823 life_p90=5470
+probe bwilp resident=1 bytes_per_cycle=1727 life_p10=767 life_p50=1356 life_p90=1892
+probe bwilp resident=2 bytes_per_cycle=2472 life_p10=1314 life_p50=1724 life_p90=2962
+probe bwilp resident=4 bytes_per_cycle=2982 life_p10=2991 life_p50=3736 life_p90=5020
