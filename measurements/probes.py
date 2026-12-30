@@ -14,7 +14,8 @@ names others (comma-separated):
 - bwcurve: DRAM's loaded latency against its read rate (512-thread CTAs, 1 to 8 dependent loads a thread, 1 to 4
   resident an SM); bwilp the same with four independent loads a thread.
 - launchgap: a stream's spacing between one-CTA kernels' starts (global timer) and an empty graph's launch.
-- chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
+- chase: DRAM's latency distribution, one thread chasing a random cycle of PROBE_CHASE_LINES 128-byte lines (2^22, 512 MiB;
+  under 2^20 the cycle stays in the L2 and the probe reads its hit latency) (L2-cached
   loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
   a bank shows as a tail).
 Prints `probe key=value` lines; clock64 cycles, global-timer nanoseconds. PROBE_REPS repeats (5)."""
@@ -790,7 +791,7 @@ if want('launchgap'):
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).
     import random
-    LINES, STEPS = 1 << 22, int(os.environ.get("PROBE_CHASE", "20000"))
+    LINES, STEPS = int(os.environ.get("PROBE_CHASE_LINES", str(1 << 22))), int(os.environ.get("PROBE_CHASE", "20000"))
     order = list(range(1, LINES)); random.Random(7).shuffle(order); order = [0] + order
     nxt = [0] * LINES
     for a, b in zip(order, order[1:] + order[:1]): nxt[a] = b
@@ -805,5 +806,5 @@ if want('chase'):
     t = get(outs, STEPS); lat = sorted(b - a for a, b in zip(t[100:], t[101:]))
     q = lambda x: lat[min(len(lat) - 1, int(x * len(lat)))]
     med = q(0.5)
-    print("probe dram_chase " + " ".join(f"p{int(x * 1000) / 10:g}={q(x)}" for x in (0.1, 0.5, 0.9, 0.95, 0.99, 0.999)) +
+    print(f"probe {'dram' if LINES >= 1 << 20 else 'l2'}_chase lines={LINES} " + " ".join(f"p{int(x * 1000) / 10:g}={q(x)}" for x in (0.1, 0.5, 0.9, 0.95, 0.99, 0.999)) +
           f" max={lat[-1]} over_med_150={sum(v > med + 150 for v in lat) / len(lat):.4f} over_med_300={sum(v > med + 300 for v in lat) / len(lat):.4f} n={len(lat)}")
