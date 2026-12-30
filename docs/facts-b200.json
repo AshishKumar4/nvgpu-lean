@@ -7271,14 +7271,13 @@
    "name": "launch.gpcLaunchCycles",
    "measuredOn": "GH200",
    "kind": "inferred"},
-  {"value": "350",
+  {"value": "585",
    "source":
-   {"ref": "meas", "loc": "measurements/b300/out/probes-ctagap.txt:3-11"},
+   {"ref": "meas", "loc": "measurements/b200/out/probes-b200.txt:3-4"},
    "section": "Launch (picoseconds)",
    "role": "engine",
-   "number": 350,
-   "note":
-   "the gaps' medians and 10th percentiles less the model's at 512 and 1024 threads: 365, 320, 330, 283",
+   "number": 585,
+   "note": "the gaps' medians less the model's at 350, plus 350: 591 and 578",
    "name": "launch.ctaRelaunchCycles",
    "measuredOn": null,
    "kind": "inferred"},

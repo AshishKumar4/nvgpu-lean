@@ -428,7 +428,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `launch.kernelGapPdlPs` | 512000 | measured | engine | `meas`  |  |
 | `launch.ctaDispatchCycles` | 1 (first wave), 2 (after) | inferred | engine | `nvidia-forum-337324` post 2 (NVIDIA staff, 2026-05-29) |  |
 | `launch.gpcLaunchCycles` | 2775 | inferred (GH200) | engine | `meas-gh200`  |  |
-| `launch.ctaRelaunchCycles` | 350 | inferred | engine | `meas` measurements/b300/out/probes-ctagap.txt:3-11 | the gaps' medians and 10th percentiles less the model's at 512 and 1024 threads: 365, 320, 330, 283 |
+| `launch.ctaRelaunchCycles` | 585 | inferred | engine | `meas` measurements/b200/out/probes-b200.txt:3-4 | the gaps' medians less the model's at 350, plus 350: 591 and 578 |
 
 ## Links between GPUs (a mesh's collectives)
 
