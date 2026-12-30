@@ -9,6 +9,10 @@ names others (comma-separated):
 - ctagap: a CTA slot's turnover on its SM (a start less the latest end before it), by CTA size and work.
 - ldsdep: shared loads' latency under load, one CTA of 1 to 32 warps of dependent LDS.32 or LDS.128 chains.
 - loadlat: a global load's latency distribution under a streaming grid's load (PROBE_PER_SM CTAs of 512 threads an SM).
+- rowbar: a row-wise kernel's shape (512-thread CTAs, a 16-byte load a thread, a warp reduction, a barrier, a store):
+  its CTAs' warps' load spread and the barrier's release past the CTA's start.
+- bwcurve: DRAM's loaded latency against its read rate (512-thread CTAs, 1 to 8 dependent loads a thread, 1 to 4
+  resident an SM); bwilp the same with four independent loads a thread.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
   loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
   a bank shows as a tail).
@@ -438,6 +442,84 @@ DE:
 DDONE:
   ret;
 }
+.visible .entry rowbar(.param .u64 src, .param .u64 dst, .param .u64 out, .param .u32 nostore) {
+  .reg .b32 %rt, %rc, %lane, %w, %x<4>, %y, %ns, %sm; .reg .b64 %a, %b, %o, %off, %c0, %c1, %c2, %v; .reg .pred %z, %skip;
+  .shared .align 4 .b32 part[16];
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x; and.b32 %lane, %rt, 31; shr.u32 %w, %rt, 5;
+  mov.u64 %c0, %clock64;
+  mul.wide.u32 %off, %rc, 8192; cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a;
+  ld.param.u64 %a, [src]; add.u64 %a, %a, %off;
+  ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
+  add.u32 %y, %x0, %x1; add.u32 %y, %y, %x2; add.u32 %y, %y, %x3;
+  shfl.sync.bfly.b32 %x0, %y, 16, 31, -1; add.u32 %y, %y, %x0;
+  shfl.sync.bfly.b32 %x0, %y, 8, 31, -1; add.u32 %y, %y, %x0;
+  mov.u64 %c1, %clock64;
+  setp.ne.u32 %z, %lane, 0;
+  shl.b32 %x3, %w, 2; mov.u32 %x2, part; add.u32 %x3, %x3, %x2;
+  @!%z st.shared.u32 [%x3], %y;
+  bar.sync 0;
+  ld.shared.u32 %x1, [part];
+  mov.u64 %c2, %clock64;
+  add.u32 %x0, %x0, %x1;
+  ld.param.u64 %b, [dst]; add.u64 %b, %b, %off;
+  ld.param.u32 %ns, [nostore]; setp.ne.u32 %skip, %ns, 0;
+  @!%skip st.global.v4.u32 [%b], {%x0, %x1, %x2, %x3};
+  @%z bra RDONE;
+  ld.param.u64 %o, [out];
+  mad.lo.u32 %x2, %rc, 16, %w; mul.wide.u32 %off, %x2, 32; add.u64 %o, %o, %off;
+  st.global.u64 [%o], %c0; st.global.u64 [%o+8], %c1; st.global.u64 [%o+16], %c2;
+  mov.u32 %sm, %smid; cvt.u64.u32 %v, %sm; st.global.u64 [%o+24], %v;
+RDONE:
+  ret;
+}
+.visible .entry bwcurve(.param .u64 src, .param .u64 out, .param .u32 unroll) {
+  .reg .b32 %rt, %rc, %lane, %w, %u, %k, %acc, %x<4>, %sm; .reg .b64 %a, %o, %off, %c0, %c2, %v, %step; .reg .pred %z, %more;
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x; and.b32 %lane, %rt, 31; shr.u32 %w, %rt, 5;
+  ld.param.u32 %u, [unroll];
+  mov.u64 %c0, %clock64;
+  mul.wide.u32 %off, %rc, 8192; mul.lo.u64 %off, %off, 1; cvt.u64.u32 %a, %u; mul.lo.u64 %off, %off, %a;
+  cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a;
+  ld.param.u64 %a, [src]; add.u64 %a, %a, %off;
+  mov.u32 %acc, 0; mov.u32 %k, 0;
+BL:
+  setp.lt.u32 %more, %k, %u;
+  @!%more bra BE;
+  ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
+  add.u32 %acc, %acc, %x0; add.u32 %acc, %acc, %x3;
+  add.u64 %a, %a, 8192; add.u32 %k, %k, 1;
+  bra BL;
+BE:
+  bar.sync 0;
+  mov.u64 %c2, %clock64;
+  setp.ne.u32 %z, %rt, 0;
+  @%z bra BDONE;
+  ld.param.u64 %o, [out]; mul.wide.u32 %off, %rc, 32; add.u64 %o, %o, %off;
+  st.global.u64 [%o], %c0; st.global.u64 [%o+8], %c2;
+  mov.u32 %sm, %smid; cvt.u64.u32 %v, %sm; st.global.u64 [%o+16], %v; cvt.u64.u32 %v, %acc; st.global.u64 [%o+24], %v;
+BDONE:
+  ret;
+}
+.visible .entry bwilp(.param .u64 src, .param .u64 out) {
+  .reg .b32 %rt, %rc, %acc, %x<16>, %sm; .reg .b64 %a, %o, %off, %c0, %c2, %v; .reg .pred %z;
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x;
+  mov.u64 %c0, %clock64;
+  mul.wide.u32 %off, %rc, 32768; cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a;
+  ld.param.u64 %a, [src]; add.u64 %a, %a, %off;
+  ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
+  ld.global.v4.u32 {%x4, %x5, %x6, %x7}, [%a+8192];
+  ld.global.v4.u32 {%x8, %x9, %x10, %x11}, [%a+16384];
+  ld.global.v4.u32 {%x12, %x13, %x14, %x15}, [%a+24576];
+  add.u32 %acc, %x0, %x4; add.u32 %acc, %acc, %x8; add.u32 %acc, %acc, %x12; add.u32 %acc, %acc, %x3;
+  bar.sync 0;
+  mov.u64 %c2, %clock64;
+  setp.ne.u32 %z, %rt, 0;
+  @%z bra IDONE;
+  ld.param.u64 %o, [out]; mul.wide.u32 %off, %rc, 32; add.u64 %o, %o, %off;
+  st.global.u64 [%o], %c0; st.global.u64 [%o+8], %c2;
+  mov.u32 %sm, %smid; cvt.u64.u32 %v, %sm; st.global.u64 [%o+16], %v; cvt.u64.u32 %v, %acc; st.global.u64 [%o+24], %v;
+IDONE:
+  ret;
+}
 .visible .entry chase(.param .u64 buf, .param .u64 out, .param .u32 steps) {
   .reg .b64 %p, %o, %i, %a, %t, %w; .reg .b32 %k, %n; .reg .pred %q;
   ld.param.u64 %p, [buf]; ld.param.u64 %o, [out]; ld.param.u32 %n, [steps];
@@ -599,6 +681,75 @@ if want('loadlat'):
     q = lambda x: lat[min(len(lat) - 1, int(x * len(lat)))]
     print(f"probe loadlat ctas={n} iters={min(iters, 64)} p10={q(.1)} p50={q(.5)} p90={q(.9)} p99={q(.99)} "
           f"mean={sum(lat) / len(lat):.0f} n={len(lat)}")
+
+if want('rowbar'):
+    # A row-wise kernel's shape (a Rime RMS norm forward's): CTAs of 512 threads, each thread one 16-byte load of its
+    # CTA's 8 KiB row, a warp reduction, a CTA barrier and one 16-byte store (none with nostore), PROBE_PER_SM CTAs an
+    # SM (24) of 4 resident; each warp's SM clock at its start, its load's use and the barrier's release, and its SM.
+    # The spread of a CTA's warps' loads (the last less the first), its life (the barrier's release past its first
+    # warp's start), and each SM's period (its CTAs' starts' span over its slots' turns) less the life: the store,
+    # the exit and the relaunch.
+    per = int(os.environ.get("PROBE_PER_SM", "24")); n = sms * per
+    src = alloc(n * 8192); dst = alloc(n * 8192); out = alloc(32 * 16 * n)
+    ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 8192)), "memset")
+    f = fn("rowbar"); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
+    for nostore in (0, 1):
+        launch(f, n, 512, 0, src, dst, out, nostore)
+        h = get(out, 4 * 16 * n); spread, life, by = [], [], {}
+        for c in range(n):
+            w = [h[4 * (16 * c + i): 4 * (16 * c + i) + 4] for i in range(16)]
+            s0 = min(x[0] for x in w); s2 = max(x[2] for x in w)
+            spread.append(max(x[1] for x in w) - min(x[1] for x in w)); life.append(s2 - s0)
+            by.setdefault(w[0][3], []).append(s0)
+        periods = sorted((max(v) - min(v)) * 4 / max(1, len(v) - 4) for v in by.values() if len(v) > 8)
+        spread.sort(); life.sort()
+        print(f"probe rowbar store={1 - nostore} ctas={n} spread_p50={pc(spread, .5)} spread_p90={pc(spread, .9)} "
+              f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)} period_p50={pc(periods, .5):.0f} "
+              f"after_life={pc(periods, .5) - pc(life, .5):.0f}")
+
+if want('bwcurve'):
+    # DRAM's latency against its load: CTAs of 512 threads, each thread UNROLL independent 16-byte loads (its CTA's
+    # UNROLL rows of 8 KiB), a barrier and no store; RESIDENT CTAs an SM at once (dynamic shared memory), 64 CTAs an SM
+    # in all. Each SM's period over its CTAs gives the GPU's read rate (bytes a cycle, all SMs); a CTA's life (its
+    # barrier's release past its start) the loaded latency at that rate.
+    f = fn("bwcurve"); ck(cu.cuFuncSetAttribute(f, 8, smem), "smem attr")
+    n = sms * int(os.environ.get("PROBE_PER_SM", "64")); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
+    umax = 8; src = alloc(n * 8192 * umax); out = alloc(32 * n)
+    ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 8192 * umax)), "memset")
+    for resident in (1, 2, 4):
+        for unroll in (1, 2, 4, 8):
+            if resident * unroll > 16: continue
+            launch(f, n, 512, smem // resident - 1024, src, out, unroll)
+            h = get(out, 4 * n); life, by = [], {}
+            for c in range(n):
+                life.append(h[4 * c + 1] - h[4 * c]); by.setdefault(h[4 * c + 2], []).append((h[4 * c], h[4 * c + 1]))
+            rates = []
+            for v in by.values():
+                if len(v) < 8: continue
+                v.sort(); span = max(e for _, e in v) - v[0][0]
+                rates.append(len(v) * unroll * 8192 / span)
+            life.sort(); rates.sort()
+            print(f"probe bwcurve resident={resident} unroll={unroll} bytes_per_cycle={pc(rates, .5) * len(by):.0f} "
+                  f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
+
+if want('bwilp'):
+    # bwcurve with four independent 16-byte loads a thread (32 KiB a CTA in flight at once), 1, 2 and 4 CTAs resident.
+    f = fn("bwilp"); ck(cu.cuFuncSetAttribute(f, 8, smem), "smem attr")
+    n = sms * int(os.environ.get("PROBE_PER_SM", "64")); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
+    src = alloc(n * 32768); out = alloc(32 * n)
+    ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 32768)), "memset")
+    for resident in (1, 2, 4):
+        launch(f, n, 512, smem // resident - 1024, src, out)
+        h = get(out, 4 * n); life, by = [], {}
+        for c in range(n):
+            life.append(h[4 * c + 1] - h[4 * c]); by.setdefault(h[4 * c + 2], []).append((h[4 * c], h[4 * c + 1]))
+        rates = []
+        for v in by.values():
+            if len(v) < 8: continue
+            v.sort(); rates.append(len(v) * 32768 / (max(e for _, e in v) - v[0][0]))
+        life.sort(); rates.sort()
+        print(f"probe bwilp resident={resident} bytes_per_cycle={pc(rates, .5) * len(by):.0f} "
+              f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
 
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).

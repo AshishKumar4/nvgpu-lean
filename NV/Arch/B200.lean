@@ -411,6 +411,15 @@ def b300 : Params := { b200 with
     dramLatency := inferred 880 "meas" "b300/out/modal-1224/rwsweep.txt:1-3"
       "read rounds -3, -4, -3% and the chase +1, +9, +4% against 781's -12, -13, -12% and -9, -2, -6%"
     dramLatencyRefMHz := measOn 2032 "measurements/b300/out/modal-1224/gpu.txt:1" "nvidia-smi's SM clock, unlocked"
+    -- probes.py's bwilp on a B300 at 2032 MHz: 512-thread CTAs, four independent 16-byte loads a thread, four CTAs an
+    -- SM, read 2982 bytes a cycle (6.06 TB/s) where the model at the B200's 7.672 TB/s read 3521; rowbar's read-only
+    -- row kernel (Rime's RMS norm forward's shape, 32708 CTAs) took 2808 cycles an SM's CTA where it took 2384, and the
+    -- norm forward itself 285 thousand where the model took 246 (-13.9%). At 80% of the B200's rate its replay takes
+    -- 266 thousand (-6.9%) and the backward's 588 (-3.9%).
+    dramBytesPerSec := inferred 6138000000000 "meas" "measurements/b300/out/probes-bwcurve.txt:13-15"
+      "bwilp's read rate at four CTAs an SM, 2982 bytes a cycle at 2032 MHz, against the model's 3521 at 7.672 TB/s"
+    dramStreamBytesPerSec := inferred 6060000000000 "meas" "measurements/b300/out/probes-bwcurve.txt:15"
+      "bwilp at four CTAs an SM: 2982 bytes a cycle at 2032 MHz"
     -- mioq.cu's four warps of one sub-partition: LDS.64 117/403 and LDS.128 208/721 cycles at N 8/32, the model's
     -- 128/394 and 212/737 at 125000 (as the H100's); STS.32 107/524 and STS.64 154/710, its stores' least-squares
     -- fit over the address interval.
