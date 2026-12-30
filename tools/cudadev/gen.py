@@ -24,6 +24,8 @@ enum = set(re.findall(r'\b(CU_DEVICE_ATTRIBUTE_[A-Z0-9_]+)\s*=', header))
 # (part, marketing name, target, attribute file)
 PARTS = [
     ("h200", "NVIDIA H200", "sm_90a", "tools/cudadev/attributes/h200.txt"),
+    # Inferred: the H200's capture with the GH200's own memory and name (attributes/gh200.txt).
+    ("gh200", "NVIDIA GH200 480GB", "sm_90a", "tools/cudadev/attributes/gh200.txt"),
     ("h100", "NVIDIA H100 80GB HBM3", "sm_90a", "tools/cudadev/attributes/h100.txt"),
     ("h100-pcie", "NVIDIA H100 PCIe", "sm_90a", "tools/cudadev/attributes/h100-pcie.txt"),
     ("h100-nvl", "NVIDIA H100 NVL", "sm_90a", "tools/cudadev/attributes/h100-nvl.txt"),

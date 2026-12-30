@@ -7,8 +7,8 @@
 // (module.h: fat binaries, modules and libraries; stream.h: streams, events, copies and launches;
 // graph.h: graphs and stream capture; tmap.h: tensor maps; runtime_tables.h: the runtime's tables).
 //
-// Environment: NVGPU_LEAN_GPU (h200 | h100 | h100-pcie | h100-nvl | a100-40 | a100-80 | b200 |
-// rtxpro6000; default h200), NVGPU_LEAN_TIMED=1 (cycle-level runs; default functional; any other value
+// Environment: NVGPU_LEAN_GPU (h200 | gh200 | h100 | h100-pcie | h100-nvl | a100-40 | a100-80 | b200 |
+// b300 | rtxpro6000; default h200), NVGPU_LEAN_TIMED=1 (cycle-level runs; default functional; any other value
 // but 0: the kernels whose name contains it timed, the rest functional),
 // NVGPU_LEAN_CUDA (the toolkit whose cuobjdump/ptxas to use; default /usr/local/cuda),
 // NVGPU_LEAN_CUOBJDUMP_OLD (a CUDA 12 cuobjdump, for cubins in the ELF format before CUDA 13's),
