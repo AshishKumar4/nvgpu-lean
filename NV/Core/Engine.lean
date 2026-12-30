@@ -115,6 +115,9 @@ where a run goes wrong. -/
   (named by `Kernel.module`), its kernels in file order (`Kernel.codeOffset`), so prefetching runs
   across kernel boundaries as on silicon and modules don't alias in a `Machine`'s caches. -/
   codeBase : Nat := kernel.module.toNat % 65536 * 16777216 + kernel.codeOffset
+  /-- The device's clock at the launch's first cycle, in its cycles (`Device.cycles`, the launches before it and their
+  gaps): what `%clock64` and `%globaltimer` count from, as a GPU's run on across its kernels. -/
+  clockBase : Nat := 0
 
 /-- Why a warp did not issue, after Nsight Compute's warp states
 (`smsp__pcsamp_warps_issue_stalled_*`). -/
@@ -1442,7 +1445,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
           sm := { sm with constIndexedLast := sm.constIndexedLast.insert q key }
           pure (if same then { tm with holds := false, latency := max 1 ins.ctrl.stall } else tm)
         | none => pure tm
-      let env := { s.env with clock := t, timeNs := t * 1000 / p.clockMHz.value }
+      let env := { s.env with clock := l.clockBase + t, timeNs := (l.clockBase + t) * 1000 / p.clockMHz.value }
       s := match l.dumpAt with
         | some at_ =>
           if ins.pc == at_ && ctaLinear s.env.ctx == 0 then

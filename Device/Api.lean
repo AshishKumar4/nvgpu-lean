@@ -404,8 +404,14 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
   -- `NVGPU_LEAN_UNCHECKED=1`: the request machine does not check the SMs' shared-memory requests
   -- (`Memory.Config.checked`): the same cycles and values, a long launch's L2 phase lighter.
   let checked := !((← IO.getEnv "NVGPU_LEAN_UNCHECKED").any (· != "0"))
-  let l := { l with races := checks, workers, untilCycle, progressMs, checked }
+  -- The device's clock at the launch's first CTA: a kernel's `%clock64` and `%globaltimer` run on from the launches
+  -- before it and their gaps (`Launch.clockBase`).
+  let l := { l with races := checks, workers, untilCycle, progressMs, checked, clockBase := d.cycles + start }
   let kernel := l.kernel
+  -- A kernel that reads the clock or the global timer writes what the clock was: its recorded result is the one
+  -- launched at the same clock.
+  let readsTime := kernel.code.any fun i => i.operands.any fun o =>
+    o == .name "SR_CLOCKLO" || o == .name "SR_CLOCKHI" || o == .name "SR_GLOBALTIMERLO" || o == .name "SR_GLOBALTIMERHI"
   -- `NVGPU_LEAN_LAUNCH_CACHE`: a launch whose result is recorded is not simulated (`Cache`); not
   -- with the trace, the spans or the race check, whose output a recorded result does not hold, nor
   -- with a stop, whose result is a sample's.
@@ -427,6 +433,7 @@ def launchWith (cacheable : Bool) (d : Device) (k gx gy gz bx by_ bz cx cy cz sm
     let (cx, cy, cz) := l.cluster
     key := [gx, gy, gz, bx, by_, bz, cx, cy, cz, l.dynShared, if l.functional then 1 else 0, workers].foldl
       Cache.Digest.nat key
+    if readsTime then key := key.nat l.clockBase
     key := (key.add l.params).add (Cache.encodeMachine d.machine)
     -- `NVGPU_LEAN_LAUNCH_CACHE_PARTS`: each part of the key to standard error (why a launch missed).
     if (← IO.getEnv "NVGPU_LEAN_LAUNCH_CACHE_PARTS").isSome then
