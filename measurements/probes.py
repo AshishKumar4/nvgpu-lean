@@ -11,6 +11,8 @@ names others (comma-separated):
 - loadlat: a global load's latency distribution under a streaming grid's load (PROBE_PER_SM CTAs of 512 threads an SM).
 - rowbar: a row-wise kernel's shape (512-thread CTAs, a 16-byte load a thread, a warp reduction, a barrier, a store):
   its CTAs' warps' load spread and the barrier's release past the CTA's start.
+- PROBE_FLUSH=MB (bwcurve, bwilp): that much other memory written before each launch, its source out of the L2;
+  bwilp also times each launch by events (bytes over its time).
 - bwcurve: DRAM's loaded latency against its read rate (512-thread CTAs, 1 to 8 dependent loads a thread, 1 to 4
   resident an SM); bwilp the same with four independent loads a thread.
 - launchgap: a stream's spacing between one-CTA kernels' starts (global timer) and an empty graph's launch.
@@ -727,9 +729,11 @@ if want('bwcurve'):
     n = sms * int(os.environ.get("PROBE_PER_SM", "64")); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
     umax = 8; src = alloc(n * 8192 * umax); out = alloc(32 * n)
     ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 8192 * umax)), "memset")
+    flush_mb = int(os.environ.get("PROBE_FLUSH", "0")); flush = alloc(flush_mb << 20) if flush_mb else None
     for resident in (1, 2, 4):
         for unroll in (1, 2, 4, 8):
             if resident * unroll > 16: continue
+            if flush: ck(cu.cuMemsetD8_v2(flush, 2, ctypes.c_size_t(flush_mb << 20)), "flush")
             launch(f, n, 512, smem // resident - 1024, src, out, unroll)
             h = get(out, 4 * n); life, by = [], {}
             for c in range(n):
@@ -749,8 +753,17 @@ if want('bwilp'):
     n = sms * int(os.environ.get("PROBE_PER_SM", "64")); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))]
     src = alloc(n * 32768); out = alloc(32 * n)
     ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 32768)), "memset")
+    # PROBE_FLUSH=MB: that much other memory written after each launch's source, so none of the source stays in the L2.
+    flush_mb = int(os.environ.get("PROBE_FLUSH", "0")); flush = alloc(flush_mb << 20) if flush_mb else None
+    e0, e1 = ctypes.c_void_p(), ctypes.c_void_p()
+    ck(cu.cuEventCreate(ctypes.byref(e0), 0), "event"); ck(cu.cuEventCreate(ctypes.byref(e1), 0), "event")
     for resident in (1, 2, 4):
+        if flush: ck(cu.cuMemsetD8_v2(flush, 2, ctypes.c_size_t(flush_mb << 20)), "flush")
+        ck(cu.cuEventRecord(e0, None), "record")
         launch(f, n, 512, smem // resident - 1024, src, out)
+        ck(cu.cuEventRecord(e1, None), "record"); ck(cu.cuEventSynchronize(e1), "sync")
+        ms = ctypes.c_float(); ck(cu.cuEventElapsedTime(ctypes.byref(ms), e0, e1), "elapsed")
+        print(f"probe bwilp_event resident={resident} bytes={n * 32768} us={ms.value * 1000:.1f} gb_per_s={n * 32768 / (ms.value * 1e6):.1f}")
         h = get(out, 4 * n); life, by = [], {}
         for c in range(n):
             life.append(h[4 * c + 1] - h[4 * c]); by.setdefault(h[4 * c + 2], []).append((h[4 * c], h[4 * c + 1]))
