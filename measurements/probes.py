@@ -13,6 +13,7 @@ names others (comma-separated):
   its CTAs' warps' load spread and the barrier's release past the CTA's start.
 - bwcurve: DRAM's loaded latency against its read rate (512-thread CTAs, 1 to 8 dependent loads a thread, 1 to 4
   resident an SM); bwilp the same with four independent loads a thread.
+- launchgap: a stream's spacing between one-CTA kernels' starts (global timer) and an empty graph's launch.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of 128-byte lines over 512 MiB (L2-cached
   loads, the cycle far past any L2), each load's cycles the spacing of the clock reads it separates (a refresh blocking
   a bank shows as a tail).
@@ -520,6 +521,15 @@ BDONE:
 IDONE:
   ret;
 }
+.visible .entry gapstamp(.param .u64 out, .param .u32 which) {
+  .reg .b32 %rt, %w; .reg .b64 %o, %off, %g; .reg .pred %z;
+  mov.u32 %rt, %tid.x; setp.ne.u32 %z, %rt, 0; @%z bra GSD;
+  ld.param.u32 %w, [which]; ld.param.u64 %o, [out]; mul.wide.u32 %off, %w, 16; add.u64 %o, %o, %off;
+  mov.u64 %g, %globaltimer; st.global.u64 [%o], %g;
+  mov.u64 %g, %globaltimer; st.global.u64 [%o+8], %g;
+GSD:
+  ret;
+}
 .visible .entry chase(.param .u64 buf, .param .u64 out, .param .u32 steps) {
   .reg .b64 %p, %o, %i, %a, %t, %w; .reg .b32 %k, %n; .reg .pred %q;
   ld.param.u64 %p, [buf]; ld.param.u64 %o, [out]; ld.param.u32 %n, [steps];
@@ -750,6 +760,32 @@ if want('bwilp'):
         life.sort(); rates.sort()
         print(f"probe bwilp resident={resident} bytes_per_cycle={pc(rates, .5) * len(by):.0f} "
               f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
+
+if want('launchgap'):
+    # A stream's gap between kernels: N one-CTA kernels back to back, each stamping the global timer at its start; the
+    # median spacing of starts (ns), less a kernel's own run; and an empty graph's launch, cuEventElapsedTime around
+    # REPS*10 cuGraphLaunch calls of a graph with no nodes (ns each).
+    f = fn("gapstamp"); N = 200; out = alloc(16 * N)
+    vals = [ctypes.c_uint64(out.value), ctypes.c_uint32(0)]
+    ptrs = (ctypes.c_void_p * 2)(*[ctypes.cast(ctypes.pointer(v), ctypes.c_void_p) for v in vals])
+    for i in range(N):
+        vals[1].value = i
+        ck(cu.cuLaunchKernel(f, 1, 1, 1, 32, 1, 1, 0, None, ptrs, None), "launch")
+    ck(cu.cuCtxSynchronize(), "sync")
+    h = get(out, 2 * N); starts = [h[2 * i] for i in range(N)]
+    gaps = sorted(b - a for a, b in zip(starts[10:], starts[11:]))
+    print(f"probe launchgap kernels={N} start_spacing_ns_p50={gaps[len(gaps) // 2]} p10={gaps[len(gaps) // 10]} p90={gaps[9 * len(gaps) // 10]}")
+    g = ctypes.c_void_p(); ck(cu.cuGraphCreate(ctypes.byref(g), 0), "graph")
+    ge = ctypes.c_void_p(); ck(cu.cuGraphInstantiateWithFlags(ctypes.byref(ge), g, ctypes.c_ulonglong(0)), "instantiate")
+    e0, e1 = ctypes.c_void_p(), ctypes.c_void_p()
+    ck(cu.cuEventCreate(ctypes.byref(e0), 0), "event"); ck(cu.cuEventCreate(ctypes.byref(e1), 0), "event")
+    M = 10 * max(REPS, 1)
+    for _ in range(3): ck(cu.cuGraphLaunch(ge, None), "graph launch")
+    ck(cu.cuEventRecord(e0, None), "record")
+    for _ in range(M): ck(cu.cuGraphLaunch(ge, None), "graph launch")
+    ck(cu.cuEventRecord(e1, None), "record"); ck(cu.cuEventSynchronize(e1), "sync")
+    ms = ctypes.c_float(); ck(cu.cuEventElapsedTime(ctypes.byref(ms), e0, e1), "elapsed")
+    print(f"probe launchgap empty_graph_ns={ms.value * 1e6 / M:.0f} graphs={M}")
 
 if want('chase'):
     # DRAM's latency distribution: a random cycle over LINES 128-byte lines (each line's first word the next line's index).

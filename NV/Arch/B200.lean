@@ -301,12 +301,10 @@ def b200 : Params := {
     kernelGapPdlPs := measOn 512000 ""
     ctaDispatchCycles
     gpcLaunchCycles := onH200 gpcLaunchCycles
-    -- probes.py's ctagap on a B300 (64 CTAs an SM, 200 dependent multiply-adds a thread, its CTAs' lives the model's
-    -- within 2%): a CTA's start less the latest end on its SM, median 426, 531 and 524 cycles at 128, 512 and 1024
-    -- threads, where the model's were 170, 166 and 194; its 10th percentile 201, 360 and 349 against 36, 40 and 66.
-    -- A B200 SM's taken as the B300's (inferred).
-    ctaRelaunchCycles := inferred 350 "meas" "measurements/b300/out/probes-ctagap.txt:3-11"
-      "the gaps' medians and 10th percentiles less the model's at 512 and 1024 threads: 365, 320, 330, 283" }
+    -- probes.py's ctagap on a B200 (24 CTAs an SM, 200 dependent multiply-adds a thread): a CTA's start less the latest
+    -- end on its SM, median 741 and 734 cycles at 512 and 1024 threads, where the model with 350 took 500 and 506.
+    ctaRelaunchCycles := inferred 585 "meas" "measurements/b200/out/probes-b200.txt:3-4"
+      "the gaps' medians less the model's at 350, plus 350: 591 and 578" }
   link := {
     peerGBps := doc 900 "hgx-b200" "HGX B200 and HGX B300: NVLink GPU-to-GPU bandwidth 1.8 TB/s"
       ""
@@ -407,6 +405,12 @@ def b300 : Params := { b200 with
   -- `rwsweep.cu` on a Modal B300 at 2032 MHz: with the B200's 781 cycles a streaming warp's read rounds came
   -- 12% short at 2, 4 and 7 warps an SM and the chase's loads 2–9%; at 880, rounds within 4% and the chase
   -- within 9% (at 980, rounds 6–8% long and the chase 11–20%).
+  -- probes.py's ctagap on a B300 (64 CTAs an SM, 200 dependent multiply-adds a thread, its CTAs' lives the model's
+  -- within 2%): a CTA's start less the latest end on its SM, median 426, 531 and 524 cycles at 128, 512 and 1024
+  -- threads, where the model's were 170, 166 and 194; its 10th percentile 201, 360 and 349 against 36, 40 and 66.
+  launch := { b200.launch with
+    ctaRelaunchCycles := inferred 350 "meas" "measurements/b300/out/probes-ctagap.txt:3-11"
+      "the gaps' medians and 10th percentiles less the model's at 512 and 1024 threads: 365, 320, 330, 283" }
   mem := { b200.mem with
     dramLatency := inferred 880 "meas" "b300/out/modal-1224/rwsweep.txt:1-3"
       "read rounds -3, -4, -3% and the chase +1, +9, +4% against 781's -12, -13, -12% and -9, -2, -6%"

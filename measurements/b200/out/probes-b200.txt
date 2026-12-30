@@ -1,0 +1,13 @@
+# measurements/probes.py (ctagap, rowbar, bwilp, launchgap at PROBE_PER_SM=24; rowbar at 221) on a Modal NVIDIA B200, driver 620.70.10, SM clock 1965 MHz (nvidia-smi, unlocked), 2026-12-30
+probe ctagap threads=128 iters=200 life_p50=11923 gap_p10=115 gap_p50=388 gap_p90=779 n=1184
+probe ctagap threads=512 iters=200 life_p50=12852 gap_p10=354 gap_p50=741 gap_p90=832 n=2664
+probe ctagap threads=1024 iters=200 life_p50=13133 gap_p10=342 gap_p50=734 gap_p90=777 n=2664
+probe rowbar store=1 ctas=3552 spread_p50=397 spread_p90=872 life_p10=824 life_p50=1208 life_p90=1658 period_p50=2691 after_life=1483
+probe rowbar store=0 ctas=3552 spread_p50=204 spread_p90=492 life_p10=671 life_p50=957 life_p90=1276 period_p50=2200 after_life=1243
+probe bwilp resident=1 bytes_per_cycle=1781 life_p10=759 life_p50=1319 life_p90=1893
+probe bwilp resident=2 bytes_per_cycle=2563 life_p10=1273 life_p50=1678 life_p90=2692
+probe bwilp resident=4 bytes_per_cycle=3147 life_p10=2853 life_p50=3529 life_p90=4792
+probe launchgap kernels=200 start_spacing_ns_p50=3040 p10=2368 p90=3616
+probe launchgap empty_graph_ns=832 graphs=10
+probe rowbar store=1 ctas=32708 spread_p50=1197 spread_p90=1881 life_p10=1940 life_p50=2440 life_p90=3148 period_p50=3705 after_life=1265
+probe rowbar store=0 ctas=32708 spread_p50=713 spread_p90=1065 life_p10=1379 life_p50=1670 life_p90=2087 period_p50=2735 after_life=1065
