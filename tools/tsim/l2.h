@@ -204,19 +204,19 @@ struct L2Mem {
     u64 i = ch * c.dramBanks + spread(grp, c.dramBanks);
     u64 n = c.channels * c.dramBanks;
     if (bankFree.size() <= i) { bankFree.resize(n, 0); bankRow.resize(n, {0, 0}); }
-    // L2Mem.bankAccess: the bank's refresh windows; an access in one waits for its end, a row a refresh followed is closed.
-    u64 inRefresh = t, period = 0;
-    if (c.refreshInterval != 0 && c.refreshCycles != 0) {
-      u64 shifted = t + i * c.refreshInterval / n;
-      u64 x = shifted % c.refreshInterval;
-      if (x < c.refreshCycles) inRefresh = t + (c.refreshCycles - x);
-      period = shifted / c.refreshInterval;
-    }
+    // L2Mem.bankAccess: the bank's refresh windows, judged at the cycle the access reaches the bank (after the
+    // accesses queued before it); one starting in a window starts at its end, and a refresh since a row opened closed it.
+    bool refreshing = c.refreshInterval != 0 && c.refreshCycles != 0;
+    u64 offset = refreshing ? i * c.refreshInterval / n : 0;
+    auto window = [&](u64 s) { return refreshing ? (s + offset) / c.refreshInterval : 0; };
+    auto pastRefresh = [&](u64 s) {
+      if (!refreshing) return s;
+      u64 x = (s + offset) % c.refreshInterval;
+      return x < c.refreshCycles ? s + (c.refreshCycles - x) : s;
+    };
     auto [row, opened] = bankRow[i];
-    bool sameWindow = c.refreshInterval == 0 || c.refreshCycles == 0 ||
-                      (opened + i * c.refreshInterval / n) / c.refreshInterval == period;
-    if (row == grp + 1 && inRefresh == t && sameWindow) return opened - std::min(opened, t);
-    u64 start = std::max(inRefresh, bankFree[i]);
+    if (row == grp + 1 && pastRefresh(t) == t && window(t) == window(opened)) return opened - std::min(opened, t);
+    u64 start = pastRefresh(std::max(t, bankFree[i]));
     bankFree[i] = start + cycles;
     bankRow[i] = {grp + 1, start};
     return start - t + c.rowMiss;

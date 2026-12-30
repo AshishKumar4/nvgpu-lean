@@ -320,18 +320,18 @@ private def bankAccess (m : L2Mem) (ch line t cycles : Nat) : Nat × L2Mem := Id
   let m := if m.bankFree.size > i then m else
     { m with bankFree := m.bankFree ++ Array.replicate (n - m.bankFree.size) 0,
              bankRow := m.bankRow ++ Array.replicate (n - m.bankRow.size) (0, 0) }
-  -- Its refresh (`Config.refreshInterval`): bank `i`'s windows begin `i`'s share of the interval in; an access in one
-  -- waits for its end, and a refresh since a row opened has closed it.
-  let (inRefresh, period) : Nat × Nat :=
-    if c.refreshInterval == 0 || c.refreshCycles == 0 then (t, 0) else
-      let shifted := t + i * c.refreshInterval / n
-      let x := shifted % c.refreshInterval
-      (if x < c.refreshCycles then t + (c.refreshCycles - x) else t, shifted / c.refreshInterval)
+  -- Its refresh (`Config.refreshInterval`): bank `i`'s windows begin `i`'s share of the interval in. An access the bank
+  -- would start in one starts at its end, and a refresh since a row opened has closed it: both judged at the cycle the
+  -- access reaches the bank, after the accesses queued before it, not at its arrival.
+  let refreshing := c.refreshInterval != 0 && c.refreshCycles != 0
+  let offset := i * c.refreshInterval / n
+  let window (s : Nat) : Nat := if refreshing then (s + offset) / c.refreshInterval else 0
+  let pastRefresh (s : Nat) : Nat :=
+    let x := if refreshing then (s + offset) % c.refreshInterval else c.refreshCycles
+    if refreshing && x < c.refreshCycles then s + (c.refreshCycles - x) else s
   let (row, opened) := m.bankRow[i]!
-  let sameWindow := c.refreshInterval == 0 || c.refreshCycles == 0 ||
-    (opened + i * c.refreshInterval / n) / c.refreshInterval == period
-  if row == grp + 1 && inRefresh == t && sameWindow then return (opened - min opened t, m)
-  let start := max inRefresh m.bankFree[i]!
+  if row == grp + 1 && pastRefresh t == t && window t == window opened then return (opened - min opened t, m)
+  let start := pastRefresh (max t m.bankFree[i]!)
   return (start - t, { m with bankFree := m.bankFree.set! i (start + cycles), bankRow := m.bankRow.set! i (grp + 1, start) })
 
 /-- Write a dirty line evicted from the L2 back to DRAM. -/
