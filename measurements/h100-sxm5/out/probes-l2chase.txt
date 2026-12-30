@@ -1,0 +1,7 @@
+# measurements/probes.py (chase at PROBE_CHASE_LINES=4096: a 512 KiB cycle the L2 holds; launchgap) on a Modal GPU of Dew's rime rc.18 timing wave, after its own timings, 2026-12-30
+NVIDIA H100 80GB HBM3, 620.70.10, 1980 MHz, 1980 MHz
+probe l2_chase lines=4096 p10=274 p50=288 p90=422 p95=471 p99=503 p99.9=513 max=517 over_med_150=0.0851 over_med_300=0.0000 n=19899
+1980 MHz
+probe launchgap kernels=200 start_spacing_ns_p50=3264 p10=2784 p90=3744
+probe launchgap empty_graph_ns=819 graphs=10
+1980 MHz
