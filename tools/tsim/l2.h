@@ -61,6 +61,7 @@ struct L2Mem {
   // Config::dramQueue: per channel, its reads waiting, and the requests for its lines held in arrival order.
   std::vector<u64> chanWaiting;
   std::vector<std::deque<u64>> held;
+  std::vector<u64> heldLast;  // Config::dramHeldTurn: per channel, the SM whose held request went on last
   std::vector<bool> chanArmed;
   std::vector<u64> bankFree;
   std::vector<std::pair<u64, u64>> bankRow;
@@ -99,6 +100,7 @@ struct L2Mem {
     chanFifo.resize(c.channels);
     chanWaiting.assign(c.channels, 0);
     held.resize(c.channels);
+    heldLast.assign(c.channels, 0);
     chanArmed.assign(c.channels, false);
     sliceSectors.assign(c.slices, 0);
     if (c.dirtyLines == 0) return;
@@ -442,9 +444,20 @@ struct L2Mem {
   // L2Mem.resume: channel ch's held requests in order, while the first would not queue on it full.
   void resume(u64 t, u64 ch) {
     while (!held[ch].empty()) {
-      u64 id = held[ch].front();
+      auto& h = held[ch];
+      size_t pick = 0;
+      if (c.dramHeldTurn != 0) {
+        // The SM next after the last let go, its oldest held request.
+        u64 n = c.nearPartition.size(), best = ~0ull;  // the SMs
+        for (size_t i = 0; i < h.size(); ++i) {
+          u64 d = (txns[h[i]].sm + n - heldLast[ch] - 1) % n;
+          if (d < best) { best = d; pick = i; }
+        }
+      }
+      u64 id = h[pick];
       if (blocks(txns[id].x)) return;
-      held[ch].pop_front();
+      h.erase(h.begin() + (long)pick);
+      heldLast[ch] = txns[id].sm;
       sliceStage(t, id, true);
     }
   }

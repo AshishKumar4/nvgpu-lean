@@ -54,6 +54,9 @@ struct Config {
   // channel's line that would queue one more read, and every later request for that channel's lines, waits in order
   // until the channel starts one.
   u64 dramQueue = 0;
+  // A what-if, 0 (and a recording's absent field) changing nothing: a full channel's held requests go on in turn
+  // across the SMs (the one past the SM last let go first, each SM's in order), not in arrival order.
+  u64 dramHeldTurn = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -81,6 +84,7 @@ struct Config {
     if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
     if (j.has("dramSchedQueue")) dramSchedQueue = j["dramSchedQueue"].num();
     if (j.has("dramQueue")) dramQueue = j["dramQueue"].num();
+    if (j.has("dramHeldTurn")) dramHeldTurn = j["dramHeldTurn"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);
