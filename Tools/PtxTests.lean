@@ -575,13 +575,13 @@ def runSpellingTypes : IO Nat := do
     let j := ScalarTypes.project s
     let got : Option (List String × String × Option String) := (do
       let ins ← j.getObjValAs? (Array Lean.Json) "inputs"
-      let names ← ins.toList.mapM (·.getObjValAs? String "type")
+      let names ← ins.toList.mapM fun (t : Lean.Json) => t.getObjValAs? String "type"
       let r ← (← j.getObjVal? "result").getObjValAs? String "type"
       let c := (j.getObjValAs? String "compare").toOption
       return (names, r, c)).toOption
     -- A type's width and basic type are the checker's own (`Ty.bits`, `Ty.basic`).
     let widthsOk := match (j.getObjValAs? (Array Lean.Json) "inputs").toOption with
-      | some ins => ins.all fun t => (t.getObjValAs? Nat "bits").toOption.isSome && (t.getObjValAs? String "basic").toOption.isSome
+      | some ins => ins.all fun (t : Lean.Json) => (t.getObjValAs? Nat "bits").toOption.isSome && (t.getObjValAs? String "basic").toOption.isSome
       | none => true
     if got == want && widthsOk && (want.isSome || (j.getObjValAs? String "unsupported").isOk) then
       IO.println s!"ok   types {s}"
