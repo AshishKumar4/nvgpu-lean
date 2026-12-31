@@ -61,6 +61,9 @@ struct L2Mem {
   // Config::l2Mshrs: per slice, its DRAM reads in flight and the requests waiting at its input, in arrival order.
   std::vector<u64> missOut;
   std::vector<std::deque<u64>> held;
+  // Config::dramQueue: per channel, its reads waiting, and the slices whose first held request waits for it.
+  std::vector<u64> chanWaiting;
+  std::vector<std::vector<u64>> blockedOn;
   std::vector<bool> chanArmed;
   std::vector<u64> bankFree;
   std::vector<std::pair<u64, u64>> bankRow;
@@ -98,6 +101,8 @@ struct L2Mem {
     chanTurn.resize(c.channels);
     chanFifo.resize(c.channels);
     missOut.assign(c.slices, 0);
+    chanWaiting.assign(c.channels, 0);
+    blockedOn.resize(c.channels);
     held.resize(c.slices);
     chanArmed.assign(c.channels, false);
     sliceSectors.assign(c.slices, 0);
@@ -312,6 +317,7 @@ struct L2Mem {
     }
     dramOf[pairKey(s, line)] = id;
     missOut[s] += 1;
+    chanWaiting[ch] += 1;
     armChan(ch, t);
   }
 
@@ -357,6 +363,7 @@ struct L2Mem {
       if (!it->second.empty()) chanTurn[ch].push_back(sm);
       else chanQ.erase(it);
     }
+    chanWaiting[ch] -= 1;
     DramRead d = std::move(dram[id]);
     u64 cLast = takeChan(ch, t, popcount(d.mask) * c.sectorBytes, false).second;
     u64 wait = bankAccess(ch, d.line, t, c.bankCycles);
@@ -373,6 +380,12 @@ struct L2Mem {
     e.kind = L2Ev::filled; e.id = d.slice; e.line = d.line; e.ready = fill;
     push(fill, e);
     for (auto& [ready, ev] : d.waiters) push(std::max(ready, fill), ev);
+    // The channel has room: the slices held for it go on (Config::dramQueue).
+    if (!blockedOn[ch].empty()) {
+      std::vector<u64> waking;
+      waking.swap(blockedOn[ch]);
+      for (u64 s : waking) admit(t, s);
+    }
     bool more = c.dramSchedQueue != 0 ? !chanFifo[ch].empty() : !chanTurn[ch].empty();
     if (more || (ch < writeQ.size() && !writeQ[ch].empty())) armChan(ch, std::max(t, freeIn()));
   }
@@ -430,11 +443,24 @@ struct L2Mem {
     return dramOf.find(pairKey(x.slice, x.line)) == dramOf.end();
   }
 
-  // L2Mem.admit: the slice's waiting requests in order, while the first opens no read or a read is free.
+  // L2Mem.blocks: the request, at its slice now, would open a DRAM read with none free (Config::l2Mshrs) or onto a
+  // full channel (Config::dramQueue); the channel it waits for, or the channel count when a slice's read must fill.
+  bool blocks(const LineReq& x, u64& on) const {
+    if (!opensRead(x)) return false;
+    if (c.l2Mshrs != 0 && missOut[x.slice] >= c.l2Mshrs) { on = c.channels; return true; }
+    u64 ch = channelOf(x.line);
+    if (c.dramQueue != 0 && chanWaiting[ch] >= c.dramQueue) { on = ch; return true; }
+    return false;
+  }
+
+  // L2Mem.admit: the slice's waiting requests in order, while the first is not blocked.
   void admit(u64 t, u64 s) {
     while (!held[s].empty()) {
-      u64 id = held[s].front();
-      if (missOut[s] >= c.l2Mshrs && opensRead(txns[id].x)) return;
+      u64 id = held[s].front(), on = 0;
+      if (blocks(txns[id].x, on)) {
+        if (on < c.channels) blockedOn[on].push_back(s);
+        return;
+      }
       held[s].pop_front();
       sliceStage(t, id, true);
     }
@@ -445,10 +471,13 @@ struct L2Mem {
       L2Txn& y = txns[id];
       if (y.x.copy >= 0 && !y.forwarded) { copyStage(t, id, (u64)y.x.copy); return; }
     }
-    if (c.l2Mshrs != 0 && !admitted) {
+    if ((c.l2Mshrs != 0 || c.dramQueue != 0) && !admitted) {
       const LineReq& x = txns[id].x;
-      if (!held[x.slice].empty() || (missOut[x.slice] >= c.l2Mshrs && opensRead(x))) {
+      u64 on = 0;
+      bool first = held[x.slice].empty();
+      if (!first || blocks(x, on)) {
         held[x.slice].push_back(id);
+        if (first && on < c.channels) blockedOn[on].push_back(x.slice);
         return;
       }
     }

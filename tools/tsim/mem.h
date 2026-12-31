@@ -52,6 +52,10 @@ struct Config {
   // A slice's DRAM reads in flight (MemParams.l2Mshrs; 0, a recording before it: no bound): a request that would
   // open one more waits at its slice, and the slice's later requests behind it, until one of its reads fills.
   u64 l2Mshrs = 0;
+  // A DRAM channel's reads waiting for it (MemParams.dramQueue; 0, a recording before it: no bound): a request that
+  // would queue one more on a full channel waits at its slice, and the slice's later requests behind it, until the
+  // channel starts one.
+  u64 dramQueue = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -79,6 +83,7 @@ struct Config {
     if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
     if (j.has("dramSchedQueue")) dramSchedQueue = j["dramSchedQueue"].num();
     if (j.has("l2Mshrs")) l2Mshrs = j["l2Mshrs"].num();
+    if (j.has("dramQueue")) dramQueue = j["dramQueue"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);
