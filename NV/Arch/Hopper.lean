@@ -613,9 +613,14 @@ def l2FarBytesPerCycle : Fact Nat :=
     3827 GB/s with 40 MB (both partitions)"
     "" (some "H100 PCIe")
 
+/-- A slice's hit service, bytes a cycle at `l2ClockRefMHz` (`L2.sliceStage` charges every hit byte to it). probes.py's
+l2bulk on an H100 SXM5 at 1980 MHz, every CTA streaming its own L2-resident window through the TMA (no two CTAs read a
+line, so the L2's request coalescer merges nothing): 7509 GB/s at one CTA an SM, 7448 at two, where the model at 52
+(the GH200's figure) read 6922 and 6942. A cluster-1 GEMM's 9.3 TB/s of L2 reads on the same part rides the
+coalescer. -/
 def l2SliceBytesPerCycle : Fact Nat :=
-  inferred 52 "meas-gh200" ""
-    "" (some "GH200")
+  inferred 56 "meas" "measurements/h100-sxm5/out/probes-l2bulk.txt:3-4"
+    "l2bulk's 7509 GB/s at one CTA an SM against the model's 6922 at 52" (some "H100 SXM5")
 
 def l2SliceWriteBytesPerCycle : Fact Nat :=
   inferred 21 "meas-gh200" ""
