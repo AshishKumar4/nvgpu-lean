@@ -1,6 +1,7 @@
 import NV.PTX.Syntax.Parse
 import NV.PTX.Syntax.Instr
 import NV.PTX.Syntax.Check
+import NV.PTX.Syntax.ScalarTypes
 
 /-!
 # PTX syntax

@@ -53,6 +53,9 @@ lean_exe «sched-tests» where
 lean_exe ptx where
   root := `Tools.Ptx
 
+lean_exe «ptx-ops» where
+  root := `Tools.PtxOps
+
 lean_exe axpy where
   root := `Tests.Axpy
 

@@ -76,6 +76,9 @@ def ints : List Ty := [.u16, .u32, .u64, .s16, .s32, .s64]
 def bits : List Ty := [.b16, .b32, .b64]
 def floats : List Ty := [.f32, .f64]
 def halves : List Ty := [.f16, .f16x2, .bf16, .bf16x2]
+/-- `cvt`'s two-element results and sources (§9.7.9.21). -/
+def pairs : List Ty := [.f16x2, .bf16x2, .e4m3x2, .e5m2x2, .e2m3x2, .e3m2x2, .e2m1x2, .ue8m0x2]
+def quads : List Ty := [.e4m3x4, .e5m2x4, .e2m3x4, .e3m2x4, .e2m1x4, .ue8m0x4]
 def ldst : List Ty :=
   [.b8, .b16, .b32, .b64, .b128, .u8, .u16, .u32, .u64, .s8, .s16, .s32, .s64, .f32, .f64,
    .f16, .f16x2, .bf16, .bf16x2]
@@ -200,7 +203,11 @@ def signature (i : Instr) : Option Signature :=
   | .cvt =>
     match i.types with
     | [d, s] =>
-      if d.basic == .format || s.basic == .format || i.args.size != 2 then none
+      -- A pair from `.f32` packs two sources, `a` into the upper half (§9.7.9.21); the
+      -- four-element formats take vectors and random bits, which this does not type.
+      if pairs.contains d && s == .f32 then
+        some { slots := [.dst d, .src s, .src s], relaxed := true }
+      else if quads.contains d || quads.contains s || i.args.size != 2 then none
       else some { slots := [.dst d, .src s], relaxed := true }
     | _ => none
   | .ld =>

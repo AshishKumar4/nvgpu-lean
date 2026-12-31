@@ -1,4 +1,5 @@
 import NV.PTX.Interp
+import NV.PTX.Syntax.ScalarTypes
 
 /-!
 `lake exe ptx-tests`: the PTX semantics on nvcc-compiled kernels (`tests/ptx/kernels/*.cu`,
@@ -533,7 +534,11 @@ def rejected : List (String × String × String) :=
     ("bf16x2 add before sm_90", badSrc "sm_80" "  add.rn.bf16x2 %r1, %r2, %r3;", "requires sm_90"),
     ("tcgen05 on sm_120a", badSrc "sm_120a" "  tcgen05.fence::before_thread_sync;", "requires sm_100a"),
     ("a vector of the wrong length", badSrc "sm_90a" "  ld.global.v4.u32 {%r0, %r1}, [%rd];",
-      "2 registers where 4 are expected") ]
+      "2 registers where 4 are expected"),
+    ("a packing cvt's predicate source", badSrc "sm_90a" "  cvt.rn.bf16x2.f32 %r1, %f, %p;",
+      "register of type .pred where .f32 is expected"),
+    ("a bf16 cvt's predicate source", badSrc "sm_90a" "  cvt.f32.bf16 %f, %p;",
+      "register of type .pred where .bf16 is expected") ]
 
 def runRejected : IO Nat := do
   let mut bad := 0
@@ -546,6 +551,33 @@ def runRejected : IO Nat := do
       let ds := check m
       if ds.any (fun d => (d.msg.splitOn want).length > 1) then IO.println s!"ok   rejects {what}"
       else bad := bad + 1; IO.println s!"FAIL rejects {what}: {ds.toList.map (·.msg)}"
+  return bad
+
+/-! ## Spellings' types -/
+
+/-- (spelling, its types as PTX ISA §9.7 states them: inputs, result, comparison; or `none` for a
+spelling that is not one single-result scalar operation). -/
+def spellingTypes : List (String × Option (List String × String × Bool)) :=
+  [ ("cvt.rn.bf16x2.f32", some (["f32", "f32"], "bf16x2", false)),
+    ("cvt.f32.bf16", some (["bf16"], "f32", false)),
+    ("setp.lt.u32", some (["u32", "u32"], "pred", true)),
+    ("selp.b32", some (["b32", "b32", "pred"], "b32", false)),
+    ("mad.wide.u32", some (["u32", "u32", "u64"], "u64", false)),
+    ("clz.b64", some (["b64"], "u32", false)),
+    ("ld.global.u32", none),
+    ("cvt.rn.satfinite.e4m3x4.f32", none),
+    ("add.q32", none) ]
+
+def runSpellingTypes : IO Nat := do
+  let mut bad := 0
+  for (s, want) in spellingTypes do
+    let j := ScalarTypes.project s
+    let got : Option (List String × String × Bool) := (do
+      let ins ← j.getObjValAs? (Array String) "inputs"
+      return (ins.toList, ← j.getObjValAs? String "result", ← j.getObjValAs? Bool "comparison")).toOption
+    if got == want && (want.isSome || (j.getObjValAs? String "unsupported").isOk) then
+      IO.println s!"ok   types {s}"
+    else bad := bad + 1; IO.println s!"FAIL types {s}: {j.compress}"
   return bad
 
 /-! ## Programs of one thread -/
@@ -638,6 +670,7 @@ def main : IO UInt32 := do
     unless ← runLitmus n src want do bad := bad + 1
   bad := bad + (← runUnits)
   bad := bad + (← runRejected)
+  bad := bad + (← runSpellingTypes)
   bad := bad + (← runVideo)
   IO.println s!"{cases.length} kernels, {litmus.length} interleaving tests, {units.length} \
     single instructions, {videoBody.length} video instructions and {rejected.length} rejected \
