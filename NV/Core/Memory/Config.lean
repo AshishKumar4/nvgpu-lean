@@ -122,10 +122,6 @@ structure Config where
   refreshCycles : Nat := 0
   /-- Lines a DRAM channel takes in a row before the next channel's, as a shift (`MemParams.dramInterleaveLines`). -/
   chanShift : Nat := 2
-  /-- A DRAM channel's scheduler window (`MemParams.dramSchedQueue`; 0: the SMs' reads in turn). -/
-  dramSchedQueue : Nat := 0
-  /-- A slice's DRAM reads in flight (`MemParams.l2Mshrs`; 0: no bound). -/
-  l2Mshrs : Nat := 0
   /-- A DRAM channel's reads waiting (`MemParams.dramQueue`; 0: no bound). -/
   dramQueue : Nat := 0
   /-- Atomic operations per slice. -/
@@ -256,8 +252,6 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     refreshInterval := m.dramRefreshIntervalPs.value * p.clockMHz.value / 1000000
     refreshCycles := m.dramRefreshBankPs.value * p.clockMHz.value / 1000000
     chanShift := Nat.log2 (max m.dramInterleaveLines.value 1)
-    dramSchedQueue := m.dramSchedQueue.value
-    l2Mshrs := m.l2Mshrs.value
     dramQueue := m.dramQueue.value
     atom := Rate.perSecond (m.l2RedF32BytesPerSec.value / 4) (p.clockMHz.value * slices)
     atomCycles := m.l2AtomicCycles.value

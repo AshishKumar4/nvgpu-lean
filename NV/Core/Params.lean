@@ -224,17 +224,9 @@ structure MemoryParams where
   two. -/
   dramInterleaveLines : Fact Nat :=
     { value := 4, kind := .inferred, source := { ref := "", loc := "" }, note := "four lines, 512 bytes" }
-  /-- A DRAM channel's scheduler (`L2.chanStage`): first ready, first come over this many of the channel's oldest
-  reads, a read to its bank's open row before an older one that would open another. 0: the SMs' reads in turn, each
-  SM's in order. -/
-  dramSchedQueue : Fact Nat :=
-    { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "the SMs' reads in turn" }
-  /-- A slice's DRAM reads in flight (`L2.sliceStage`): a request that would open one more waits at its slice, and the
-  slice's later requests behind it, until one of its reads fills. 0: no bound. -/
-  l2Mshrs : Fact Nat :=
-    { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "no bound" }
-  /-- A DRAM channel's reads waiting for it (`L2.queueRead`): a request that would queue one more on a full channel
-  waits at its slice, and the slice's later requests behind it, until the channel starts one. 0: no bound. -/
+  /-- A DRAM channel's reads waiting for it (`L2.queueRead`, its controller's scheduler queue): a request for one of
+  its lines that would queue one more on it full, and every later request for its lines, waits at the L2 until the
+  channel starts one. 0: no bound. -/
   dramQueue : Fact Nat :=
     { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "no bound" }
   deriving Repr, Inhabited

@@ -49,12 +49,10 @@ struct Config {
   // SM's in order; else first-ready first-come-first-served over that many of the channel's oldest reads, a read to a
   // bank's open row before an older one that would open another.
   u64 dramSchedQueue = 0;
-  // A slice's DRAM reads in flight (MemParams.l2Mshrs; 0, a recording before it: no bound): a request that would
-  // open one more waits at its slice, and the slice's later requests behind it, until one of its reads fills.
-  u64 l2Mshrs = 0;
-  // A DRAM channel's reads waiting for it (MemParams.dramQueue; 0, a recording before it: no bound): a request that
-  // would queue one more on a full channel waits at its slice, and the slice's later requests behind it, until the
-  // channel starts one.
+  // A DRAM channel's reads waiting for it (MemParams.dramQueue; 0, a recording before it: no bound). The L2's lines of a
+  // channel are its own slices' (as a channel's controller owns its slices on the chip): a request for a full
+  // channel's line that would queue one more read, and every later request for that channel's lines, waits in order
+  // until the channel starts one.
   u64 dramQueue = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
@@ -82,7 +80,6 @@ struct Config {
     if (j.has("writeMissBytes")) writeMissBytes = j["writeMissBytes"].num();
     if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
     if (j.has("dramSchedQueue")) dramSchedQueue = j["dramSchedQueue"].num();
-    if (j.has("l2Mshrs")) l2Mshrs = j["l2Mshrs"].num();
     if (j.has("dramQueue")) dramQueue = j["dramQueue"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
