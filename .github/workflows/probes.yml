@@ -107,8 +107,11 @@ jobs:
               echo "== $PART $name $(basename $f)"; python3 measurements/convoy.py "c-$name.txt"
             done
           done | tee "whatifs-$PART.txt"
+          gzip -f c-*.txt
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.keep }}
         with:
           name: whatifs-${{ matrix.part }}
-          path: whatifs-${{ matrix.part }}.txt
+          path: |
+            whatifs-${{ matrix.part }}.txt
+            c-*.txt.gz
