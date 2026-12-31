@@ -11,7 +11,10 @@ cubin's kernel as a `Program` of its warps (`NV.SASS.exec`), set up as the engin
 (`NV.Core.Engine`: each warp's context, constant bank 0). Memory-model thread `cta · n + i` is
 thread `i` of CTA `cta` (`n` threads a CTA) in both: a warp agent's lane `l` is thread
 `tid + l`, so the SASS warps can simulate the PTX threads (`Simulates`), and
-`sass_refines_ptx` is then the PTX-to-SASS link of a compiler's correctness statement.
+`sass_refines_ptx` is then the PTX-to-SASS link of a compiler's correctness statement. A compiler
+that reorders a thread's accesses breaks the event-for-event simulation; for kernels whose threads
+read only what no thread writes, `NV.Formal.refines_of_canonical` (`NV.Formal.DrfRefine`) links the
+two through their final memories instead (`Examples.ElemAdd`).
 -/
 
 namespace NV.Formal
@@ -51,6 +54,7 @@ def ptxProgram (prog : NV.PTX.Sem.Prog) (l : NV.PTX.Launch) : Except String (Pro
 structure SassWarp where
   env : NV.SASS.Env
   w : NV.SASS.Warp
+  deriving Inhabited
 
 /-- Effect `e` of a warp as its agent's, the environment kept. -/
 def sassEffect (env : NV.SASS.Env) : Effect NV.SASS.Warp → Effect SassWarp
@@ -63,11 +67,13 @@ def sassEffect (env : NV.SASS.Env) : Effect NV.SASS.Warp → Effect SassWarp
   | .exit => .exit
   | .fault msg => .fault msg
 
-/-- One step of a warp of kernel `k`: its lanes at their next instruction run it. -/
+/-- One step of a warp of kernel `k`: its lanes at their next instruction run it, by the general
+definition of each instruction (`NV.SASS.decodeGeneral`), the reference the engine's compiled hot
+forms (`NV.SASS.Fast`) are tested against. -/
 def sassStep (k : NV.SASS.Kernel) (x : SassWarp) : Effect SassWarp :=
   match x.w.current with
   | none => if x.w.done then .exit else .fault "a warp with live lanes and no instruction to run"
-  | some (pc, m) => sassEffect x.env (NV.SASS.exec k x.env x.w pc m)
+  | some (pc, m) => sassEffect x.env ((NV.SASS.decodeGeneral k pc).run x.env x.w m)
 
 /-- A launch's initial memory as the SASS sees it: global memory, and constant bank 0. -/
 def sassMem (l : NV.Core.Launch) (const0 : Store) : Loc → UInt8 := fun loc =>
