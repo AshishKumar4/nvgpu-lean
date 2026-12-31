@@ -69,6 +69,9 @@ nextk:
   add.u32 k, k, 2;
   setp.lt.u32 q, k, 16;
   @q bra rowa;
+  // The pair's peer has started before its allocator is reached (PTX ISA 2.2.2).
+  barrier.cluster.arrive.relaxed.aligned;
+  barrier.cluster.wait.aligned;
   setp.eq.u32 w0, wp, 0;
   @w0 tcgen05.alloc.cta_group::2.sync.aligned.shared::cta.b32 [mt], 256;
   @w0 tcgen05.relinquish_alloc_permit.cta_group::2.sync.aligned;
