@@ -1,0 +1,5 @@
+Row 21536's first kernel for NV.Formal.Kernels.Validated: Rime's loop-free f32 Add (out0[i] = in0[i] + in1[i],
+256 elements, one a thread; grid 1, block 256), emitted by rime-ptx's LoopsTiledLowerer and assembled by
+ptxas 13.4.92 for sm_90a (RimeCompilerNeon-3, /mnt/local/dew/tmp/RimeCompilerNeon/21536-elem-artifact/0/elem/).
+loops_add_f32.ptx is the source, loops_add_f32.cubin its assembly, loops_add_f32.nvdisasm.sass `nvdisasm -hex` of it,
+loops_add_f32.launch.txt the launch and parameter layout.
