@@ -18,8 +18,9 @@ names others (comma-separated):
 - bwgap: bwilp (1, 2 and 4 resident, or one load a thread) with each CTA's slot turnover taken apart: thread 0's
   stamps, then a gpu-scope fence (the stamps acknowledged) and a clock read: the fence's wait (the stamps' write
   under the stream's load), the next CTA's start on the SM past it (the exit and the relaunch), and the spread of
-  the CTA's warps' last load arrivals. Each case runs twice, the first warming its launch (PROBE_WARM=0 skips it);
-  PROBE_RAW=PATH.csv.gz keeps every CTA's record.
+  the CTA's warps' last load arrivals. Four resident also with no shared memory at the largest and the smallest
+  shared-memory carveout (the L1's size apart from a CTA's shared memory). Each case runs twice, the first warming
+  its launch (PROBE_WARM=0 skips it); PROBE_RAW=PATH.csv.gz keeps every CTA's record.
 - launchgap: a stream's spacing between one-CTA kernels' starts (global timer) and an empty graph's launch.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of PROBE_CHASE_LINES 128-byte lines (2^22, 512 MiB;
   under 2^20 the cycle stays in the L2 and the probe reads its hit latency) (L2-cached
@@ -835,17 +836,20 @@ if want('bwgap'):
     flush_mb = int(os.environ.get("PROBE_FLUSH", "512")); flush = alloc(flush_mb << 20) if flush_mb else None
     warm = int(os.environ.get("PROBE_WARM", "1")); raw = os.environ.get("PROBE_RAW", "")
     rawf = gzip.open(raw, "wt") if raw else None
-    if rawf: rawf.write("resident,loads,resident_out,cta,c0,c2,c3,sm,wmin,wmax,g0\n")
+    if rawf: rawf.write("resident,loads,resident_out,carveout,cta,c0,c2,c3,sm,wmin,wmax,g0\n")
     e0, e1 = ctypes.c_void_p(), ctypes.c_void_p()
     ck(cu.cuEventCreate(ctypes.byref(e0), 0), "event"); ck(cu.cuEventCreate(ctypes.byref(e1), 0), "event")
-    # (resident, loads a thread, the stamps' lines in the L2 before the launch)
-    for resident, loads, held in ((1, 4, 0), (1, 4, 1), (1, 1, 0), (2, 4, 0), (4, 4, 0)):
+    # (resident, loads a thread, the stamps' lines in the L2 before the launch, the carveout's percent: -1 the
+    # driver's choice for the CTAs' shared memory, smem // resident; else none of it, at that carveout)
+    for resident, loads, held, carve in ((1, 4, 0, -1), (1, 4, 1, -1), (1, 1, 0, -1), (2, 4, 0, -1), (4, 4, 0, -1),
+                                         (4, 4, 0, 100), (4, 4, 0, 0)):
         times = []
+        ck(cu.cuFuncSetAttribute(f, 9, carve), "carveout")
         for _ in range(1 + warm):
             if flush: ck(cu.cuMemsetD8_v2(flush, 2, ctypes.c_size_t(flush_mb << 20)), "flush")
             if held: ck(cu.cuMemsetD8_v2(out, 0, ctypes.c_size_t(64 * n)), "stamps")
             ck(cu.cuEventRecord(e0, None), "record")
-            launch(f, n, 512, smem // resident - 1024, src, out, loads)
+            launch(f, n, 512, smem // resident - 1024 if carve < 0 else 0, src, out, loads)
             ck(cu.cuEventRecord(e1, None), "record"); ck(cu.cuEventSynchronize(e1), "sync")
             ms = ctypes.c_float(); ck(cu.cuEventElapsedTime(ctypes.byref(ms), e0, e1), "elapsed"); times.append(ms.value * 1000)
         h = get(out, 8 * n); per = loads * 8192
@@ -865,11 +869,11 @@ if want('bwgap'):
                 gaps.append(starts[j] - e); j += 1
         rates.sort(); gaps.sort()
         q = lambda xs: f"{pc(xs, .1)}/{pc(xs, .5)}/{pc(xs, .9)}"
-        print(f"probe bwgap resident={resident} loads={loads} resident_out={held} us={times[-1]:.1f} us_first={times[0]:.1f} "
+        print(f"probe bwgap resident={resident} loads={loads} resident_out={held} carveout={carve} us={times[-1]:.1f} us_first={times[0]:.1f} "
               f"gb_per_s={n * per / (times[-1] * 1e3):.1f} bytes_per_cycle={pc(rates, .5) * len(by):.0f} life={q(life)} "
               f"fence={q(fence)} gap={q(gaps)} spread={q(spread)} first={q(first)} last={q(last)}")
         if rawf:
-            for c, r in enumerate(recs): rawf.write(f"{resident},{loads},{held},{c},{r[0]},{r[1]},{r[6]},{r[2]},{r[3]},{r[4]},{r[5]}\n")
+            for c, r in enumerate(recs): rawf.write(f"{resident},{loads},{held},{carve},{c},{r[0]},{r[1]},{r[6]},{r[2]},{r[3]},{r[4]},{r[5]}\n")
     if rawf: rawf.close()
 
 if want('launchgap'):
