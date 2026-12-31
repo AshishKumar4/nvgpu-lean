@@ -15,11 +15,13 @@ def cfg : Config := Config.ofParams p 0
 def base : UInt64 := 0x10000000
 def size : Nat := 1 <<< 24
 
-/-- Every SM with one CTA of 48 KiB, clusters of four (SMs 0–3 the first). -/
-def fresh : MemSys := Id.run do
-  let mut m := MemSys.init cfg p.sms.value (Store.empty base size)
+/-- Every SM with one CTA of 48 KiB, clusters of four (SMs 0–3 the first), on configuration `c`. -/
+def freshOf (c : Config) : MemSys := Id.run do
+  let mut m := MemSys.init c p.sms.value (Store.empty base size)
   for sm in [0:p.sms.value] do m := m.addCta sm 0 (sm / 4) (sm % 4) 49152
   return m
+
+def fresh : MemSys := freshOf cfg
 
 def origin (sm : Nat := 0) (slot : Nat := 0) : Origin := { sm, smsp := slot % 4, cta := 0, slot }
 
@@ -179,6 +181,25 @@ def tests : Except String T := do
   t := t.check "a slice serves a hit under misses" (missLines.length == 256 &&
     busy[256]!.at_ == idle[0]!.at_ && busy[0]!.at_ > busy[256]!.at_)
     s!"idle {idle[0]!.at_ - 9010}, behind the misses {busy[256]!.at_ - 9010}, first miss {busy[0]!.at_ - 9000}"
+  -- A full DRAM channel (`dramQueue`, here one read) holds the requests for its lines at the L2, an L2 hit behind its
+  -- misses too, while a hit on another channel's line goes on as on an idle L2.
+  let chan (l : Nat) : Nat := spread (l >>> cfg.chanShift) cfg.channels
+  let first := base.toNat / cfg.lineBytes + 4096
+  let lines := (List.range 400000).map (first + ·)
+  let hot := lines.head!
+  let same := (lines.drop 1).filter (chan · == chan hot) |>.take 64
+  let other := (lines.drop 1).find? (chan · != chan hot) |>.getD 0
+  let mq := freshOf { cfg with dramQueue := 1 }
+  let (mq, _) ← runAll mq [(0, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
+                          (0, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
+  let fill := same.zipIdx.map fun (l, i) => (9000, origin (2 + i % 100), req .global .ld [some (g l)] (hint := #[".cg"]))
+  let hits := [(9001, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
+               (9001, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
+  let (_, idleQ) ← runAll mq hits
+  let (_, busyQ) ← runAll mq (fill ++ hits)
+  t := t.check "a full DRAM channel holds its own lines' requests, a hit too, and no other channel's"
+    (same.length == 64 && busyQ[64]!.at_ > idleQ[0]!.at_ && busyQ[65]!.at_ == idleQ[1]!.at_)
+    s!"hit on the full channel {busyQ[64]!.at_ - 9001} (idle {idleQ[0]!.at_ - 9001}), on another {busyQ[65]!.at_ - 9001} (idle {idleQ[1]!.at_ - 9001})"
   let remote := req .sharedCluster .ld [some (((1 : UInt64) <<< 24) + 64)]
   let (_, ds) ← runAll fresh [(100, origin, remote)]
   t := t.check "dsmem latency" (ds[0]!.at_ - 100 == mem.dsmemLatency.value) s!"{ds[0]!.at_ - 100}"
