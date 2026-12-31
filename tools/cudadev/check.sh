@@ -116,7 +116,11 @@ cc -O2 -o "$dir/k96check" "$root/measurements/b300/k96/k96check.c" -I"$cuda/incl
 k96="$root/measurements/b300/k96"
 NVGPU_LEAN_GPU=b300 NVGPU_LEAN_CUDA=$cuda "$dir/k96check" "$k96/1cta_128x128x768" 128 128 768 148 1 226304 128 128
 NVGPU_LEAN_GPU=b300 NVGPU_LEAN_CUDA=$cuda "$dir/k96check" "$k96/1cta_128x128x1024_tail64" 128 128 1024 148 1 226304 128 128
-NVGPU_LEAN_GPU=b300 NVGPU_LEAN_CUDA=$cuda "$dir/k96check" "$k96/2cta_256x256x768" 256 256 768 148 2 199680 256 256
+# The pair's kernel reaches its peer only after a cluster barrier (Rime's rc.18 emitter, 0037b7cb9): its PTX,
+# patched so, assembled here by the pinned ptxas.
+mkdir -p "$dir/k96-2cta" && cp "$k96/2cta_256x256x768"/*.bin "$dir/k96-2cta/"
+"$cuda/bin/ptxas" -arch=sm_103a "$k96/2cta_256x256x768/kernel.ptx" -o "$dir/k96-2cta/kernel.cubin"
+NVGPU_LEAN_GPU=b300 NVGPU_LEAN_CUDA=$cuda "$dir/k96check" "$dir/k96-2cta" 256 256 768 148 2 199680 256 256
 # A program built for another architecture than the part's has no kernel for it: refused as the
 # driver refuses it.
 if NVGPU_LEAN_GPU=a100-80 NVGPU_LEAN_CUDA=$cuda "$dir/vectoradd-sm_90a" 2>/dev/null; then

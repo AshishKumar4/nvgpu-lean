@@ -69,6 +69,8 @@
     and.b32 %r_lrank, %r_rank, 0xfffffffe;
     setp.eq.u32 %p_leader, %r_peer, 0;
     setp.eq.u32 %p_w0, %r_warp, 0;
+    barrier.cluster.arrive.release.aligned;
+    barrier.cluster.wait.acquire.aligned;
     @!%p_w0 bra L_AFTER_ALLOC;
     tcgen05.alloc.cta_group::2.sync.aligned.shared::cta.b32 [%r_taddr], 512;
     tcgen05.relinquish_alloc_permit.cta_group::2.sync.aligned;
