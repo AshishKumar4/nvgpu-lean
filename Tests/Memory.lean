@@ -193,13 +193,15 @@ def tests : Except String T := do
   let (mq, _) ← runAll mq [(0, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
                           (0, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
   let fill := same.zipIdx.map fun (l, i) => (9000, origin (2 + i % 100), req .global .ld [some (g l)] (hint := #[".cg"]))
-  let hits := [(9001, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
-               (9001, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
+  let hits := [(9050, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
+               (9050, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
   let (_, idleQ) ← runAll mq hits
-  let (_, busyQ) ← runAll mq (fill ++ hits)
+  let (mb, busyQ) ← runAll mq (fill ++ hits)
   t := t.check "a full DRAM channel holds its own lines' requests, a hit too, and no other channel's"
     (same.length == 64 && busyQ[64]!.at_ > idleQ[0]!.at_ && busyQ[65]!.at_ == idleQ[1]!.at_)
-    s!"hit on the full channel {busyQ[64]!.at_ - 9001} (idle {idleQ[0]!.at_ - 9001}), on another {busyQ[65]!.at_ - 9001} (idle {idleQ[1]!.at_ - 9001})"
+    (s!"{same.length} lines on channel {chan hot}; hit on it {busyQ[64]!.at_ - 9050} (idle {idleQ[0]!.at_ - 9050}), " ++
+     s!"on another {busyQ[65]!.at_ - 9050} (idle {idleQ[1]!.at_ - 9050}); misses {busyQ[0]!.at_ - 9000} to " ++
+     s!"{busyQ[63]!.at_ - 9000}, {mb.counters.dramReadBytes} DRAM bytes")
   let remote := req .sharedCluster .ld [some (((1 : UInt64) <<< 24) + 64)]
   let (_, ds) ← runAll fresh [(100, origin, remote)]
   t := t.check "dsmem latency" (ds[0]!.at_ - 100 == mem.dsmemLatency.value) s!"{ds[0]!.at_ - 100}"
