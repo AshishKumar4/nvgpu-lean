@@ -128,7 +128,7 @@ def sections (p : Params) : List (String × List Row) :=
     l1StoreInvalidates, l2Ways, l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, xbarBytesPerCycle, gpcLinkBytesPerCycle, tpcLinkBytesPerCycle, xbarWriteBytesPerCycle, xbarRedBytesPerCycle, l2RedF32BytesPerSec,
     dsmemBytesPerCycle, smemCarveoutsKB, l2FarBytesPerCycle, smemAtomicInterval, smemWideLoadCycles, smemWideLoadLatency,
     l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs, dramRefreshIntervalPs, dramRefreshBankPs, l2AtomicCycles, dramLatencyRefMHz,
-    dramSchedQueue, l2Mshrs⟩ := mem
+    dramInterleaveLines, dramSchedQueue, l2Mshrs⟩ := mem
   let ⟨fmaPerCycle16, fmaPerCycle8, fmaPerCycleTF32, fmaPerCycleF64, wgmmaLatency, wgmmaLatencyRS,
     mmaSyncLatency, wgmmaOperandDataPermille, wgmmaIssueSharePermille, wgmmaQueueCycles, wgmmaWaitCycles,
     wgmmaPipeSharePermille,
@@ -219,7 +219,7 @@ def sections (p : Params) : List (String × List Row) :=
      rowN "mem.dramRefreshPermille" dramRefreshPermille,
      rowN "mem.dramBanks" dramBanks, rowN "mem.dramBankPs" dramBankPs,
      rowN "mem.dramRefreshIntervalPs" dramRefreshIntervalPs, rowN "mem.dramRefreshBankPs" dramRefreshBankPs,
-     rowN "mem.dramSchedQueue" dramSchedQueue, rowN "mem.l2Mshrs" l2Mshrs]),
+     rowN "mem.dramInterleaveLines" dramInterleaveLines, rowN "mem.dramSchedQueue" dramSchedQueue, rowN "mem.l2Mshrs" l2Mshrs]),
    ("Tensor cores (per SM per cycle, dense)",
     [rowN "tensor.fmaPerCycle16" fmaPerCycle16, rowN "tensor.fmaPerCycle8" fmaPerCycle8,
      rowN "tensor.fmaPerCycleTF32" fmaPerCycleTF32, rowN "tensor.fmaPerCycleF64" fmaPerCycleF64,

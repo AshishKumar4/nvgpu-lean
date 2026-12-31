@@ -220,6 +220,10 @@ structure MemoryParams where
   dramLatencyRefMHz : Fact Nat :=
     { value := 0, kind := .inferred, source := { ref := "meas", loc := "" },
       note := "no clock measured with this part's DRAM latency: its cycles at any clock" }
+  /-- Lines (128 bytes each) a DRAM channel takes in a row before the next channel's (`L2.channelOf`), a power of
+  two. -/
+  dramInterleaveLines : Fact Nat :=
+    { value := 4, kind := .inferred, source := { ref := "", loc := "" }, note := "four lines, 512 bytes" }
   /-- A DRAM channel's scheduler (`L2.chanStage`): first ready, first come over this many of the channel's oldest
   reads, a read to its bank's open row before an older one that would open another. 0: the SMs' reads in turn, each
   SM's in order. -/

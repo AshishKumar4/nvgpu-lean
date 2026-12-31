@@ -160,7 +160,7 @@ structure L2Mem where
   held : Array (Std.Queue Nat) := #[]
   /-- Per DRAM channel and bank (`Config.dramBanks`), the cycle the bank frees. -/
   bankFree : Array Nat := #[]
-  /-- Per DRAM channel and bank, its open row (its 512-byte group, plus one; 0: none) and the cycle it opened. -/
+  /-- Per DRAM channel and bank, its open row (its interleave group, plus one; 0: none) and the cycle it opened. -/
   bankRow : Array (Nat × Nat) := #[]
   /-- Per SM, the cycles its code lines reading from DRAM arrive (`Config.codeDramReads`). -/
   codeDram : Std.HashMap Nat (Array Nat) := {}
@@ -304,7 +304,7 @@ private def enterStage (m : L2Mem) (t sm : Nat) (x : LineReq) : L2Mem :=
   else m.push (t + c.out[0]!) (.slice id)
 
 /-- DRAM channel of a line: lines interleave over channels in groups of four (inferred). -/
-private def channelOf (c : Config) (line : Nat) : Nat := spread (line >>> 2) c.channels
+private def channelOf (c : Config) (line : Nat) : Nat := spread (line >>> c.chanShift) c.channels
 
 /-- A transfer of `bytes` on DRAM channel `ch` from `t`, writing or reading: a turn from the other
 direction costs the channel `turnBytes` more (`MemParams.dramTurnaroundPs`). -/
@@ -315,9 +315,9 @@ private def takeChan (m : L2Mem) (ch t bytes : Nat) (write : Bool) : Nat × Nat 
       else m.chanWrite ++ Array.replicate (ch + 1 - m.chanWrite.size) false).set! ch write }
   m.take (.chan ch) t (bytes + if turn then m.cfg.turnBytes else 0)
 
-/-- `line`'s DRAM bank on channel `ch`, its index among all the channels' banks, and its row (its 512-byte group). -/
+/-- `line`'s DRAM bank on channel `ch`, its index among all the channels' banks, and its row (its interleave group, `Config.chanShift`). -/
 private def bankOf (c : Config) (ch line : Nat) : Nat × Nat :=
-  let grp := (line >>> 2) / c.channels
+  let grp := (line >>> c.chanShift) / c.channels
   (ch * c.dramBanks + spread grp c.dramBanks, grp)
 
 /-- Bank `i`'s refresh (`Config.refreshInterval`): its windows begin `i`'s share of the interval in. An access the bank
@@ -342,7 +342,7 @@ private def rowOpen (m : L2Mem) (ch line t : Nat) : Bool :=
   | some (row, opened) => row == grp + 1 && pastRefresh c i t == t && refreshWindow c i t == refreshWindow c i opened
   | none => false
 
-/-- An access at `t` to `line`'s DRAM bank (`Config.dramBanks`; its 512-byte group's, `channelOf`'s) on channel
+/-- An access at `t` to `line`'s DRAM bank (`Config.dramBanks`; its interleave group's, `channelOf`'s) on channel
 `ch`: with the group's row open it waits only for the row's activation to start; another group's waits for the bank
 to free, then opens its row and holds the bank `cycles`. The access's wait, and the banks after it. -/
 private def bankAccess (m : L2Mem) (ch line t cycles : Nat) : Nat × L2Mem := Id.run do

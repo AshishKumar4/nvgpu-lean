@@ -216,7 +216,7 @@ def config (c : Memory.Config) : Json := Json.mkObj [
   ("sliceRead", n c.sliceRead), ("sliceWrite", n c.sliceWrite), ("xbarWrite", rate c.xbarWrite),
   ("xbarWriteBytes", n c.xbarWriteBytes), ("xbarRed", n c.xbarRed), ("far", rate c.far), ("channel", rate c.channel),
   ("turnBytes", n c.turnBytes), ("dramBanks", n c.dramBanks), ("bankCycles", n c.bankCycles), ("refreshInterval", n c.refreshInterval),
-  ("refreshCycles", n c.refreshCycles), ("dramSchedQueue", n c.dramSchedQueue), ("l2Mshrs", n c.l2Mshrs),
+  ("refreshCycles", n c.refreshCycles), ("chanShift", n c.chanShift), ("dramSchedQueue", n c.dramSchedQueue), ("l2Mshrs", n c.l2Mshrs),
   ("atom", rate c.atom),
   ("atomCycles", n c.atomCycles), ("dsmem", rate c.dsmem), ("dsmemOut", n c.dsmemOut), ("dsmemBack", n c.dsmemBack),
   ("pairOut", n c.pairOut), ("pairBack", n c.pairBack), ("smemAtomInterval", n c.smemAtomInterval),
