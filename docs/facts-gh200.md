@@ -299,7 +299,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l1Mshrs` | 512 | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 A:512:64 |  |
 | `mem.l1StoreInvalidates` | false | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 L:T:m:L |  |
 | `mem.l2Ways` | 20 | simulator | engine | `accelsim-h100` gpgpusim.config:120, dl2 S:256:128:20 |  |
-| `mem.l2SliceBytesPerCycle` | 52 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `mem.l2SliceBytesPerCycle` | 56 | inferred (H100 SXM5) | engine | `meas` measurements/h100-sxm5/out/probes-l2bulk.txt:3-4 | l2bulk's 7509 GB/s at one CTA an SM against the model's 6922 at 52 |
 | `mem.l2SliceWriteBytesPerCycle` | 21 | inferred (GH200) | engine | `meas-gh200`  |  |
 | `mem.xbarBytesPerCycle` | 107 | inferred | engine | `meas-h200`  |  |
 | `mem.gpcLinkBytesPerCycle` | 690 | inferred (GH200) | engine | `meas-gh200`  |  |
@@ -324,6 +324,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 | `mem.dramRefreshIntervalPs` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
 | `mem.dramRefreshBankPs` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
+| `mem.dramInterleaveLines` | 4 | inferred | engine | `meas`  | four lines, 512 bytes, unmeasured |
+| `mem.dramQueue` | 128 | simulator | engine | `accelsim-h100` gpgpusim.config:156, -gpgpu_frfcfs_dram_sched_queue_size 128 |  |
 
 ## Tensor cores (per SM per cycle, dense)
 

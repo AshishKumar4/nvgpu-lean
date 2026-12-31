@@ -299,7 +299,7 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.l1Mshrs` | 512 | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 A:512:64 |  |
 | `mem.l1StoreInvalidates` | false | simulator | engine | `accelsim-h100` gpgpusim.config:100, dl1 L:T:m:L |  |
 | `mem.l2Ways` | 20 | simulator | engine | `accelsim-h100` gpgpusim.config:120, dl2 S:256:128:20 |  |
-| `mem.l2SliceBytesPerCycle` | 52 | inferred (GH200) | engine | `meas-gh200`  |  |
+| `mem.l2SliceBytesPerCycle` | 56 | inferred (H100 SXM5) | engine | `meas` measurements/h100-sxm5/out/probes-l2bulk.txt:3-4 | l2bulk's 7509 GB/s at one CTA an SM against the model's 6922 at 52 |
 | `mem.l2SliceWriteBytesPerCycle` | 28 | inferred | engine | `meas` h100-sxm5/out/normbwd.txt:1-5 | normbwd at 8192 and 32768 rows: -2.5, -3.1, -0.8, -3.8% where 21 gave +20, +26, +23, +22% |
 | `mem.xbarBytesPerCycle` | 107 | inferred (H200) | engine | `meas-h200`  |  |
 | `mem.gpcLinkBytesPerCycle` | 690 | inferred (GH200) | engine | `meas-gh200`  |  |
@@ -324,6 +324,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 | `mem.dramRefreshIntervalPs` | 1950000 | inferred | engine | `meas` measurements/h100-sxm5/out/probes.txt:7 | the chase's tail; HBM3's 1.95 µs refresh interval (above 85 °C) fits it |
 | `mem.dramRefreshBankPs` | 230000 | inferred | engine | `meas` measurements/h100-sxm5/out/probes.txt:7 | the chase's tail: 7.7% and 3.6% of loads past the median by more than 150 and 300 cycles |
+| `mem.dramInterleaveLines` | 4 | inferred | engine | `meas`  | four lines, 512 bytes, unmeasured |
+| `mem.dramQueue` | 128 | simulator | engine | `accelsim-h100` gpgpusim.config:156, -gpgpu_frfcfs_dram_sched_queue_size 128 |  |
 
 ## Tensor cores (per SM per cycle, dense)
 

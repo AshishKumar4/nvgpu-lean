@@ -333,6 +333,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 | `mem.dramRefreshIntervalPs` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
 | `mem.dramRefreshBankPs` | 0 | inferred | engine | `meas`  | unmeasured on this part: none |
+| `mem.dramInterleaveLines` | 4 | inferred | engine | `meas`  | four lines, 512 bytes, unmeasured |
+| `mem.dramQueue` | 0 | inferred | engine | `meas`  | unmeasured on this part: no bound |
 
 ## Tensor cores (per SM per cycle, dense)
 

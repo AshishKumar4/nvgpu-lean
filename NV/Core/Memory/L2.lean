@@ -482,15 +482,15 @@ private def blocks (m : L2Mem) (x : LineReq) : Bool :=
   m.chanWaiting[channelOf m.cfg x.line]! ≥ m.cfg.dramQueue && x.req.op != .st &&
     (x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors) != 0 && !m.dramOf.contains (x.slice, x.line)
 
-private def sliceStage (m : L2Mem) (t id : Nat) (admitted : Bool := false) : Except String L2Mem := do
+private def sliceStage (m : L2Mem) (t id : Nat) (resumed : Bool := false) : Except String L2Mem := do
   let c := m.cfg
   let y := m.txns[id]!
   if let some cs := y.x.copy then
     if !y.forwarded then return ← m.copyStage t id cs
   -- A channel's lines are its own slices' (as its controller owns them on the chip): with `dramQueue` reads waiting
   -- for it, a request for one of its lines that would queue another, and every later request for its lines, waits in
-  -- order until the channel starts one (`admit`).
-  if c.dramQueue != 0 && !admitted then
+  -- order until the channel starts one (`resume`).
+  if c.dramQueue != 0 && !resumed then
     let ch := channelOf c y.x.line
     if !m.held[ch]!.isEmpty || m.blocks y.x then return { m with held := m.held.modify ch (·.enqueue id) }
   let x := y.x
@@ -606,7 +606,7 @@ private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
   return m.send answer y.sm (.answer x.txn y.resp)
 
 /-- Channel `ch`'s held requests go on in order while the first would not queue on it full. -/
-private def admit (m : L2Mem) (t ch : Nat) : Except String L2Mem := do
+private def resume (m : L2Mem) (t ch : Nat) : Except String L2Mem := do
   let mut m := m
   for _ in [0:m.held[ch]!.toArray.size] do
     let some (id, rest) := m.held[ch]!.dequeue? | break
@@ -621,7 +621,7 @@ private def step (m : L2Mem) (t : Nat) : L2Ev → Except String L2Mem
   | .filled s line ready => pure (m.filledStage s line ready)
   | .ret id => pure (m.retStage t id)
   | .chan ch => pure (m.chanStage t ch)
-  | .wake ch => m.admit t ch
+  | .wake ch => m.resume t ch
 
 /-- Phase B of the quantum ending at `stop`: replay the SMs' records, take their messages, run
 the events before `stop`. The messages for the SMs, stamped with their arrival. -/

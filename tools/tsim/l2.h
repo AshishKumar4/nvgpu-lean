@@ -439,8 +439,8 @@ struct L2Mem {
   // L2Mem.blocks: the request, at its slice now, would queue one more DRAM read on its line's full channel.
   bool blocks(const LineReq& x) const { return chanWaiting[channelOf(x.line)] >= c.dramQueue && opensRead(x); }
 
-  // L2Mem.admit: channel ch's held requests in order, while the first would not queue on it full.
-  void admit(u64 t, u64 ch) {
+  // L2Mem.resume: channel ch's held requests in order, while the first would not queue on it full.
+  void resume(u64 t, u64 ch) {
     while (!held[ch].empty()) {
       u64 id = held[ch].front();
       if (blocks(txns[id].x)) return;
@@ -449,12 +449,12 @@ struct L2Mem {
     }
   }
 
-  void sliceStage(u64 t, u64 id, bool admitted = false) {
+  void sliceStage(u64 t, u64 id, bool resumed = false) {
     {
       L2Txn& y = txns[id];
       if (y.x.copy >= 0 && !y.forwarded) { copyStage(t, id, (u64)y.x.copy); return; }
     }
-    if (c.dramQueue != 0 && !admitted) {
+    if (c.dramQueue != 0 && !resumed) {
       const LineReq& x = txns[id].x;
       u64 ch = channelOf(x.line);
       if (!held[ch].empty() || blocks(x)) {
@@ -599,7 +599,7 @@ struct L2Mem {
       case L2Ev::filled: filledStage(e.id, e.line, e.ready); break;
       case L2Ev::ret: retStage(t, e.id); break;
       case L2Ev::chan: chanStage(t, e.id); break;
-      case L2Ev::wake: admit(t, e.id); break;
+      case L2Ev::wake: resume(t, e.id); break;
     }
   }
 

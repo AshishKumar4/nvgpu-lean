@@ -358,6 +358,8 @@ The role column says who reads a fact (`NV/Core/Roles.lean`): only `engine` fact
 | `mem.dramBankPs` | 45000 | inferred (A100 SXM4 40GB) | engine | `meas` a100-sxm4-40gb/out/loadsweep.txt | with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM |
 | `mem.dramRefreshIntervalPs` | 3900000 | inferred | engine | `meas` measurements/b200/out/probes.txt:7 | the chase's tail; HBM3's 3.9 µs refresh interval fits it (the B300's alike, measurements/b300/out/probes.txt:7) |
 | `mem.dramRefreshBankPs` | 290000 | inferred | engine | `meas` measurements/b200/out/probes.txt:7 | the chase's tail: p95 and p99 past the median by 183 and 512 cycles (the B300's 185 and 505) |
+| `mem.dramInterleaveLines` | 4 | inferred | engine | `meas`  | four lines, 512 bytes, unmeasured |
+| `mem.dramQueue` | 128 | simulator | engine | `accelsim-h100` gpgpusim.config:156, -gpgpu_frfcfs_dram_sched_queue_size 128 |  |
 
 ## Tensor cores (per SM per cycle, dense)
 
