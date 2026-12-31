@@ -62,8 +62,6 @@ structure ReqState where
   heldUntil : Option Nat := none
   deriving Inhabited
 
-/-- A `try_wait` held at the data port while its barrier stays in the phase it waits past, with
-what its data-port event needs to look again. -/
 /-- A GPU- or system-scope fence (`SmMem.fence` with `sm`) waiting for the SM's memory requests in
 flight at its issue, all warps': how many have not delivered, the time it delivers at given the
 last of them delivered, and that time from its own warp's requests once they have. -/
@@ -73,6 +71,8 @@ structure Gate where
   last : Nat := 0
   warpAt : Option Nat := none
 
+/-- A `try_wait` held at the data port while its barrier stays in the phase it waits past, with
+what its data-port event needs to look again. -/
 structure Held where
   req : Nat
   cta : Nat
