@@ -9,7 +9,7 @@ open Lean NV.PTX
 
 def main (args : List String) : IO UInt32 := do
   let [path] := args | IO.eprintln "usage: ptx-ops FILE"; return 2
-  let spellings := ((← IO.FS.readFile path).splitOn "\n").map String.trim |>.filter (· != "")
+  let spellings := ((← IO.FS.readFile path).splitOn "\n").map (·.toRawSubstring.trim.toString) |>.filter (· != "")
   let out := spellings.map ScalarTypes.project
   IO.println (Json.arr out.toArray).pretty
   return 0

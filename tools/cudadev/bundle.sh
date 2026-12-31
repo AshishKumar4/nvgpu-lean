@@ -33,9 +33,11 @@ prefix=$(lean --print-prefix)
 for f in $(ldd "$b/lib/libcuda.so.1" | awk -v p="$prefix" 'index($3, p) == 1 {print $3}'); do cp -L "$f" "$b/lib/"; done
 cp -L "$cuda/bin/ptxas" "$cuda/bin/cuobjdump" "$cuda/bin/nvdisasm" "$b/cuda/bin/"
 # A capture's replay (NVGPU_LEAN_CAPTURE, `lake exe replay`), on a machine without this repository.
-(cd "$root" && lake build replay >&2) && cp "$root/.lake/build/bin/replay" "$b/bin/nvgpu-lean-replay"
-# The PTX checker's typing of instruction spellings, as JSON (`lake exe ptx-ops`).
-(cd "$root" && lake build ptx-ops >&2) && cp "$root/.lake/build/bin/ptx-ops" "$b/bin/nvgpu-lean-ptx-ops"
+# The PTX checker's typing of instruction spellings, as JSON (`lake exe ptx-ops`). Each build on its own line: a
+# failed one fails the bundle (`set -e` does not stop at a failure inside an `&&` list).
+(cd "$root" && lake build replay ptx-ops >&2)
+cp "$root/.lake/build/bin/replay" "$b/bin/nvgpu-lean-replay"
+cp "$root/.lake/build/bin/ptx-ops" "$b/bin/nvgpu-lean-ptx-ops"
 # tools/tsim, the engine's timing in C++ (NVGPU_LEAN_TSIM=$NVGPU_LEAN_HOME/bin/tsim times a timed launch with it).
 c++ -std=c++17 -O2 -pthread -o "$b/bin/tsim" "$root/tools/tsim/main.cc"
 old=$(sh "$root/tools/cudadev/cuobjdump.sh" 12.8 "$stage/fetch"); new=$(sh "$root/tools/cudadev/cuobjdump.sh" 13.5 "$stage/fetch")

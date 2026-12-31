@@ -16,18 +16,25 @@ namespace NV.PTX.ScalarTypes
 
 open Lean
 
-/-- A source slot's PTX type name, when it is one scalar register or immediate (a predicate's is
-`pred`). -/
-def srcType : Slot → Option String
-  | .src t => some (Keyword.name t)
-  | .pred => some "pred"
+/-- A source slot's type, when it is one scalar register or immediate (a predicate's `.pred`). -/
+def srcType : Slot → Option Ty
+  | .src t => some t
+  | .pred => some .pred
   | _ => none
 
-/-- A destination slot's PTX type name, when it is one scalar register or predicate. -/
-def dstType : Slot → Option String
-  | .dst t => some (Keyword.name t)
-  | .dpred => some "pred"
+/-- A destination slot's type, when it is one scalar register or predicate. -/
+def dstType : Slot → Option Ty
+  | .dst t => some t
+  | .dpred => some .pred
   | _ => none
+
+def basicName : Basic → String
+  | .bits => "bits" | .unsigned => "unsigned" | .signed => "signed" | .float => "float"
+  | .pred => "pred" | .format => "format" | .ref => "ref"
+
+/-- A type as the checker has it: its name, width in bits (`Ty.bits`) and basic type (`Ty.basic`). -/
+def typeJson (t : Ty) : Json :=
+  Json.mkObj [("type", Json.str (Keyword.name t)), ("bits", toJson t.bits), ("basic", Json.str (basicName t.basic))]
 
 /-- Spelling `s` as an instruction of `n` register operands named `r0`, `r1`, …. -/
 def raw (s : String) (n : Nat) : RawInstr :=
@@ -50,8 +57,8 @@ def typed (s : String) : Option (Instr × Slot × List Slot) :=
 def unsupported (s why : String) : Json :=
   Json.mkObj [("opcode", Json.str s), ("unsupported", Json.str why)]
 
-/-- Spelling `s`'s operand and result types: `{"opcode", "inputs", "result", "comparison"}`, or
-`{"opcode", "unsupported"}` with the reason. -/
+/-- Spelling `s`'s operand and result types and its comparison (`setp`, `set`; null for others):
+`{"opcode", "inputs", "result", "compare"}`, or `{"opcode", "unsupported"}` with the reason. -/
 def project (s : String) : Json :=
   match decode (raw s 0) with
   | .error e => unsupported s e
@@ -61,8 +68,9 @@ def project (s : String) : Json :=
     | some (i, d, srcs) =>
       match dstType d, srcs.mapM srcType with
       | some r, some ins =>
-        Json.mkObj [("opcode", Json.str s), ("inputs", Json.arr (ins.map Json.str).toArray),
-          ("result", Json.str r), ("comparison", Json.bool (i.op == .setp || i.op == .set))]
+        Json.mkObj [("opcode", Json.str s), ("inputs", Json.arr (ins.map typeJson).toArray),
+          ("result", typeJson r),
+          ("compare", match i.cmp? with | some c => Json.str (Keyword.name c) | none => Json.null)]
       | none, _ => unsupported s "its first operand is not one destination register or predicate"
       | _, none => unsupported s "a source is not one scalar register (a vector, address or symbol)"
 

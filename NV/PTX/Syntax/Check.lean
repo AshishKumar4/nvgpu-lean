@@ -222,7 +222,7 @@ def signature (i : Instr) : Option Signature :=
   | .mov =>
     if i.args.any (· matches .vec _) then some { slots := [.any, .any] }
     else some { slots := [.dst t, .src t] }
-  | .cvta => some { slots := [.dst t, .any] }
+  | .cvta => some { slots := [.dst t, .src t] }
   | .isspacep => some { slots := [.dpred, .src .u64] }
   | .mapa => some { slots := [.dst t, .any, .src .u32] }
   | .getctarank => some { slots := [.dst .u32, .any] }

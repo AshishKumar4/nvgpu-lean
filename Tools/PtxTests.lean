@@ -557,13 +557,14 @@ def runRejected : IO Nat := do
 
 /-- (spelling, its types as PTX ISA §9.7 states them: inputs, result, comparison; or `none` for a
 spelling that is not one single-result scalar operation). -/
-def spellingTypes : List (String × Option (List String × String × Bool)) :=
-  [ ("cvt.rn.bf16x2.f32", some (["f32", "f32"], "bf16x2", false)),
-    ("cvt.f32.bf16", some (["bf16"], "f32", false)),
-    ("setp.lt.u32", some (["u32", "u32"], "pred", true)),
-    ("selp.b32", some (["b32", "b32", "pred"], "b32", false)),
-    ("mad.wide.u32", some (["u32", "u32", "u64"], "u64", false)),
-    ("clz.b64", some (["b64"], "u32", false)),
+def spellingTypes : List (String × Option (List String × String × Option String)) :=
+  [ ("cvt.rn.bf16x2.f32", some (["f32", "f32"], "bf16x2", none)),
+    ("cvt.f32.bf16", some (["bf16"], "f32", none)),
+    ("setp.lt.u32", some (["u32", "u32"], "pred", some "lt")),
+    ("selp.b32", some (["b32", "b32", "pred"], "b32", none)),
+    ("mad.wide.u32", some (["u32", "u32", "u64"], "u64", none)),
+    ("clz.b64", some (["b64"], "u32", none)),
+    ("cvta.to.global.u64", some (["u64"], "u64", none)),
     ("ld.global.u32", none),
     ("cvt.rn.satfinite.e4m3x4.f32", none),
     ("add.q32", none) ]
@@ -572,10 +573,17 @@ def runSpellingTypes : IO Nat := do
   let mut bad := 0
   for (s, want) in spellingTypes do
     let j := ScalarTypes.project s
-    let got : Option (List String × String × Bool) := (do
-      let ins ← j.getObjValAs? (Array String) "inputs"
-      return (ins.toList, ← j.getObjValAs? String "result", ← j.getObjValAs? Bool "comparison")).toOption
-    if got == want && (want.isSome || (j.getObjValAs? String "unsupported").isOk) then
+    let got : Option (List String × String × Option String) := (do
+      let ins ← j.getObjValAs? (Array Lean.Json) "inputs"
+      let names ← ins.toList.mapM (·.getObjValAs? String "type")
+      let r ← (← j.getObjVal? "result").getObjValAs? String "type"
+      let c := (j.getObjValAs? String "compare").toOption
+      return (names, r, c)).toOption
+    -- A type's width and basic type are the checker's own (`Ty.bits`, `Ty.basic`).
+    let widthsOk := match (j.getObjValAs? (Array Lean.Json) "inputs").toOption with
+      | some ins => ins.all fun t => (t.getObjValAs? Nat "bits").toOption.isSome && (t.getObjValAs? String "basic").toOption.isSome
+      | none => true
+    if got == want && widthsOk && (want.isSome || (j.getObjValAs? String "unsupported").isOk) then
       IO.println s!"ok   types {s}"
     else bad := bad + 1; IO.println s!"FAIL types {s}: {j.compress}"
   return bad
