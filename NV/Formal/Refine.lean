@@ -41,6 +41,17 @@ structure Simulates (P : Program σ) (Q : Program τ) : Prop where
       (P.events runs').Perm (Q.events runs) ∧
       (∀ d e, P.SemDep runs' d e → Q.SemDep runs d e) ∧ EndsAs runs' runs
 
+/-- Two event lists with the same events of each memory-model thread, in the same order, are
+permutations of each other: a warp's events interleave its lanes' act by act, and its lanes'
+threads' events are each a thread agent's (`Simulates.runs`'s `Perm`, thread by thread). -/
+theorem perm_of_threads {l₁ l₂ : List Ev}
+    (h : ∀ t, l₁.filter (·.e.thread == t) = l₂.filter (·.e.thread == t)) : l₁.Perm l₂ := by
+  rw [List.perm_iff_count]
+  intro a
+  have key : ∀ l : List Ev, l.count a = (l.filter (·.e.thread == a.e.thread)).count a := fun l =>
+    (List.count_filter (p := fun v : Ev => v.e.thread == a.e.thread) (l := l) (by simp)).symm
+  rw [key l₁, key l₂, h]
+
 theorem EndsAs.refl (runs : List (List Act × End)) : EndsAs runs runs :=
   ⟨id, fun _ => id, fun _ => id, id⟩
 
