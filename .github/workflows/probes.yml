@@ -99,7 +99,7 @@ jobs:
           SETS: ${{ inputs.sets }}
         run: |
           export NVGPU_LEAN_HOME="$PWD/b/nvgpu-lean"
-          printf '%s' "base=;$SETS" | tr ';' '\n' | while IFS= read -r v; do
+          printf '%s\n' "base=;$SETS" | tr ';' '\n' | while IFS= read -r v; do
             [ -z "$v" ] && continue
             name=${v%%=*}; args=${v#*=}
             for f in keep/*.tsim; do
