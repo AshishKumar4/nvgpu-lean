@@ -25,7 +25,7 @@ stable. A source with versions gets one key per version we transcribe.
 | `luo2025` | W. Luo et al., *Dissecting the NVIDIA Hopper Architecture through Microbenchmarking and Multiple Level Analysis* (arXiv 2501.12084) | 2025 | arxiv.org/abs/2501.12084 |
 | `chipsandcheese-h100` | *Nvidia's H100: Funny L2, and Tons of Bandwidth*, Chips and Cheese (H100 PCIe, OpenCL and CUDA) | 2023 | chipsandcheese.com/p/nvidias-h100-funny-l2-and-tons-of-bandwidth |
 | `chipsandcheese-mi300x` | *Testing AMD's Giant MI300X*, Chips and Cheese (H100 PCIe as the comparison) | 2024 | chipsandcheese.com/p/testing-amds-giant-mi300x |
-| `accelsim-h100`, `accelsim-h200` | Accel-Sim 2.0 tuned configs `SM90_H100`, `SM90_H200`: `gpgpusim.config` in accel-sim/gpgpu-sim_distribution and `trace.config` in accel-sim/accel-sim-framework | gpgpu-sim_distribution 4195dd4, accel-sim-framework 7ba54de | github.com/accel-sim |
+| `accelsim-h100`, `accelsim-h200`, `accelsim-a100` | Accel-Sim 2.0 tuned configs `SM90_H100`, `SM90_H200`, `SM80_A100`: `gpgpusim.config` in accel-sim/gpgpu-sim_distribution and `trace.config` in accel-sim/accel-sim-framework | gpgpu-sim_distribution 4195dd4, accel-sim-framework 7ba54de | github.com/accel-sim |
 | `meas-h200` | Measured on an H200 SXM | | |
 | `meas-h100` | Measured on an H100 80GB HBM3 (SXM) | | |
 | `meas-gh200` | Measured on a GH200 480 GB | | |

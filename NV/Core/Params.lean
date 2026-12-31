@@ -223,12 +223,12 @@ structure MemoryParams where
   /-- Lines (128 bytes each) a DRAM channel takes in a row before the next channel's (`L2.channelOf`), a power of
   two. -/
   dramInterleaveLines : Fact Nat :=
-    { value := 4, kind := .inferred, source := { ref := "", loc := "" }, note := "four lines, 512 bytes" }
+    { value := 4, kind := .inferred, source := { ref := "meas", loc := "" }, note := "four lines, 512 bytes, unmeasured" }
   /-- A DRAM channel's reads waiting for it (`L2.queueRead`, its controller's scheduler queue): a request for one of
   its lines that would queue one more on it full, and every later request for its lines, waits at the L2 until the
   channel starts one. 0: no bound. -/
   dramQueue : Fact Nat :=
-    { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "no bound" }
+    { value := 0, kind := .inferred, source := { ref := "meas", loc := "" }, note := "unmeasured on this part: no bound" }
   deriving Repr, Inhabited
 
 /-- A sub-partition's register file: banks, read ports and the operand reuse cache. -/
