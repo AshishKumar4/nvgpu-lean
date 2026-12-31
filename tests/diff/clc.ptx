@@ -22,9 +22,12 @@
   mov.u32 r1, resp;
   mov.u32 r2, bar;
   setp.eq.u32 z, t, 0;
-  @!z bra done;
-  mbarrier.init.shared::cta.b64 [r2], 1;
+  // Every CTA's mbarrier initialized, and every CTA started, before a response reaches it.
+  @z mbarrier.init.shared::cta.b64 [r2], 1;
   fence.mbarrier_init.release.cluster;
+  barrier.cluster.arrive.relaxed.aligned;
+  barrier.cluster.wait.aligned;
+  @!z bra done;
   mbarrier.arrive.expect_tx.shared::cta.b64 st, [r2], 16;
   clusterlaunchcontrol.try_cancel.async.shared::cta.mbarrier::complete_tx::bytes.b128 [r1], [r2];
 w0:

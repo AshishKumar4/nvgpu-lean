@@ -32,6 +32,8 @@ extern "C" __global__ void __cluster_dims__(2, 1, 1) tcgen05_pair(float* out) {
     *(__half*)(b + at(j, k)) = __int2half_rn((3 * k + gj) % 7 - 3);
   }
   const unsigned barA = (unsigned)__cvta_generic_to_shared(&bar);
+  // The pair's peer has started before its allocator is reached (PTX ISA 2.2.2).
+  asm volatile("barrier.cluster.arrive.relaxed.aligned; barrier.cluster.wait.aligned;" ::: "memory");
   if (warp == 0) {
     const unsigned dst = (unsigned)__cvta_generic_to_shared(&taddr);
     asm volatile("tcgen05.alloc.cta_group::2.sync.aligned.shared::cta.b32 [%0], 64;" :: "r"(dst) : "memory");
