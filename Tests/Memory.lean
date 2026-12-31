@@ -182,15 +182,15 @@ def tests : Except String T := do
     busy[256]!.at_ == idle[0]!.at_ && busy[0]!.at_ > busy[256]!.at_)
     s!"idle {idle[0]!.at_ - 9010}, behind the misses {busy[256]!.at_ - 9010}, first miss {busy[0]!.at_ - 9000}"
   -- A full DRAM channel (`dramQueue`, here one read) holds the requests for its lines at the L2, an L2 hit behind its
-  -- misses too (64 whole lines, the channel's backlog for some hundred cycles), while a hit on another channel's line
-  -- goes on as on an idle L2.
+  -- misses too, while a hit on another channel's line goes on as on an idle L2.
   let chan (l : Nat) : Nat := spread (l >>> cfg.chanShift) cfg.channels
   let first := base.toNat / cfg.lineBytes + 4096
   let lines := (List.range 400000).map (first + ·)
   let hot := lines.head!
   let same := (lines.drop 1).filter (chan · == chan hot) |>.take 64
   let other := (lines.drop 1).find? (chan · != chan hot) |>.getD 0
-  let mq := freshOf { cfg with dramQueue := 1 }
+  -- A channel of a byte a cycle: its 64 lines a backlog of 8192 cycles.
+  let mq := freshOf { cfg with dramQueue := 1, channel := { units := 1, cycles := 1 } }
   let (mq, _) ← runAll mq [(0, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
                           (0, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
   let fill := same.zipIdx.map fun (l, i) =>
