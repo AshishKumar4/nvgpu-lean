@@ -49,6 +49,9 @@ struct Config {
   // SM's in order; else first-ready first-come-first-served over that many of the channel's oldest reads, a read to a
   // bank's open row before an older one that would open another.
   u64 dramSchedQueue = 0;
+  // A slice's DRAM reads in flight (MemParams.l2Mshrs; 0, a recording before it: no bound): a request that would
+  // open one more waits at its slice, and the slice's later requests behind it, until one of its reads fills.
+  u64 l2Mshrs = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -75,6 +78,7 @@ struct Config {
     if (j.has("writeMissBytes")) writeMissBytes = j["writeMissBytes"].num();
     if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
     if (j.has("dramSchedQueue")) dramSchedQueue = j["dramSchedQueue"].num();
+    if (j.has("l2Mshrs")) l2Mshrs = j["l2Mshrs"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);

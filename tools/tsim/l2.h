@@ -58,6 +58,9 @@ struct L2Mem {
   std::map<std::pair<u64, u64>, std::deque<u64>> chanQ;  // (channel, sm) -> reads
   std::vector<std::deque<u64>> chanTurn;
   std::vector<std::deque<u64>> chanFifo;  // Config::dramSchedQueue: each channel's reads in arrival order
+  // Config::l2Mshrs: per slice, its DRAM reads in flight and the requests waiting at its input, in arrival order.
+  std::vector<u64> missOut;
+  std::vector<std::deque<u64>> held;
   std::vector<bool> chanArmed;
   std::vector<u64> bankFree;
   std::vector<std::pair<u64, u64>> bankRow;
@@ -94,6 +97,8 @@ struct L2Mem {
     l2Fill.resize(c.slices);
     chanTurn.resize(c.channels);
     chanFifo.resize(c.channels);
+    missOut.assign(c.slices, 0);
+    held.resize(c.slices);
     chanArmed.assign(c.channels, false);
     sliceSectors.assign(c.slices, 0);
     if (c.dirtyLines == 0) return;
@@ -306,6 +311,7 @@ struct L2Mem {
       q.push_back(id);
     }
     dramOf[pairKey(s, line)] = id;
+    missOut[s] += 1;
     armChan(ch, t);
   }
 
@@ -417,10 +423,34 @@ struct L2Mem {
     push(last + c.out[1] - c.out[0], e);
   }
 
-  void sliceStage(u64 t, u64 id) {
+  // L2Mem.opensRead: the request, at its slice now, would queue a DRAM read of its own.
+  bool opensRead(const LineReq& x) const {
+    if (x.op == Op::st) return false;
+    if ((x.sectors ^ l2[x.slice].present(x.line, x.sectors)) == 0) return false;
+    return dramOf.find(pairKey(x.slice, x.line)) == dramOf.end();
+  }
+
+  // L2Mem.admit: the slice's waiting requests in order, while the first opens no read or a read is free.
+  void admit(u64 t, u64 s) {
+    while (!held[s].empty()) {
+      u64 id = held[s].front();
+      if (missOut[s] >= c.l2Mshrs && opensRead(txns[id].x)) return;
+      held[s].pop_front();
+      sliceStage(t, id, true);
+    }
+  }
+
+  void sliceStage(u64 t, u64 id, bool admitted = false) {
     {
       L2Txn& y = txns[id];
       if (y.x.copy >= 0 && !y.forwarded) { copyStage(t, id, (u64)y.x.copy); return; }
+    }
+    if (c.l2Mshrs != 0 && !admitted) {
+      const LineReq& x = txns[id].x;
+      if (!held[x.slice].empty() || (missOut[x.slice] >= c.l2Mshrs && opensRead(x))) {
+        held[x.slice].push_back(id);
+        return;
+      }
     }
     const LineReq x = txns[id].x;
     u64 sm = txns[id].sm;
@@ -511,6 +541,8 @@ struct L2Mem {
     auto& f = l2Fill[s];
     auto it = f.find(line);
     if (it != f.end() && it->second.second == ready) f.erase(it);
+    missOut[s] -= 1;
+    if (c.l2Mshrs != 0) admit(ready, s);
   }
 
   void retStage(u64 t, u64 id) {
