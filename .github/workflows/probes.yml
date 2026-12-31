@@ -21,6 +21,11 @@ on:
         description: more of the probes' environment, space-separated NAME=VALUE (PROBE_SPINS=2000 PROBE_PER_SM=12)
         required: false
         default: 'PROBE_REPS=1'
+      keep:
+        description: also record every launch for tsim (NVGPU_LEAN_TSIM_KEEP) and keep the recordings as the artifact keep-<part>
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -59,11 +64,15 @@ jobs:
         env:
           PART: ${{ matrix.part }}
           PROBE_ONLY: ${{ inputs.only }}
+          KEEP: ${{ inputs.keep }}
           MORE: ${{ inputs.env }}
         run: |
           export NVGPU_LEAN_HOME="$PWD/b/nvgpu-lean" NVGPU_LEAN_CACHE="$PWD/cache"
           . "$NVGPU_LEAN_HOME/env.sh"
           unset NVGPU_LEAN_TSIM
+          if [ "$KEEP" = true ]; then
+            mkdir -p keep; export NVGPU_LEAN_TSIM="$NVGPU_LEAN_HOME/bin/tsim" NVGPU_LEAN_TSIM_KEEP="$PWD/keep"
+          fi
           set +e
           env PROBE_RAW="probes-$PART-raw.csv.gz" $MORE NVGPU_LEAN_GPU="$PART" NVGPU_LEAN_TIMED=1 python3 measurements/probes.py > "probes-$PART.txt" 2>&1
           echo "exit $?" >> "probes-$PART.txt"
@@ -72,3 +81,8 @@ jobs:
         with:
           name: probes-${{ matrix.part }}
           path: probes-${{ matrix.part }}*
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.keep }}
+        with:
+          name: keep-${{ matrix.part }}
+          path: keep/
