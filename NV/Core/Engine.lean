@@ -108,8 +108,9 @@ where a run goes wrong. -/
   for scheduling the same CTAs over a larger grid. -/
   spans : Bool := false
   /-- Every this many milliseconds of wall time (0: never), a line to standard error, `KERNEL: cycle
-  C, D of N CTAs done`: how far a long launch has come. Only where the quanta run on worker threads
-  (`runOnIO`), which have a clock. -/
+  C, D of N CTAs done`: how far a long launch has come, with the quanta run and where the wall time
+  went (the master waiting on the workers' phase A, its phase B), and the same at the launch's end.
+  Only where the quanta run on worker threads (`runOnIO`), which have a clock. -/
   progressMs : Nat := 0
   /-- Where the kernel's code sits in device memory: each module's code image in its own 16 MB slot
   (named by `Kernel.module`), its kernels in file order (`Kernel.codeOffset`), so prefetching runs
@@ -2257,7 +2258,7 @@ private structure Pool (m : Type → Type) (σ : Type) where
   start : Kit → Array Worker → m σ
   /-- One command per worker; their reports, in worker order. -/
   round : σ → Array Cmd → m (σ × Array (Except String Rep))
-  /-- Wall-clock milliseconds, for `Launch.progressMs`; none where there is no clock. -/
+  /-- Wall-clock nanoseconds, for `Launch.progressMs`; none where there is no clock. -/
   clock : m (Option Nat)
   /-- A line to standard error. -/
   say : String → m Unit
@@ -2313,7 +2314,7 @@ private def workerLoop (kit : Kit) (w0 : Worker) (box : Box) (wake0 : IO.Promise
       if finish then return
 
 private def threadPool : Pool IO (Array Handle) where
-  clock := do return some (← IO.monoMsNow)
+  clock := do return some (← IO.monoNanosNow)
   say s := IO.eprintln s
   start kit ws := ws.mapM fun w => do
     let wake ← IO.Promise.new
@@ -2341,7 +2342,7 @@ private def threadPool : Pool IO (Array Handle) where
 /-- `inlinePool` with `threadPool`'s clock and voice: one worker, run in place. Nothing it holds is
 handed to another thread, so nothing is marked shared and every reference count stays a plain one. -/
 private def ioInlinePool : Pool IO (Kit × Array Worker) where
-  clock := do return some (← IO.monoMsNow)
+  clock := do return some (← IO.monoNanosNow)
   say s := IO.eprintln s
   start kit ws := pure (kit, ws)
   round st cmds := pure (inlinePool.round st cmds)
@@ -2535,12 +2536,22 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let mut stopped : Option Nat := none
   -- When the last progress line was written (`Launch.progressMs`).
   let mut noted ← if l.progressMs > 0 then pool.clock else pure none
+  -- With progress lines, where the wall time goes: the quanta, the master waiting on the workers'
+  -- phase A, and the master's phase B (the L2 side); the rest is the master's dispatch and merging.
+  let began := noted
+  let mut quanta := 0
+  let mut waitA := 0
+  let mut phaseB := 0
+  -- (A function of them, not a closure over them: a closure would keep their values as they were.)
+  let wallSplit (now quanta waitA phaseB : Nat) : String := match began with
+    | some b => s!"; {quanta} quanta, {(now - b) / 1000000} ms: phase A {waitA / 1000000} ms, phase B {phaseB / 1000000} ms"
+    | none => ""
   -- Each pass is one quantum; the bound only guards a defect.
   for _ in [0:4000000000] do
     if let some last := noted then
       if let some now := (← pool.clock) then
-        if now ≥ last + l.progressMs then
-          pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done"
+        if now ≥ last + l.progressMs * 1000000 then
+          pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done{wallSplit now quanta waitA phaseB}"
           noted := some now
     -- Dispatch breadth first: each CTA to the SM with the fewest resident CTAs, among equals the one
     -- whose TPC sibling (SM `i ^^^ 1`) has the fewest, then the lowest index, so a small grid gets an
@@ -2652,8 +2663,12 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     releases := #[]
     -- Functionally one worker takes the global store itself: the master lets go of it.
     if l.functional && nW == 1 then mem := mem.atQuantum (Store.empty 0 0) mem.dir mem.start
+    let a0 ← if began.isSome then pool.clock else pure none
     let (ps', reps) ← pool.round ps cmds
     ps := ps'
+    quanta := quanta + 1
+    if let some a0 := a0 then
+      if let some a1 := (← pool.clock) then waitA := waitA + (a1 - a0)
     -- The SMs' reports, in SM order.
     let mut reports : Array SmReport := Array.replicate nSms default
     for r in reps do
@@ -2733,10 +2748,13 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     -- spent a fifteenth of its time copying pages). The same at each `performNow` above.
     let mem0 := mem
     mem := default
+    let b0 ← if began.isSome then pool.clock else pure none
     match mem0.endQuantumWith msgs logs stop with
     | .error e => return ← abort ps e
     | .ok (m', answers) =>
       mem := m'
+      if let some b0 := b0 then
+        if let some b1 := (← pool.clock) then phaseB := phaseB + (b1 - b0)
       for a in answers do
         answersFor := answersFor.modify (wOf a.sm) (·.push a)
         earliest := earliest.modify a.sm fun e => some (min a.stamp (e.getD a.stamp))
@@ -2757,6 +2775,8 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         if e > t then
           t := t + (e - t) / quantum * quantum
           mem := { mem with start := t }
+  if began.isSome then
+    if let some now := (← pool.clock) then pool.say s!"nvgpu-lean: {k.name}: done at cycle {t}{wallSplit now quanta waitA phaseB}"
   -- The workers hand back their SMs.
   let mut sms : Array Sm := Array.replicate nSms default
   let mut runs : Array St := #[]
