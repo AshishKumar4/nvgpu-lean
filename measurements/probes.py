@@ -15,6 +15,11 @@ names others (comma-separated):
   bwilp also times each launch by events (bytes over its time).
 - bwcurve: DRAM's loaded latency against its read rate (512-thread CTAs, 1 to 8 dependent loads a thread, 1 to 4
   resident an SM); bwilp the same with four independent loads a thread.
+- bwgap: bwilp (1, 2 and 4 resident, or one load a thread) with each CTA's slot turnover taken apart: thread 0's
+  stamps, then a gpu-scope fence (the stamps acknowledged) and a clock read: the fence's wait (the stamps' write
+  under the stream's load), the next CTA's start on the SM past it (the exit and the relaunch), and the spread of
+  the CTA's warps' last load arrivals. Each case runs twice, the first warming its launch (PROBE_WARM=0 skips it);
+  PROBE_RAW=PATH.csv.gz keeps every CTA's record.
 - launchgap: a stream's spacing between one-CTA kernels' starts (global timer) and an empty graph's launch.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of PROBE_CHASE_LINES 128-byte lines (2^22, 512 MiB;
   under 2^20 the cycle stays in the L2 and the probe reads its hit latency) (L2-cached
@@ -524,6 +529,48 @@ BDONE:
 IDONE:
   ret;
 }
+.visible .entry bwgap(.param .u64 src, .param .u64 out, .param .u32 loads) {
+  .reg .b32 %rt, %rc, %lane, %w, %nl, %acc, %x<16>, %sm, %i, %sa, %pb; .reg .b64 %a, %o, %off, %c0, %c1, %c2, %c3, %g0, %v,
+  %mn, %mx, %t; .reg .pred %z, %two, %lead, %more, %lo, %hi;
+  mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x; and.b32 %lane, %rt, 31; shr.u32 %w, %rt, 5;
+  mov.u64 %c0, %clock64; mov.u64 %g0, %globaltimer;
+  ld.param.u32 %nl, [loads]; setp.gt.u32 %two, %nl, 1;
+  mul.wide.u32 %off, %rc, 32768; cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a;
+  ld.param.u64 %a, [src]; add.u64 %a, %a, %off;
+  mov.u32 %x4, 0; mov.u32 %x8, 0; mov.u32 %x12, 0;
+  ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
+  @%two ld.global.v4.u32 {%x4, %x5, %x6, %x7}, [%a+8192];
+  @%two ld.global.v4.u32 {%x8, %x9, %x10, %x11}, [%a+16384];
+  @%two ld.global.v4.u32 {%x12, %x13, %x14, %x15}, [%a+24576];
+  add.u32 %acc, %x0, %x4; add.u32 %acc, %acc, %x8; add.u32 %acc, %acc, %x12; add.u32 %acc, %acc, %x3;
+  mov.u64 %c1, %clock64;
+  setp.eq.u32 %lead, %lane, 0;
+  mov.u32 %pb, pad; shl.b32 %sa, %w, 3; add.u32 %sa, %sa, %pb;
+  @%lead st.shared.u64 [%sa], %c1;
+  bar.sync 0;
+  mov.u64 %c2, %clock64;
+  setp.ne.u32 %z, %rt, 0;
+  @%z bra GDONE;
+  ld.shared.u64 %mn, [%pb]; mov.u64 %mx, %mn; mov.u32 %i, 1;
+GL:
+  setp.lt.u32 %more, %i, 16;
+  @!%more bra GE;
+  shl.b32 %sa, %i, 3; add.u32 %sa, %sa, %pb; ld.shared.u64 %t, [%sa];
+  setp.lt.u64 %lo, %t, %mn; @%lo mov.u64 %mn, %t;
+  setp.gt.u64 %hi, %t, %mx; @%hi mov.u64 %mx, %t;
+  add.u32 %i, %i, 1;
+  bra GL;
+GE:
+  ld.param.u64 %o, [out]; mul.wide.u32 %off, %rc, 64; add.u64 %o, %o, %off;
+  mov.u32 %sm, %smid; cvt.u64.u32 %v, %sm;
+  st.global.v2.u64 [%o], {%c0, %c2}; st.global.v2.u64 [%o+16], {%v, %mn}; st.global.v2.u64 [%o+32], {%mx, %g0};
+  fence.acq_rel.gpu;
+  mov.u64 %c3, %clock64;
+  cvt.u64.u32 %t, %acc;
+  st.global.v2.u64 [%o+48], {%c3, %t};
+GDONE:
+  ret;
+}
 .visible .entry gapstamp(.param .u64 out, .param .u32 which) {
   .reg .b32 %rt, %w; .reg .b64 %o, %off, %g; .reg .pred %z;
   mov.u32 %rt, %tid.x; setp.ne.u32 %z, %rt, 0; @%z bra GSD;
@@ -774,6 +821,56 @@ if want('bwilp'):
         life.sort(); rates.sort()
         print(f"probe bwilp resident={resident} bytes_per_cycle={pc(rates, .5) * len(by):.0f} "
               f"life_p10={pc(life, .1)} life_p50={pc(life, .5)} life_p90={pc(life, .9)}")
+
+if want('bwgap'):
+    # bwilp's slot turnover taken apart. Each CTA's record: its start, its barrier's release, its SM, its warps' first
+    # and last load arrivals, its global-timer start, and the clock past a gpu-scope fence after thread 0's stamps.
+    # The fence's wait is the stamps' write under the stream's load; the next start on the SM past it (each end
+    # matched to the first start after it not yet matched) the exit and the relaunch.
+    import gzip
+    f = fn("bwgap"); ck(cu.cuFuncSetAttribute(f, 8, smem), "smem attr")
+    n = sms * int(os.environ.get("PROBE_PER_SM", "221")); pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else -1
+    src = alloc(n * 32768); out = alloc(64 * n)
+    ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(n * 32768)), "memset")
+    flush_mb = int(os.environ.get("PROBE_FLUSH", "512")); flush = alloc(flush_mb << 20) if flush_mb else None
+    warm = int(os.environ.get("PROBE_WARM", "1")); raw = os.environ.get("PROBE_RAW", "")
+    rawf = gzip.open(raw, "wt") if raw else None
+    if rawf: rawf.write("resident,loads,resident_out,cta,c0,c2,c3,sm,wmin,wmax,g0\n")
+    e0, e1 = ctypes.c_void_p(), ctypes.c_void_p()
+    ck(cu.cuEventCreate(ctypes.byref(e0), 0), "event"); ck(cu.cuEventCreate(ctypes.byref(e1), 0), "event")
+    # (resident, loads a thread, the stamps' lines in the L2 before the launch)
+    for resident, loads, held in ((1, 4, 0), (1, 4, 1), (1, 1, 0), (2, 4, 0), (4, 4, 0)):
+        times = []
+        for _ in range(1 + warm):
+            if flush: ck(cu.cuMemsetD8_v2(flush, 2, ctypes.c_size_t(flush_mb << 20)), "flush")
+            if held: ck(cu.cuMemsetD8_v2(out, 0, ctypes.c_size_t(64 * n)), "stamps")
+            ck(cu.cuEventRecord(e0, None), "record")
+            launch(f, n, 512, smem // resident - 1024, src, out, loads)
+            ck(cu.cuEventRecord(e1, None), "record"); ck(cu.cuEventSynchronize(e1), "sync")
+            ms = ctypes.c_float(); ck(cu.cuEventElapsedTime(ctypes.byref(ms), e0, e1), "elapsed"); times.append(ms.value * 1000)
+        h = get(out, 8 * n); per = loads * 8192
+        recs = [h[8 * c: 8 * c + 8] for c in range(n)]
+        life = sorted(r[1] - r[0] for r in recs); fence = sorted(r[6] - r[1] for r in recs)
+        spread = sorted(r[4] - r[3] for r in recs); first = sorted(r[3] - r[0] for r in recs); last = sorted(r[4] - r[0] for r in recs)
+        by = {}
+        for r in recs: by.setdefault(r[2], []).append(r)
+        rates, gaps = [], []
+        for v in by.values():
+            if len(v) < 8: continue
+            v.sort(key=lambda r: r[0]); rates.append(len(v) * per / (max(r[1] for r in v) - v[0][0]))
+            starts = [r[0] for r in v]; j = 0
+            for e in sorted(r[6] for r in v):
+                while j < len(starts) and starts[j] <= e: j += 1
+                if j == len(starts): break
+                gaps.append(starts[j] - e); j += 1
+        rates.sort(); gaps.sort()
+        q = lambda xs: f"{pc(xs, .1)}/{pc(xs, .5)}/{pc(xs, .9)}"
+        print(f"probe bwgap resident={resident} loads={loads} resident_out={held} us={times[-1]:.1f} us_first={times[0]:.1f} "
+              f"gb_per_s={n * per / (times[-1] * 1e3):.1f} bytes_per_cycle={pc(rates, .5) * len(by):.0f} life={q(life)} "
+              f"fence={q(fence)} gap={q(gaps)} spread={q(spread)} first={q(first)} last={q(last)}")
+        if rawf:
+            for c, r in enumerate(recs): rawf.write(f"{resident},{loads},{held},{c},{r[0]},{r[1]},{r[6]},{r[2]},{r[3]},{r[4]},{r[5]}\n")
+    if rawf: rawf.close()
 
 if want('launchgap'):
     # A stream's gap between kernels: N one-CTA kernels back to back, each stamping the global timer at its start; the

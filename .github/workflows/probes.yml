@@ -65,10 +65,10 @@ jobs:
           . "$NVGPU_LEAN_HOME/env.sh"
           unset NVGPU_LEAN_TSIM
           set +e
-          env $MORE NVGPU_LEAN_GPU="$PART" NVGPU_LEAN_TIMED=1 python3 measurements/probes.py > "probes-$PART.txt" 2>&1
+          env PROBE_RAW="probes-$PART-raw.csv.gz" $MORE NVGPU_LEAN_GPU="$PART" NVGPU_LEAN_TIMED=1 python3 measurements/probes.py > "probes-$PART.txt" 2>&1
           echo "exit $?" >> "probes-$PART.txt"
           grep -a 'probe\|^exit' "probes-$PART.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: probes-${{ matrix.part }}
-          path: probes-${{ matrix.part }}.txt
+          path: probes-${{ matrix.part }}*
