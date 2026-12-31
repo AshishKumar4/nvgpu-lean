@@ -1,0 +1,20 @@
+# measurements/probes.py (bwilp at PROBE_PER_SM=221, bwcurve at 64, PROBE_FLUSH=512: the source out of the L2) on a Modal GPU of Dew's rime rc.18 timing wave, after its own timings, 2026-12-31
+NVIDIA H100 80GB HBM3, 620.70.10, 1980 MHz, 1980 MHz
+probe bwilp_event resident=1 bytes=955908096 us=504.9 gb_per_s=1893.2
+probe bwilp resident=1 bytes_per_cycle=1227 life_p10=1200 life_p50=1940 life_p90=2647
+probe bwilp_event resident=2 bytes=955908096 us=321.0 gb_per_s=2977.7
+probe bwilp resident=2 bytes_per_cycle=1578 life_p10=2010 life_p50=2670 life_p90=4169
+probe bwilp_event resident=4 bytes=955908096 us=319.6 gb_per_s=2991.1
+probe bwilp resident=4 bytes_per_cycle=1576 life_p10=5324 life_p50=6342 life_p90=8349
+probe bwcurve resident=1 unroll=1 bytes_per_cycle=552 life_p10=818 life_p50=1113 life_p90=1542
+probe bwcurve resident=1 unroll=2 bytes_per_cycle=762 life_p10=1639 life_p50=1894 life_p90=2660
+probe bwcurve resident=1 unroll=4 bytes_per_cycle=911 life_p10=3250 life_p50=3589 life_p90=4821
+probe bwcurve resident=1 unroll=8 bytes_per_cycle=1003 life_p10=6619 life_p50=7165 life_p90=8323
+probe bwcurve resident=2 unroll=1 bytes_per_cycle=909 life_p10=926 life_p50=1315 life_p90=1962
+probe bwcurve resident=2 unroll=2 bytes_per_cycle=1160 life_p10=1859 life_p50=2287 life_p90=3685
+probe bwcurve resident=2 unroll=4 bytes_per_cycle=1343 life_p10=3948 life_p50=4593 life_p90=7155
+probe bwcurve resident=2 unroll=8 bytes_per_cycle=1453 life_p10=8466 life_p50=9521 life_p90=12343
+probe bwcurve resident=4 unroll=1 bytes_per_cycle=1082 life_p10=1547 life_p50=2248 life_p90=3703
+probe bwcurve resident=4 unroll=2 bytes_per_cycle=1311 life_p10=3124 life_p50=4450 life_p90=6822
+probe bwcurve resident=4 unroll=4 bytes_per_cycle=1463 life_p10=7181 life_p50=9088 life_p90=12874
+1980 MHz
