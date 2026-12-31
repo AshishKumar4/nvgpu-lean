@@ -26,6 +26,10 @@ on:
         required: false
         type: boolean
         default: false
+      sets:
+        description: with keep, tsim what-ifs replayed on the recordings, ';'-separated NAME=--set A=N --set B=N (base always), each one's measurements/convoy.py
+        required: false
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -50,7 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: measurements/probes.py
+          sparse-checkout: |
+            measurements/probes.py
+            measurements/convoy.py
           sparse-checkout-cone-mode: false
       - name: Bundle
         env:
@@ -86,3 +92,23 @@ jobs:
         with:
           name: keep-${{ matrix.part }}
           path: keep/
+      - name: What-ifs
+        if: ${{ inputs.keep }}
+        env:
+          PART: ${{ matrix.part }}
+          SETS: ${{ inputs.sets }}
+        run: |
+          export NVGPU_LEAN_HOME="$PWD/b/nvgpu-lean"
+          printf '%s' "base=;$SETS" | tr ';' '\n' | while IFS= read -r v; do
+            [ -z "$v" ] && continue
+            name=${v%%=*}; args=${v#*=}
+            for f in keep/*.tsim; do
+              "$NVGPU_LEAN_HOME/bin/tsim" $args --clocks "c-$name.txt" --machine-in "$f" > /dev/null 2>&1 || echo "$name $f failed"
+              echo "== $PART $name $(basename $f)"; python3 measurements/convoy.py "c-$name.txt"
+            done
+          done | tee "whatifs-$PART.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.keep }}
+        with:
+          name: whatifs-${{ matrix.part }}
+          path: whatifs-${{ matrix.part }}.txt
