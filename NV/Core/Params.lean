@@ -233,6 +233,10 @@ structure MemoryParams where
   slice's later requests behind it, until one of its reads fills. 0: no bound. -/
   l2Mshrs : Fact Nat :=
     { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "no bound" }
+  /-- A DRAM channel's reads waiting for it (`L2.queueRead`): a request that would queue one more on a full channel
+  waits at its slice, and the slice's later requests behind it, until the channel starts one. 0: no bound. -/
+  dramQueue : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "no bound" }
   deriving Repr, Inhabited
 
 /-- A sub-partition's register file: banks, read ports and the operand reuse cache. -/

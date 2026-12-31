@@ -19,7 +19,7 @@ struct L2Txn {
 };
 
 struct L2Ev {
-  enum Kind { enter, slice, atom, filled, ret, chan } kind = enter;
+  enum Kind { enter, slice, atom, filled, ret, chan, wake } kind = enter;
   u64 sm = 0;  // enter
   LineReq x;   // enter
   u64 id = 0;  // slice, atom, ret; filled: slice; chan: channel
@@ -380,12 +380,12 @@ struct L2Mem {
     e.kind = L2Ev::filled; e.id = d.slice; e.line = d.line; e.ready = fill;
     push(fill, e);
     for (auto& [ready, ev] : d.waiters) push(std::max(ready, fill), ev);
-    // The channel has room: the slices held for it go on (Config::dramQueue).
-    if (!blockedOn[ch].empty()) {
-      std::vector<u64> waking;
-      waking.swap(blockedOn[ch]);
-      for (u64 s : waking) admit(t, s);
+    // The channel has room: the slices held for it look again (Config::dramQueue).
+    for (u64 s : blockedOn[ch]) {
+      L2Ev w; w.kind = L2Ev::wake; w.id = s;
+      push(t, w);
     }
+    blockedOn[ch].clear();
     bool more = c.dramSchedQueue != 0 ? !chanFifo[ch].empty() : !chanTurn[ch].empty();
     if (more || (ch < writeQ.size() && !writeQ[ch].empty())) armChan(ch, std::max(t, freeIn()));
   }
@@ -620,6 +620,7 @@ struct L2Mem {
       case L2Ev::filled: filledStage(e.id, e.line, e.ready); break;
       case L2Ev::ret: retStage(t, e.id); break;
       case L2Ev::chan: chanStage(t, e.id); break;
+      case L2Ev::wake: admit(t, e.id); break;
     }
   }
 

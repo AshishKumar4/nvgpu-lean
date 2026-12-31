@@ -101,6 +101,8 @@ inductive L2Ev where
   | ret (txn : Nat)
   /-- DRAM channel `ch` free to start its next queued read (`chanStage`). -/
   | chan (ch : Nat)
+  /-- Slice `slice`'s held requests looking again: the channel its first waited for has room (`Config.dramQueue`). -/
+  | wake (slice : Nat)
   deriving Inhabited
 
 /-- A read of a line's sectors from DRAM, queued for its channel: the requests waiting for it, each
@@ -158,6 +160,9 @@ structure L2Mem where
   /-- Per slice, its DRAM reads in flight, and (under `Config.l2Mshrs`) the requests waiting at its input, in order. -/
   missOut : Array Nat := #[]
   held : Array (Std.Queue Nat) := #[]
+  /-- Under `Config.dramQueue`: per channel, its reads waiting, and the slices whose first held request waits for it. -/
+  chanWaiting : Array Nat := #[]
+  blockedOn : Array (Array Nat) := #[]
   /-- Per DRAM channel and bank (`Config.dramBanks`), the cycle the bank frees. -/
   bankFree : Array Nat := #[]
   /-- Per DRAM channel and bank, its open row (its interleave group, plus one; 0: none) and the cycle it opened. -/
@@ -183,6 +188,7 @@ def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
     l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
     chanFifo := Array.replicate c.channels #[], chanArmed := Array.replicate c.channels false,
     missOut := Array.replicate c.slices 0, held := Array.replicate c.slices Std.Queue.empty,
+    chanWaiting := Array.replicate c.channels 0, blockedOn := Array.replicate c.channels #[],
     sliceSectors := Array.replicate c.slices 0 }
 
 /-- The counters, the busiest slice's sectors and the busiest GPC link's bytes among them. -/
@@ -401,7 +407,8 @@ private def queueRead (m : L2Mem) (t sm s line mask after : Nat) (waiter : Nat �
     let q := m.chanQ.getD (ch, sm) Std.Queue.empty
     let m := if q.isEmpty then { m with chanTurn := m.chanTurn.modify ch (·.enqueue sm) } else m
     { m with chanQ := m.chanQ.insert (ch, sm) (q.enqueue id) }
-  let m := { m with dramOf := m.dramOf.insert (s, line) id, missOut := m.missOut.modify s (· + 1) }
+  let m := { m with dramOf := m.dramOf.insert (s, line) id, missOut := m.missOut.modify s (· + 1),
+                    chanWaiting := m.chanWaiting.modify ch (· + 1) }
   m.armChan ch t
 
 /-- Channel `ch` at `t`: once it is free, its next read starts. Under `Config.dramSchedQueue`, first ready, first
@@ -428,6 +435,7 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
                   chanQ := if q.isEmpty then m.chanQ.erase (ch, sm) else m.chanQ.insert (ch, sm) q }
     picked := some id
   let some id := picked | return m
+  m := { m with chanWaiting := m.chanWaiting.modify ch (· - 1) }
   let d := m.dram[id]!
   let (_, cLast, m') := m.takeChan ch t (popcount d.mask * c.sectorBytes) false
   m := m'
@@ -440,6 +448,9 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
                 dramOf := m.dramOf.erase (d.slice, d.line), freeDram := m.freeDram.push id }
   m := m.push fill (.filled d.slice d.line fill)
   for (ready, ev) in d.waiters do m := m.push (max ready fill) ev
+  -- The channel has room: the slices held for it look again (`Config.dramQueue`).
+  for s in m.blockedOn.getD ch #[] do m := m.push t (.wake s)
+  m := { m with blockedOn := m.blockedOn.set! ch #[] }
   let more := if c.dramSchedQueue != 0 then !(m.chanFifo.getD ch #[]).isEmpty else !(m.chanTurn.getD ch Std.Queue.empty).isEmpty
   if more then m := m.armChan ch (max t (freeIn m))
   return m
@@ -508,6 +519,16 @@ private def copyStage (m : L2Mem) (t id cs : Nat) : Except String L2Mem := do
 private def opensRead (m : L2Mem) (x : LineReq) : Bool :=
   x.req.op != .st && (x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors) != 0 && !m.dramOf.contains (x.slice, x.line)
 
+/-- The request, at its slice now, would open a DRAM read with none of the slice's free (`Config.l2Mshrs`: `some
+c.channels`) or onto a full channel (`Config.dramQueue`: `some` the channel); `none`: it goes on. -/
+private def blocks (m : L2Mem) (x : LineReq) : Option Nat :=
+  let c := m.cfg
+  if !m.opensRead x then none
+  else if c.l2Mshrs != 0 && m.missOut[x.slice]! ≥ c.l2Mshrs then some c.channels
+  else
+    let ch := channelOf c x.line
+    if c.dramQueue != 0 && m.chanWaiting.getD ch 0 ≥ c.dramQueue then some ch else none
+
 private def sliceStage (m : L2Mem) (t id : Nat) (admitted : Bool := false) : Except String L2Mem := do
   let c := m.cfg
   let y := m.txns[id]!
@@ -515,9 +536,11 @@ private def sliceStage (m : L2Mem) (t id : Nat) (admitted : Bool := false) : Exc
     if !y.forwarded then return ← m.copyStage t id cs
   -- A slice with `l2Mshrs` DRAM reads in flight holds a request that would open another, and every later request
   -- behind it, until one of its reads fills (`filledStage`).
-  if c.l2Mshrs != 0 && !admitted then
+  if (c.l2Mshrs != 0 || c.dramQueue != 0) && !admitted then
     let s := y.x.slice
-    if !m.held[s]!.isEmpty || (m.missOut[s]! ≥ c.l2Mshrs && m.opensRead y.x) then
+    if !m.held[s]!.isEmpty then return { m with held := m.held.modify s (·.enqueue id) }
+    if let some on := m.blocks y.x then
+      let m := if on < c.channels then { m with blockedOn := m.blockedOn.modify on (·.push s) } else m
       return { m with held := m.held.modify s (·.enqueue id) }
   let x := y.x
   let n := popcount x.sectors
@@ -585,19 +608,27 @@ private def atomStage (m : L2Mem) (t id : Nat) : L2Mem :=
   let (_, last, m) := m.take (.atom y.x.slice) t y.x.lanes.size
   m.push (last + m.cfg.atomCycles) (.ret id)
 
-/-- A recorded fill has arrived: forget it, unless a later one for the line replaced it. Its slice has a read free:
-its requests held there (`Config.l2Mshrs`) go on in order while the first opens no read or a read is free. -/
-private def filledStage (m : L2Mem) (s line ready : Nat) : Except String L2Mem := do
-  let mut m := match m.l2Fill[s]!.get? line with
-    | some (_, r) => if r == ready then { m with l2Fill := m.l2Fill.modify s (·.erase line) } else m
-    | none => m
-  m := { m with missOut := m.missOut.modify s (· - 1) }
-  if m.cfg.l2Mshrs == 0 then return m
+/-- Slice `s`'s held requests go on in order while the first is not blocked; a first blocked on a channel waits for it
+(`blockedOn`). -/
+private def admit (m : L2Mem) (t s : Nat) : Except String L2Mem := do
+  let mut m := m
   for _ in [0:m.held[s]!.toArray.size] do
     let some (id, rest) := m.held[s]!.dequeue? | break
-    if m.missOut[s]! ≥ m.cfg.l2Mshrs && m.opensRead m.txns[id]!.x then break
-    m ← { m with held := m.held.set! s rest }.sliceStage ready id true
+    if let some on := m.blocks m.txns[id]!.x then
+      if on < m.cfg.channels then m := { m with blockedOn := m.blockedOn.modify on (·.push s) }
+      break
+    m ← { m with held := m.held.set! s rest }.sliceStage t id true
   return m
+
+/-- A recorded fill has arrived: forget it, unless a later one for the line replaced it. Its slice has a read free:
+its requests held there (`Config.l2Mshrs`) go on. -/
+private def filledStage (m : L2Mem) (s line ready : Nat) : Except String L2Mem := do
+  let m := match m.l2Fill[s]!.get? line with
+    | some (_, r) => if r == ready then { m with l2Fill := m.l2Fill.modify s (·.erase line) } else m
+    | none => m
+  let m := { m with missOut := m.missOut.modify s (· - 1) }
+  if m.cfg.l2Mshrs == 0 then return m
+  m.admit ready s
 
 /-- The answer leaves the slice at `t` for its SM. -/
 private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
@@ -646,6 +677,7 @@ private def step (m : L2Mem) (t : Nat) : L2Ev → Except String L2Mem
   | .filled s line ready => m.filledStage s line ready
   | .ret id => pure (m.retStage t id)
   | .chan ch => pure (m.chanStage t ch)
+  | .wake s => m.admit t s
 
 /-- Phase B of the quantum ending at `stop`: replay the SMs' records, take their messages, run
 the events before `stop`. The messages for the SMs, stamped with their arrival. -/
