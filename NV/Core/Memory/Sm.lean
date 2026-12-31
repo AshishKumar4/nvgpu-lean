@@ -181,11 +181,13 @@ inductive SmEv where
 /-- Where the CTAs of clusters run: `(cluster, rank)` ↦ `(sm, cta)`, and back. The engine places
 CTAs; the SMs only read it. In a launch without clusters (`solo`) each CTA is its own cluster of
 one, its only rank itself: nothing is kept, so the directory the master sends every worker each
-quantum does not grow with the launch's CTAs. -/
+quantum does not grow with the launch's CTAs. `synced`: the clusters a `barrier.cluster` phase has
+completed in, so every CTA of theirs has started (the master's, as it completes the phase). -/
 structure Directory where
   slot : Std.HashMap (Nat × Nat) (Nat × Nat) := {}
   rank : Std.HashMap (Nat × Nat) (Nat × Nat) := {}
   solo : Bool := false
+  synced : Std.HashSet Nat := {}
   deriving Inhabited
 
 namespace Directory
@@ -193,8 +195,13 @@ namespace Directory
 /-- CTA `cta` of SM `sm` is rank `rank` of cluster `cluster`. -/
 def add (d : Directory) (cluster rank sm cta : Nat) : Directory :=
   if d.solo then d else
-  let { slot, rank := ranks, solo } := d
-  { slot := slot.insert (cluster, rank) (sm, cta), rank := ranks.insert (sm, cta) (cluster, rank), solo }
+  let { slot, rank := ranks, solo, synced } := d
+  { slot := slot.insert (cluster, rank) (sm, cta), rank := ranks.insert (sm, cta) (cluster, rank), solo,
+    synced }
+
+/-- A `barrier.cluster` phase of cluster `cluster` has completed. -/
+def sync (d : Directory) (cluster : Nat) : Directory :=
+  if d.solo then d else { d with synced := d.synced.insert cluster }
 
 /-- CTA `cta` of SM `sm` has finished: no peer reaches it, while its rank stays known for its own
 requests still in flight. -/
@@ -624,10 +631,19 @@ def issueCode (m : SmMem) (t : Nat) (o : Origin) (addr : Nat) : SmMem × Nat :=
 
 /-- A `shared::cluster` request of CTA `cta` on SM `sm`, split by the CTA each lane's address names
 (`dir`): per part, that CTA's SM and slot, its lanes, and the part as a `.shared` request at
-offsets in that CTA's window. -/
+offsets in that CTA's window.
+
+A part for another CTA before a `barrier.cluster` phase of the cluster has completed
+(`Directory.synced`) is an error: nothing has ordered it after that CTA's start (PTX ISA §2.2.2:
+"The executing CTA has to make sure that the shared memory of the peer CTA exists before
+communicating with it via shared memory"). On silicon a peer that has not started yet initializes
+its shared memory when it does, over what reached it first: a B300 `tcgen05.alloc.cta_group::2`
+pair whose first arrive on the peer's mbarrier came before the peer started hung. A peer's write
+cannot order it instead (the peer's own first access needs the same), and ordering through global
+memory (a flag the peer stores) is not followed: such an access is reported too. -/
 def clusterParts (dir : Directory) (sm cta : Nat) (req : Req) (space := Space.shared) :
     Except String (Array (Nat × Nat × Array Nat × Req)) := do
-  let some (cl, _) := if dir.solo then some (0, 0) else dir.rank.get? (sm, cta)
+  let some (cl, own) := if dir.solo then some (0, 0) else dir.rank.get? (sm, cta)
     | throw s!"shared::cluster access from a CTA with no cluster rank"
   let mut groups : Array (Nat × Array Nat) := #[]
   for lane in [0:req.addrs.size] do
@@ -639,6 +655,8 @@ def clusterParts (dir : Directory) (sm cta : Nat) (req : Req) (space := Space.sh
   groups.mapM fun (k, lanes) => do
     let some (psm, pcta) := if dir.solo then (if k == 0 then some (sm, cta) else none) else dir.slot.get? (cl, k)
       | throw s!"shared::cluster access to rank {k}, not in the cluster"
+    unless k == own || dir.synced.contains cl do
+      throw s!"shared::cluster access from rank {own} to rank {k} of cluster {cl} before any barrier.cluster phase of the cluster has completed: nothing orders it after rank {k}'s start (PTX ISA §2.2.2)"
     let addrs := (List.range req.addrs.size).toArray.map fun l =>
       if lanes.contains l then req.addrs[l]!.map clusterOffset else none
     return (psm, pcta, lanes, { req with space, addrs })

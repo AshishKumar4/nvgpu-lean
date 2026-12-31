@@ -23,6 +23,11 @@ def freshOf (c : Config) : MemSys := Id.run do
 
 def fresh : MemSys := freshOf cfg
 
+/-- `m` with a `barrier.cluster` phase completed in each of its clusters: its CTAs reach their
+peers' shared memory. -/
+def synced (m : MemSys) : MemSys :=
+  { m with dir := (List.range (p.sms.value / 4 + 1)).foldl (·.sync ·) m.dir }
+
 def origin (sm : Nat := 0) (slot : Nat := 0) : Origin := { sm, smsp := slot % 4, cta := 0, slot }
 
 def req (space : Space) (op : MemOp) (addrs : List (Option UInt64)) (bytes : Nat := 4)
@@ -206,7 +211,7 @@ def tests : Except String T := do
      s!"on another {busyQ[65]!.at_ - 9001} (idle {idleQ[1]!.at_ - 9001}); misses {busyQ[0]!.at_ - 9000} to " ++
      s!"{busyQ[63]!.at_ - 9000}, {mb.counters.dramReadBytes} DRAM bytes")
   let remote := req .sharedCluster .ld [some (((1 : UInt64) <<< 24) + 64)]
-  let (_, ds) ← runAll fresh [(100, origin, remote)]
+  let (_, ds) ← runAll (synced fresh) [(100, origin, remote)]
   t := t.check "dsmem latency" (ds[0]!.at_ - 100 == mem.dsmemLatency.value) s!"{ds[0]!.at_ - 100}"
 
   -- MSHRs: a load waits for the transaction bringing each of its missing sectors. Sector 1 of a
@@ -290,10 +295,18 @@ def tests : Except String T := do
   t := t.check "32 atomic adds to one word" ((m.global.read a 4) == #[32] &&
     olds.mergeSort == List.range 32) s!"{m.global.read a 4} {olds}"
   -- The same through shared memory, and a peer's shared memory.
-  let (m, ds) ← runAll fresh [(0, origin, req .sharedCluster .st [some (((2 : UInt64) <<< 24) + 8)] (data := #[5])),
+  let (m, ds) ← runAll (synced fresh) [(0, origin, req .sharedCluster .st [some (((2 : UInt64) <<< 24) + 8)] (data := #[5])),
                                    (1, origin, req .sharedCluster .ld [some (((2 : UInt64) <<< 24) + 8)])]
   t := t.check "store then load to a peer CTA" (ds[1]!.resp == #[5] && ((m.sharedOf 2 0).read 8 4) == #[5])
     s!"{ds[1]!.resp}"
+  -- Before a cluster barrier, a peer may not have started: reaching its shared memory is an error;
+  -- the CTA's own, through its shared::cluster window, is not.
+  let early := runAll fresh [(0, origin, req .sharedCluster .st [some (((2 : UInt64) <<< 24) + 8)] (data := #[5]))]
+  let own := runAll fresh [(0, origin, req .sharedCluster .st [some 8] (data := #[6]))]
+  t := t.check "a peer's shared memory before any cluster barrier is an error, the CTA's own is not"
+    ((match early with | .error e => (e.splitOn "§2.2.2").length > 1 | .ok _ => false) &&
+     (match own with | .ok (m, _) => (m.sharedOf 0 0).read 8 4 == #[6] | .error _ => false))
+    (match early, own with | .error e, _ => e | .ok _, .error e => e | .ok _, .ok _ => "the peer store went through")
 
   -- L1 replacement: `ways + 1` lines of one set evict the least recently used.
   let setStride := cfg.l1Sets * cfg.lineBytes

@@ -2725,6 +2725,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
         let release := max (cb.last + p.sync.clusterBarrierCycles.value) stop
         clusterBars := clusterBars.set! cid { cb with arrived := 0, phase := cb.phase + 1 }
         releases := releases.push (cid, cb.phase + 1, release)
+        mem := { mem with dir := mem.dir.sync cid }
     -- The memory system handed over whole: an early return packs the loop's mutable variables, so
     -- `mem` named on the error path would stay alive through phase B, and every page, chunk and
     -- page table the L2 side wrote would be copied first (a timed B300 spray of scattered stores
