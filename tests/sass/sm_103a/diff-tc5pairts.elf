@@ -10,22 +10,22 @@ Index Offset   Size ES Align                      Type    Flags Link     Info Na
     6    910     20  0  4                         NOTE  1000040    5        8 .note.nv.cuinfo
     7    930     48  0  4                    CUDA_INFO        0    3        0 .nv.info
     8    978     24  0  4             CUDA_COMPAT_INFO        0    0        0 .nv.compat
-    9    99c    170  0  4                    CUDA_INFO       40    3        d .nv.info.tc5pairts
-    a    b0c     20  8  4               CUDA_CALLGRAPH        0    3        0 .nv.callgraph
-    b    b30      0 18  8                         RELA       40    3        d .rela.text.tc5pairts
-    c    b30     a8 18  8                         RELA       40    3        4 .rela.debug_frame
-    d    c00   1980  0 80                     PROGBITS        6    3        f .text.tc5pairts
+    9    99c    178  0  4                    CUDA_INFO       40    3        d .nv.info.tc5pairts
+    a    b14     20  8  4               CUDA_CALLGRAPH        0    3        0 .nv.callgraph
+    b    b38      0 18  8                         RELA       40    3        d .rela.text.tc5pairts
+    c    b38     a8 18  8                         RELA       40    3        4 .rela.debug_frame
+    d    c00   1a80  0 80                     PROGBITS        6    3        f .text.tc5pairts
     e   2800   180c  0 400                       NOBITS       43    0        d .nv.shared.tc5pairts
     f   2800     60  0  1                       NOBITS        3    0        0 .nv.shared.reserved.0
    10   2800    390  0  4                     PROGBITS       42    0        d .nv.constant0.tc5pairts
-   11   2b90    af0  0 10                 CUDA_CAPMERC 10000000   18        f .nv.capmerc.text.tc5pairts
-   12   3680    1c0  0  1                     PROGBITS 10000000    0        0 .nv.merc.debug_frame
-   13   3840     48  0  4                    CUDA_INFO 10000000   18        0 .nv.merc.nv.info
-   14   3888    190  0  4                    CUDA_INFO 10000040   18       11 .nv.merc.nv.info.tc5pairts
-   15   3a18     a8 18  8                         RELA 10000040   18       11 .nv.merc.rela.text.tc5pairts
-   16   3ac0     a8 18  8                         RELA 10000040   18       12 .nv.merc.rela.debug_frame
-   17   3b68     20  0  1         CUDA_RESERVED_SHARED 10000003    0        0 .nv.merc.nv.shared.reserved.0
-   18   3b88    180 18  8                       SYMTAB 10000000    2        f .nv.merc.symtab
+   11   2b90    b46  0 10                 CUDA_CAPMERC 10000000   18        f .nv.capmerc.text.tc5pairts
+   12   36d6    1c0  0  1                     PROGBITS 10000000    0        0 .nv.merc.debug_frame
+   13   3898     48  0  4                    CUDA_INFO 10000000   18        0 .nv.merc.nv.info
+   14   38e0    198  0  4                    CUDA_INFO 10000040   18       11 .nv.merc.nv.info.tc5pairts
+   15   3a78     a8 18  8                         RELA 10000040   18       11 .nv.merc.rela.text.tc5pairts
+   16   3b20     a8 18  8                         RELA 10000040   18       12 .nv.merc.rela.debug_frame
+   17   3bc8     20  0  1         CUDA_RESERVED_SHARED 10000003    0        0 .nv.merc.nv.shared.reserved.0
+   18   3be8    180 18  8                       SYMTAB 10000000    2        f .nv.merc.symtab
 
 .section .strtab
 
@@ -43,12 +43,12 @@ Index Offset   Size ES Align                      Type    Flags Link     Info Na
  0x7            0x40               0     0x20     0xa0    0xf     __nv_reservedSMEM_offset_0_alias
  0x8            0x40            0x20     0x21        0    0xf     __nv_reservedSMEM_tcgen05_partition
  0x9           0x400             0x4     0x21        0      0     .nv.reservedSmem.cap
- 0xa          0x1850            0x30     0x22        0    0xd     $__internal_0_$__cuda_sm10x_tcgen05_guardrail_trap_col_being_dealloced_not_returned_by_alloc
- 0xb          0x1880            0x30     0x22        0    0xd     $__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_phase_invalid_during_alloc
- 0xc          0x18b0            0xd0     0x22        0    0xd     $__internal_2_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced
+ 0xa          0x1900            0x30     0x22        0    0xd     $__internal_0_$__cuda_sm10x_tcgen05_guardrail_trap_col_being_dealloced_not_returned_by_alloc
+ 0xb          0x1930            0x30     0x22        0    0xd     $__internal_1_$__cuda_sm10x_tcgen05_guardrail_trap_phase_invalid_during_alloc
+ 0xc          0x1960           0x120     0x22        0    0xd     $__internal_2_$__cuda_sm10x_tcgen05_guardrail_trap_unallocated_columns_being_dealloced
  0xd               0               0      0x3        0    0x4     .debug_frame
  0xe               0               0      0x3        0    0xa     .nv.callgraph
- 0xf               0          0x1980     0x12     0x10    0xd     tc5pairts
+ 0xf               0          0x1a80     0x12     0x10    0xd     tc5pairts
  0x10               0               0      0x3        0   0x10     .nv.constant0.tc5pairts
 
 
@@ -244,15 +244,15 @@ Entry: 1
 	<0x11>
 	Attribute:	EIATTR_INT_WARP_WIDE_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
-	Value:	0xc00 0xc40 0x1650 0x1670 0x16a0 
+	Value:	0xcb0 0xcf0 0x1700 0x1720 0x1750 
 	<0x12>
 	Attribute:	EIATTR_COOP_GROUP_MASK_REGIDS
 	Format:	EIFMT_SVAL
-	Value:	0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 
+	Value:	0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 0xffffffff 
 	<0x13>
 	Attribute:	EIATTR_COOP_GROUP_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
-	Value:	0x690 0xb30 0xd60 0x1480 0x1560 0x1760 
+	Value:	0x6b0 0x740 0xbe0 0xe10 0x1530 0x1610 0x1810 
 	<0x14>
 	Attribute:	EIATTR_VRC_CTA_INIT_COUNT
 	Format:	EIFMT_BVAL
@@ -261,16 +261,16 @@ Entry: 1
 	Attribute:	EIATTR_MBARRIER_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
 	Value:	
-	0x860	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
-	0x880	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
-	0x9e0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
-	0xa00	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
-	0xac0	:	Instruction Kind : MBARRIER_ARRIVE	(R7 + UR255)	Stride : MBARRIER_STRIDE_X4
-	0xc90	:	Instruction Kind : MBARRIER_INIT	(R255 + UR6)	Stride : MBARRIER_STRIDE_X4
-	0x1180	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255)	Stride : MBARRIER_STRIDE_X4
-	0x1780	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
-	0x17d0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
-	0x1820	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255)	Stride : MBARRIER_STRIDE_X4
+	0x910	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x930	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
+	0xa90	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
+	0xab0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
+	0xb70	:	Instruction Kind : MBARRIER_ARRIVE	(R7 + UR255)	Stride : MBARRIER_STRIDE_X4
+	0xd40	:	Instruction Kind : MBARRIER_INIT	(R255 + UR6)	Stride : MBARRIER_STRIDE_X4
+	0x1230	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255)	Stride : MBARRIER_STRIDE_X4
+	0x1830	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x1880	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255 + 8)	Stride : MBARRIER_STRIDE_X4
+	0x18d0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R4 + UR255)	Stride : MBARRIER_STRIDE_X4
 	<0x16>
 	Attribute:	EIATTR_NUM_MBARRIERS
 	Format:	EIFMT_HVAL
@@ -278,7 +278,7 @@ Entry: 1
 	<0x17>
 	Attribute:	EIATTR_EXIT_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
-	Value:	0x14e0 0x1770 
+	Value:	0x1590 0x1820 
 	<0x18>
 	Attribute:	EIATTR_CRS_STACK_SIZE
 	Format:	EIFMT_SVAL
@@ -373,7 +373,7 @@ lmem=0	smem=6156
 0x1f148825 0x00000004 0x078e0002 0x000fe400
 0x10108981 0x0000000a 0x0c1e1900 0x00032800
 0x12127981 0x0000000a 0x0c1e1900 0x00032800
-0x14148981 0x0000000a 0x0c1e1900 0x00032200
+0x14148981 0x0000000a 0x0c1e1900 0x000f2200
 0x00187824 0x00000010 0x078e00ff 0x000fe200
 0x00027802 0x00000400 0x00000f00 0x000fc400
 0xff037819 0x00000003 0x00011600 0x000fe400
@@ -387,30 +387,41 @@ lmem=0	smem=6156
 0x03168824 0x00000001 0x078e0218 0x140fe400
 0x030f8824 0x00000001 0x078e0218 0x140fe400
 0x031e8824 0x00000001 0x078e0218 0x140fe400
-0x03118824 0x00000001 0x078e0218 0x002fc400
-0x03138824 0x00000001 0x078e0218 0x140fe400
-0x03158824 0x00000001 0x078e0218 0x140fe200
+0x03118824 0x00000001 0x078e0218 0x142fe200
+0xff0477ac 0x00006d80 0x08000800 0x000e2200
+0x03138824 0x00000001 0x078e0218 0x140fe200
+0x0400788c 0x00000001 0x0bf02070 0x001fe200
 0x0d007388 0x00000004 0x00000800 0x0041e400
-0x03048824 0x00000001 0x078e0218 0x001fe400
+0x03048824 0x00000001 0x078e0218 0x001fc400
 0x0c008388 0x00000017 0x00000800 0x008fe800
-0x0d007388 0x00000406 0x00000800 0x0001e800
-0x16008388 0x00000419 0x00000800 0x0203e800
-0x0d007388 0x00000807 0x00000800 0x0003e800
+0x0d007388 0x00000406 0x00000800 0x000fe800
+0x16008388 0x00000419 0x00000800 0x020fe800
+0x0d007388 0x00000807 0x00000800 0x0001e800
 0x0f008388 0x0000081a 0x00000800 0x0103e800
-0x0d007388 0x00000c08 0x00000800 0x0003e800
+0x0d007388 0x00000c08 0x00000800 0x0003e200
+0x03078824 0x00000001 0x078e0218 0x001fc600
 0x1e008388 0x00000c1b 0x00000800 0x0003e800
 0x0d007388 0x00008009 0x00000800 0x0003e800
 0x11008388 0x0000801c 0x00000800 0x0003e800
 0x0d007388 0x0000840a 0x00000800 0x0003e800
 0x04008388 0x0000841d 0x00000800 0x0003e800
-0x0d007388 0x0000880e 0x00000800 0x0003e200
-0xff067819 0x00000005 0x00011600 0x001fc600
+0x0d007388 0x0000880e 0x00000800 0x0003e800
 0x13008388 0x00008810 0x00000800 0x0003e800
 0x0d007388 0x00008c12 0x00000800 0x0003e800
-0x15008388 0x00008c14 0x00000800 0x0003e200
+0x07008388 0x00008c14 0x00000800 0x0003e200
+0xff067819 0x00000005 0x00011600 0x000fe200
+0x08087547 0x00000001 0x0b800000 0x000fec00
+0x000079c7 0x00000000 0x08000000 0x000fe200
+0x00047947 0x00000000 0x03800000 0x000fea00
+0x00007918 0x00000000 0x00000000 0x000fe200
+0x080c7547 0x00000001 0x0b800000 0x000fea00
+0x00007dc7 0x00000000 0x08000000 0x000fe200
+0xff00798f 0x00000000 0x02000000 0x000fe200
+0x00047947 0x00000000 0x03800000 0x000fea00
+0x00007b1d 0x00000000 0x00010000 0x000fec00
 0x0600720c 0x000000ff 0x03f45070 0x000fda00
-0x004c2947 0x00000004 0x03800000 0x002fea00
-0x00047802 0x00000040 0x00000f00 0x000fe200
+0x004c2947 0x00000004 0x03800000 0x000fea00
+0x00047802 0x00000040 0x00000f00 0x002fe200
 0x00007948 0x00000000 0x03800000 0x000fea00
 0x05047211 0x00000004 0x078ec0ff 0x000fca00
 0x04077984 0x00001c00 0x00000000 0x000e2400
@@ -482,7 +493,7 @@ lmem=0	smem=6156
 0x04ff738c 0x0000100c 0x03800000 0x0001e200
 0x00107947 0x00000000 0x03800000 0x000fea00
 0xff087424 0xffffffff 0x078e00ff 0x000fe200
-0x00047802 0x00000b30 0x00000f00 0x000fc800
+0x00047802 0x00000be0 0x00000f00 0x000fc800
 0x0b007388 0x00140808 0x00000800 0x0001e600
 0x00547944 0x0000000c 0x03c00000 0x001fea00
 0x00007948 0x00000000 0x03800000 0x000fea00
@@ -493,7 +504,7 @@ lmem=0	smem=6156
 0x0000784c 0x00000080 0x00000000 0x000fe200
 0x05047291 0x00000004 0x0f8ec0ff 0x004fd200
 0xff000988 0x00001c04 0x08000004 0x0001e600
-0x00077919 0x00000000 0x00008800 0x000e6200
+0x00077919 0x00000000 0x00008800 0x002e6200
 0xff057b82 0x0000db00 0x00000800 0x000ea200
 0x0000720c 0x000000ff 0x03f05070 0x000fe200
 0x02047836 0x00001400 0x00000000 0x001fe200
@@ -675,10 +686,10 @@ lmem=0	smem=6156
 0xffff098c 0x00001402 0x0a800006 0x0005e800
 0xffff098c 0x00001803 0x0a800006 0x0005e200
 0x00147947 0x00000000 0x03800000 0x000fea00
-0x00027802 0x00001730 0x00000f00 0x002fce00
+0x00027802 0x000017e0 0x00000f00 0x002fce00
 0x00487944 0x00000000 0x03c00000 0x000fea00
 0x00087947 0x00000000 0x03800000 0x000fea00
-0x00027802 0x00001760 0x00000f00 0x002fce00
+0x00027802 0x00001810 0x00000f00 0x002fce00
 0x00547944 0x00000000 0x03c00000 0x000fea00
 0x00007918 0x00000000 0x00000000 0x000fe200
 0x0000794d 0x00000000 0x03800000 0x004fea00
@@ -697,14 +708,19 @@ lmem=0	smem=6156
 0x00547947 0xfffffff8 0x0383ffff 0x000fea00
 0x0000795c 0x00000004 0x00300000 0x000fea00
 0xff037424 0x00000000 0x078e00ff 0x000fc800
-0x02e07950 0xffffffe4 0x03c3ffff 0x000fea00
+0x02b47950 0xffffffe4 0x03c3ffff 0x000fea00
 0x0000795c 0x00000004 0x00300000 0x000fea00
 0xff057424 0x00000000 0x078e00ff 0x000fc800
-0x04d47950 0xffffffe4 0x03c3ffff 0x000fea00
+0x04a87950 0xffffffe4 0x03c3ffff 0x000fea00
 0x0000795c 0x00000004 0x00300000 0x000fea00
 0xff037424 0x00000000 0x078e00ff 0x000fc800
-0x02c87950 0xffffffe4 0x03c3ffff 0x000fea00
+0x029c7950 0xffffffe4 0x03c3ffff 0x000fea00
 0x00fc7947 0xfffffffc 0x0383ffff 0x000fc000
+0x00007918 0x00000000 0x00000000 0x000fc000
+0x00007918 0x00000000 0x00000000 0x000fc000
+0x00007918 0x00000000 0x00000000 0x000fc000
+0x00007918 0x00000000 0x00000000 0x000fc000
+0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
@@ -745,12 +761,12 @@ data_align_factor slen 1
   length:                 44
   CIE_pointer:            0
   initial_location:       0x0
-  address_range:          0x1850
+  address_range:          0x1900
   function:               tc5pairts
   instructions: 20 bytes
-  DW_CFA_advance_loc4 delta 416
+  DW_CFA_advance_loc4 delta 420
   DW_CFA_def_cfa register R1, offset 0
-  DW_CFA_advance_loc4 delta 1132
+  DW_CFA_advance_loc4 delta 1172
   DW_CFA_nop
   DW_CFA_nop
   DW_CFA_nop
@@ -779,7 +795,7 @@ data_align_factor slen 1
  Debug Frame Description Entry
   length:                 28
   CIE_pointer:            104
-  initial_location:       0x1850
+  initial_location:       0x1900
   address_range:          0x30
   function:               tc5pairts
   instructions: 4 bytes
@@ -811,7 +827,7 @@ data_align_factor slen 1
  Debug Frame Description Entry
   length:                 28
   CIE_pointer:            216
-  initial_location:       0x1880
+  initial_location:       0x1930
   address_range:          0x30
   function:               tc5pairts
   instructions: 4 bytes
@@ -843,8 +859,8 @@ data_align_factor slen 1
  Debug Frame Description Entry
   length:                 28
   CIE_pointer:            328
-  initial_location:       0x18b0
-  address_range:          0xd0
+  initial_location:       0x1960
+  address_range:          0x120
   function:               tc5pairts
   instructions: 4 bytes
   DW_CFA_nop
@@ -853,9 +869,9 @@ data_align_factor slen 1
   DW_CFA_nop
 
 .section .rela.debug_frame	RELA
-0x1a4    tc5pairts    R_CUDA_64    0x18b0
-0x134    tc5pairts    R_CUDA_64    0x1880
-0xc4    tc5pairts    R_CUDA_64    0x1850
+0x1a4    tc5pairts    R_CUDA_64    0x1960
+0x134    tc5pairts    R_CUDA_64    0x1930
+0xc4    tc5pairts    R_CUDA_64    0x1900
 0x44    tc5pairts    R_CUDA_64    0x0
 0x180    tc5pairts    R_CUDA_64    0x0
 0x110    tc5pairts    R_CUDA_64    0x0

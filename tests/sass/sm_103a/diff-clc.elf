@@ -10,22 +10,22 @@ Index Offset   Size ES Align                      Type    Flags Link     Info Na
     6    5c0     20  0  4                         NOTE  1000040    5        8 .note.nv.cuinfo
     7    5e0     24  0  4                    CUDA_INFO        0    3        0 .nv.info
     8    604     24  0  4             CUDA_COMPAT_INFO        0    0        0 .nv.compat
-    9    628     a4  0  4                    CUDA_INFO       40    3        d .nv.info.clc
-    a    6cc     20  8  4               CUDA_CALLGRAPH        0    3        0 .nv.callgraph
-    b    6f0      0 18  8                         RELA       40    3        d .rela.text.clc
-    c    6f0     18 18  8                         RELA       40    3        4 .rela.debug_frame
-    d    780    480  0 80                     PROGBITS        6    3        a .text.clc
-    e    c00    418  0 10                       NOBITS       43    0        d .nv.shared.clc
-    f    c00     40  0  1                       NOBITS        3    0        0 .nv.shared.reserved.0
-   10    c00    388  0  4                     PROGBITS       42    0        d .nv.constant0.clc
-   11    f90    246  0 10                 CUDA_CAPMERC 10000000   18        a .nv.capmerc.text.clc
-   12   11d6     70  0  1                     PROGBITS 10000000    0        0 .nv.merc.debug_frame
-   13   1248     24  0  4                    CUDA_INFO 10000000   18        0 .nv.merc.nv.info
-   14   126c     c4  0  4                    CUDA_INFO 10000040   18       11 .nv.merc.nv.info.clc
-   15   1330     18 18  8                         RELA 10000040   18       11 .nv.merc.rela.text.clc
-   16   1348     18 18  8                         RELA 10000040   18       12 .nv.merc.rela.debug_frame
-   17   1360      0  0  1         CUDA_RESERVED_SHARED 10000003    0        0 .nv.merc.nv.shared.reserved.0
-   18   1360    108 18  8                       SYMTAB 10000000    2        a .nv.merc.symtab
+    9    628     c4  0  4                    CUDA_INFO       40    3        d .nv.info.clc
+    a    6ec     20  8  4               CUDA_CALLGRAPH        0    3        0 .nv.callgraph
+    b    710      0 18  8                         RELA       40    3        d .rela.text.clc
+    c    710     18 18  8                         RELA       40    3        4 .rela.debug_frame
+    d    780    500  0 80                     PROGBITS        6    3        a .text.clc
+    e    c80    418  0 10                       NOBITS       43    0        d .nv.shared.clc
+    f    c80     40  0  1                       NOBITS        3    0        0 .nv.shared.reserved.0
+   10    c80    388  0  4                     PROGBITS       42    0        d .nv.constant0.clc
+   11   1010    2a2  0 10                 CUDA_CAPMERC 10000000   18        a .nv.capmerc.text.clc
+   12   12b2     70  0  1                     PROGBITS 10000000    0        0 .nv.merc.debug_frame
+   13   1324     24  0  4                    CUDA_INFO 10000000   18        0 .nv.merc.nv.info
+   14   1348     e4  0  4                    CUDA_INFO 10000040   18       11 .nv.merc.nv.info.clc
+   15   1430     18 18  8                         RELA 10000040   18       11 .nv.merc.rela.text.clc
+   16   1448     18 18  8                         RELA 10000040   18       12 .nv.merc.rela.debug_frame
+   17   1460      0  0  1         CUDA_RESERVED_SHARED 10000003    0        0 .nv.merc.nv.shared.reserved.0
+   18   1460    108 18  8                       SYMTAB 10000000    2        a .nv.merc.symtab
 
 .section .strtab
 
@@ -43,7 +43,7 @@ Index Offset   Size ES Align                      Type    Flags Link     Info Na
  0x7           0x400             0x4     0x21        0      0     .nv.reservedSmem.cap
  0x8               0               0      0x3        0    0x4     .debug_frame
  0x9               0               0      0x3        0    0xa     .nv.callgraph
- 0xa               0           0x480     0x12     0x10    0xd     clc
+ 0xa               0           0x500     0x12     0x10    0xd     clc
  0xb               0               0      0x3        0   0x10     .nv.constant0.clc
 
 
@@ -200,39 +200,55 @@ Entry: 1
 	Format:	EIFMT_HVAL
 	Value:	0xff
 	<0x5>
+	Attribute:	EIATTR_NUM_BARRIERS
+	Format:	EIFMT_BVAL
+	Value:	0x1
+	<0x6>
 	Attribute:	EIATTR_MERCURY_ISA_VERSION
 	Format:	EIFMT_HVAL
 	Value:	1.1
-	<0x6>
+	<0x7>
+	Attribute:	EIATTR_INT_WARP_WIDE_INSTR_OFFSETS
+	Format:	EIFMT_SVAL
+	Value:	0xa0 0xe0 
+	<0x8>
+	Attribute:	EIATTR_COOP_GROUP_MASK_REGIDS
+	Format:	EIFMT_SVAL
+	Value:	0xffffffff 
+	<0x9>
+	Attribute:	EIATTR_COOP_GROUP_INSTR_OFFSETS
+	Format:	EIFMT_SVAL
+	Value:	0x150 
+	<0x10>
 	Attribute:	EIATTR_VRC_CTA_INIT_COUNT
 	Format:	EIFMT_BVAL
 	Value:	0x0
-	<0x7>
+	<0x11>
 	Attribute:	EIATTR_MBARRIER_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
 	Value:	
-	0x110	:	Instruction Kind : MBARRIER_INIT	(R255 + UR7)	Stride : MBARRIER_STRIDE_X4
-	0x1b0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR7)	Stride : MBARRIER_STRIDE_X4
-	0x270	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR7)	Stride : MBARRIER_STRIDE_X4
-	0x320	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR7)	Stride : MBARRIER_STRIDE_X4
-	0x350	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR7)	Stride : MBARRIER_STRIDE_X4
-	<0x8>
+	0xf0	:	Instruction Kind : MBARRIER_INIT	(R255 + UR9)	Stride : MBARRIER_STRIDE_X4
+	0x260	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR9)	Stride : MBARRIER_STRIDE_X4
+	0x320	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR9)	Stride : MBARRIER_STRIDE_X4
+	0x3d0	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR9)	Stride : MBARRIER_STRIDE_X4
+	0x400	:	Instruction Kind : MBARRIER_TRY_WAIT_PARITY	(R255 + UR9)	Stride : MBARRIER_STRIDE_X4
+	<0x12>
 	Attribute:	EIATTR_NUM_MBARRIERS
 	Format:	EIFMT_HVAL
 	Value:	0x1
-	<0x9>
+	<0x13>
 	Attribute:	EIATTR_EXIT_INSTR_OFFSETS
 	Format:	EIFMT_SVAL
-	Value:	0x80 0x310 
-	<0x10>
+	Value:	0x1c0 0x3c0 
+	<0x14>
 	Attribute:	EIATTR_CBANK_PARAM_SIZE
 	Format:	EIFMT_HVAL
 	Value:	0x8
-	<0x11>
+	<0x15>
 	Attribute:	EIATTR_PARAM_CBANK
 	Format:	EIFMT_SVAL
 	Value:	0xb 0x80380 
-	<0x12>
+	<0x16>
 	Attribute:	EIATTR_SW_WAR
 	Format:	EIFMT_SVAL
 	Value:	0x8 
@@ -249,64 +265,72 @@ Entry: 1
 lmem=0	smem=1048
 0xff017b82 0x0000df00 0x00000800 0x000fe200
 0x00007919 0x00000000 0x00002100 0x000e2e00
-0x000579c3 0x00000000 0x00008800 0x000e6200
-0x00047882 0x00000400 0x00000000 0x000fe400
-0x04077890 0x00000010 0x0fffe0ff 0x000fc400
-0x05067291 0x00000004 0x0f8ec0ff 0x002fe400
-0x05077291 0x00000007 0x0f8ec0ff 0x000fe200
+0x000779c3 0x00000000 0x00008800 0x000e6200
+0x00067882 0x00000400 0x00000000 0x000fe200
+0xff0877ac 0x00006d80 0x08000800 0x000ea200
+0x000b7919 0x00000000 0x00002500 0x000ee200
+0x06047890 0x00000010 0x0fffe0ff 0x000fe200
+0x00057882 0x00000001 0x00000000 0x000fc600
+0x07097291 0x00000004 0x0f8ec0ff 0x002fe200
 0x0000720c 0x000000ff 0x03f05070 0x001fda00
-0x0000094d 0x00000000 0x03800000 0x000fea00
-0x00047882 0x00000001 0x00000000 0x000fe200
+0x00ff7886 0x00000000 0x00000000 0x000fca00
+0x05048890 0x00100000 0x0fffe1ff 0x000fc800
+0x04058899 0x0000000b 0x080006ff 0x000fe400
+0x04048899 0x00000001 0x080006ff 0x000fe200
+0x00ff7886 0x00000000 0x00000000 0x000fd600
+0x09ff85b2 0x00000004 0x08000100 0x00006200
+0x0800788c 0x00000001 0x0bf02070 0x004fe200
+0x00007918 0x00000000 0x00000000 0x000fd000
+0x08087547 0x00000001 0x0b800000 0x009fea00
+0x000079c7 0x00000000 0x08000000 0x002fe200
+0x00047947 0x00000000 0x03800000 0x000fea00
+0x00007918 0x00000000 0x00000000 0x002fe200
+0x080c7547 0x00000001 0x0b800000 0x000fea00
+0x00007dc7 0x00000000 0x08000000 0x000fe200
+0xff00798f 0x00000000 0x02000000 0x000fe200
+0x00047947 0x00000000 0x03800000 0x000fea00
+0x00007b1d 0x00000000 0x00010000 0x000fec00
+0x07087291 0x00000006 0x0f8ec0ff 0x000fe200
+0x0000094d 0x00000000 0x03800000 0x000ff600
 0xff027424 0x00000010 0x078e00ff 0x000fe200
-0x04047890 0x00100000 0x0fffe1ff 0x000fc800
-0x04057899 0x0000000b 0x080006ff 0x000fe400
-0x04047899 0x00000001 0x080006ff 0x000fe200
-0x000b7919 0x00000000 0x00002500 0x000e2200
-0x0008781c 0x00000000 0x03f0f070 0x000fe200
-0x000073c6 0x00000000 0x00000000 0x000e7200
-0x07ff75b2 0x00000004 0x08000100 0x0022a200
-0x00007918 0x00000000 0x00000000 0x000fe200
-0xffff79a7 0x00000002 0x08000007 0x0043e200
-0x00007918 0x00000000 0x00000000 0x000fe200
+0x0008781c 0x00000000 0x03f0f070 0x000fc600
+0xffff79a7 0x00000002 0x08000009 0x0001f400
 0x00ff082f 0x00000000 0x03820000 0x000fe200
-0x060073ca 0x00000000 0x08000000 0x000fd800
+0x080073ca 0x00000000 0x08000000 0x000fd800
 0x0080181c 0x00000000 0x00f0e170 0x000fe400
 0x0080781c 0x00000000 0x03f2e170 0x000fd600
 0x00ec0947 0xfffffffd 0x0393ffff 0x000fea00
 0xff007819 0x0000001f 0x000006ff 0x000fc800
-0xff0075a7 0x00000000 0x08001107 0x000ea400
-0x00548947 0x00000000 0x03800000 0x004fea00
-0xffff79a7 0x00000002 0x08000007 0x0005e200
+0xff0075a7 0x00000000 0x08001109 0x000e6400
+0x00548947 0x00000000 0x03800000 0x002fea00
+0xffff79a7 0x00000002 0x08000009 0x0003e200
 0x0008781c 0x00000000 0x03f0f070 0x000fda00
 0x00ff082f 0x00000000 0x03820000 0x000fe200
-0x060073ca 0x00000000 0x08000100 0x000fd800
+0x080073ca 0x00000000 0x08000100 0x000fd800
 0x0080181c 0x00000000 0x00f0e170 0x000fe400
 0x0080781c 0x00000000 0x03f2e170 0x000fd600
 0x00ec0947 0xfffffffd 0x0393ffff 0x000fea00
 0xff007424 0x00000001 0x078e00ff 0x000fe200
-0xff0477ac 0x00006b00 0x08000a00 0x002e6800
+0xff0477ac 0x00006b00 0x08000a00 0x000ea800
 0x00007819 0x0000001f 0x000006ff 0x000fc800
-0xff0075a7 0x00000000 0x08001107 0x000ee400
-0x00308947 0x00000000 0x03800000 0x00afea00
-0xff047984 0x00000006 0x08000c00 0x000e6200
-0xff027b82 0x0000e000 0x00000a00 0x004e2600
-0xff097984 0x00000806 0x08000800 0x000ea200
+0xff0075a7 0x00000000 0x08001109 0x000ee400
+0x00308947 0x00000000 0x03800000 0x00cfea00
+0xff047984 0x00000008 0x08000c00 0x000ea200
+0xff027b82 0x0000e000 0x00000a00 0x003e2600
+0xff097984 0x00000808 0x08000800 0x000e6200
 0x0b027825 0x00000008 0x078e0002 0x001fe200
-0x06ff7812 0x00000001 0x0780c0ff 0x002fc800
+0x06ff7812 0x00000001 0x0780c0ff 0x004fc800
 0xff057807 0x00000001 0x04000000 0x000fe200
-0x02007986 0x00000409 0x0c101904 0x004fe800
+0x02007986 0x00000409 0x0c101904 0x002fe800
 0x02007986 0x00000005 0x0c101904 0x000fe200
 0x0000794d 0x00000000 0x03800000 0x000fea00
-0xff0075a7 0x00000000 0x08001107 0x000ea400
-0x00f88947 0xfffffffc 0x0383ffff 0x004fea00
-0x00a07947 0xfffffffc 0x0383ffff 0x000fea00
-0xff0075a7 0x00000000 0x08001107 0x000e6400
+0xff0075a7 0x00000000 0x08001109 0x000e6400
 0x00f88947 0xfffffffc 0x0383ffff 0x002fea00
+0x00a07947 0xfffffffc 0x0383ffff 0x000fea00
+0xff0075a7 0x00000000 0x08001109 0x000ea400
+0x00f88947 0xfffffffc 0x0383ffff 0x004fea00
 0x00c47947 0xfffffffc 0x0383ffff 0x000fea00
 0x00fc7947 0xfffffffc 0x0383ffff 0x000fc000
-0x00007918 0x00000000 0x00000000 0x000fc000
-0x00007918 0x00000000 0x00000000 0x000fc000
-0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
 0x00007918 0x00000000 0x00000000 0x000fc000
@@ -350,12 +374,12 @@ data_align_factor slen 1
   length:                 44
   CIE_pointer:            0
   initial_location:       0x0
-  address_range:          0x480
+  address_range:          0x500
   function:               clc
   instructions: 20 bytes
-  DW_CFA_advance_loc4 delta 36
+  DW_CFA_advance_loc4 delta 76
   DW_CFA_def_cfa register R1, offset 0
-  DW_CFA_advance_loc4 delta 180
+  DW_CFA_advance_loc4 delta 184
   DW_CFA_nop
   DW_CFA_nop
   DW_CFA_nop
