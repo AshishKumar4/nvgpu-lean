@@ -85,6 +85,8 @@ struct Config {
     if (j.has("dramSchedQueue")) dramSchedQueue = j["dramSchedQueue"].num();
     if (j.has("dramQueue")) dramQueue = j["dramQueue"].num();
     if (j.has("dramHeldTurn")) dramHeldTurn = j["dramHeldTurn"].num();
+    // A what-if: a miss holds its line in the L1, so the lines in flight are no more than the L1 has (its carve-out's).
+    if (j.has("l1MshrsFromL1") && j["l1MshrsFromL1"].num() != 0) l1Mshrs = std::min(l1Mshrs, l1Sets * l1Ways);
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);
