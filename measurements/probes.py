@@ -840,7 +840,7 @@ if want('bwgap'):
     e0, e1 = ctypes.c_void_p(), ctypes.c_void_p()
     ck(cu.cuEventCreate(ctypes.byref(e0), 0), "event"); ck(cu.cuEventCreate(ctypes.byref(e1), 0), "event")
     # (resident, loads a thread, the stamps' lines in the L2 before the launch, the carveout's percent: -1 the
-    # driver's choice for the CTAs' shared memory, smem // resident; else none of it, at that carveout)
+    # driver's choice for the CTAs' shared memory, smem // resident; else only the warps' 128 bytes of stamps, at that carveout)
     for resident, loads, held, carve in ((1, 4, 0, -1), (1, 4, 1, -1), (1, 1, 0, -1), (2, 4, 0, -1), (4, 4, 0, -1),
                                          (4, 4, 0, 100), (4, 4, 0, 0)):
         times = []
@@ -849,7 +849,7 @@ if want('bwgap'):
             if flush: ck(cu.cuMemsetD8_v2(flush, 2, ctypes.c_size_t(flush_mb << 20)), "flush")
             if held: ck(cu.cuMemsetD8_v2(out, 0, ctypes.c_size_t(64 * n)), "stamps")
             ck(cu.cuEventRecord(e0, None), "record")
-            launch(f, n, 512, smem // resident - 1024 if carve < 0 else 0, src, out, loads)
+            launch(f, n, 512, smem // resident - 1024 if carve < 0 else 128, src, out, loads)
             ck(cu.cuEventRecord(e1, None), "record"); ck(cu.cuEventSynchronize(e1), "sync")
             ms = ctypes.c_float(); ck(cu.cuEventElapsedTime(ctypes.byref(ms), e0, e1), "elapsed"); times.append(ms.value * 1000)
         h = get(out, 8 * n); per = loads * 8192
