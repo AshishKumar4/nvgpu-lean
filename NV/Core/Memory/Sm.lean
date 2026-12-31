@@ -64,6 +64,15 @@ structure ReqState where
 
 /-- A `try_wait` held at the data port while its barrier stays in the phase it waits past, with
 what its data-port event needs to look again. -/
+/-- A GPU- or system-scope fence (`SmMem.fence` with `sm`) waiting for the SM's memory requests in
+flight at its issue, all warps': how many have not delivered, the time it delivers at given the
+last of them delivered, and that time from its own warp's requests once they have. -/
+structure Gate where
+  left : Nat
+  atSm : Nat → Nat
+  last : Nat := 0
+  warpAt : Option Nat := none
+
 structure Held where
   req : Nat
   cta : Nat
@@ -270,6 +279,9 @@ structure SmMem where
   race : RaceCheck := {}
   /-- Per CTA and barrier address, the `try_wait`s held on it (`bankStage`). -/
   held : Std.HashMap (Nat × Nat) (Array Held) := {}
+  /-- GPU-scope fences waiting for the SM's requests (`Gate`), and per request the fences it holds. -/
+  gates : Std.HashMap Nat Gate := {}
+  gating : Std.HashMap Nat (Array Nat) := {}
   log : Array (Stamped Log) := #[]
   seq : Nat := 0
   counters : Counters := {}
@@ -406,14 +418,51 @@ def issue (m : SmMem) (t : Nat) (o : Origin) (r : Req) (issued : Nat := t) : SmM
                                      stores := w.stores + (if kind == .write then 1 else 0) }
   (m.arm t, id)
 
+/-- Fence `f` may go at `at_` as far as its own warp's requests go: now, or once its `Gate` opens. -/
+private def letGo (m : SmMem) (f at_ : Nat) : SmMem :=
+  match m.gates.get? f with
+  | none => m.push at_ (.done f)
+  | some g =>
+    if g.left == 0 then { m with gates := m.gates.erase f }.push (max at_ (g.atSm g.last)) (.done f)
+    else { m with gates := m.gates.insert f { g with warpAt := some at_ } }
+
+/-- Request `id` has delivered at `t`: the fences it held (`Gate`) count it, and those with
+nothing more to wait for go. -/
+private def ungate (m : SmMem) (t id : Nat) : SmMem := Id.run do
+  let some fs := m.gating.get? id | return m
+  let mut m := { m with gating := m.gating.erase id }
+  for f in fs do
+    let some g := m.gates.get? f | continue
+    let g := { g with left := g.left - 1, last := max g.last t }
+    match g.left, g.warpAt with
+    | 0, some w => m := { m with gates := m.gates.erase f }.push (max w (g.atSm g.last)) (.done f)
+    | _, _ => m := { m with gates := m.gates.insert f g }
+  return m
+
 /-- A fence from warp `o` at `t` costing `cost` cycles of its own (`SyncParams.fenceCycles`): it
 delivers `cost` cycles after every earlier request of the warp has delivered or, with `drain`
 (`SyncParams.fenceDrainCycles`: after loads, after writes), `cost` cycles after it issues or,
 if later, `drain`'s cycles after the warp's last request delivered, an atomic's or another's (an
-atomic no fence has followed yet and already delivered: from now). -/
+atomic no fence has followed yet and already delivered: from now).
+
+A GPU- or system-scope fence (`sm`) waits as well for every global or local request in flight on
+the SM at its issue, every warp's, delivering as it would after its own warp's last load then:
+on an H100 and a B300 a `MEMBAR.ALL.GPU` after a CTA's loads have all arrived took as long past
+them with one CTA an SM whatever the loads (H100 1629 cycles at four loads a thread, 1703 at
+one; B300 1851, 1986), and longer with more CTAs an SM, whose loads were in flight (H100 2711 at
+two, 4665 at four; B300 2540, 3800: measurements/h100-sxm5/out/probes-dramgap.txt,
+measurements/b300/out/probes-dramgap.txt). -/
 def fence (m : SmMem) (t : Nat) (o : Origin) (cost : Nat) (drain : Option (Nat × Nat) := none)
-    (floor : Nat := 0) : SmMem × Nat :=
+    (floor : Nat := 0) (sm : Bool := false) : SmMem × Nat :=
   let (m, id) := m.alloc { origin := o, req := default, resp := #[], fence := true }
+  let held := if !sm then #[] else (Array.range m.reqs.size).filter fun i =>
+    let r := m.reqs[i]!
+    i != id && !r.fence && !r.code && !r.async && (r.req.space == .global || r.req.space == .local) &&
+      r.req.addrs.size > 0
+  let m := if held.isEmpty then m else
+    let atSm (d : Nat) := max (t + cost + floor) (d + (drain.map (·.1)).getD cost)
+    { m with gates := m.gates.insert id { left := held.size, atSm },
+             gating := held.foldl (fun g i => g.insert i ((g.getD i #[]).push id)) m.gating }
   let w := m.warp o.slot
   -- After a write other than an atomic, the fence's own cost follows the drain as without `drain`;
   -- `floor` cycles more than its own cost after it issues, at the least.
@@ -427,7 +476,7 @@ def fence (m : SmMem) (t : Nat) (o : Origin) (cost : Nat) (drain : Option (Nat �
     let (d, kind) := m.lastDone.getD o.slot (0, .load)
     let m := { m with lastDone := m.lastDone.insert o.slot (d, .load) }
     let d := if kind == .load then d else t
-    (m.push (if drain.isSome then at_ d kind else t + cost + floor) (.done id), id)
+    (m.letGo id (if drain.isSome then at_ d kind else t + cost + floor), id)
   else
     let kind : Drained := if w.writes > 0 then .atomic else if w.stores > 0 then .write else .load
     (m.setWarp o.slot { w with fences := w.fences.push (id, fun d => at_ d kind) }, id)
@@ -1147,9 +1196,9 @@ private def finish (m : SmMem) (t id : Nat) : SmMem × Delivery := Id.run do
   let drained := w.queued == 0 && w.inflight == 0 && !w.fences.isEmpty
   m := { m with lastDone := m.lastDone.insert o.slot (t, if drained then .load else kind) }
   if w.queued == 0 && w.inflight == 0 then
-    for (f, at_) in w.fences do m := m.push (at_ t) (.done f)
+    for (f, at_) in w.fences do m := m.letGo f (at_ t)
     w := { w with fences := #[] }
-  m := m.setWarp o.slot w
+  m := (m.setWarp o.slot w).ungate t id
   return (m.arm t, d)
 
 private def step (m : SmMem) (t : Nat) (snapshot : Store) (dir : Directory) :

@@ -40,6 +40,13 @@ struct FenceAt {
   }
 };
 
+// SmMem.Gate: a GPU-scope fence waiting for the SM's requests in flight at its issue.
+struct Gate {
+  u64 left = 0, last = 0;
+  FenceAt at;  // its delivery past the last of them (as after its own warp's last load)
+  std::optional<u64> warpAt;
+};
+
 struct ReqState {
   Origin origin;
   ReqPtr req;
@@ -158,6 +165,8 @@ struct SmMem {
   u64 rr = 0, storesFree = 0;
   std::unordered_map<u64, WarpMem> warps;
   std::unordered_map<u64, std::pair<u64, Drained>> lastDone;
+  std::unordered_map<u64, Gate> gates;                 // SmMem.gates
+  std::unordered_map<u64, std::vector<u64>> gating;    // SmMem.gating
   std::vector<Port> ports;
   Tags l1;
   std::unordered_map<u64, std::vector<std::pair<u64, u64>>> mshr;
@@ -302,12 +311,55 @@ struct SmMem {
     return id;
   }
 
-  u64 fence(u64 t, Origin o, u64 cost, bool hasDrain, u64 afterLoad, u64 afterAtomic, u64 floor) {
+  // SmMem.letGo: fence f may go at `at` as far as its warp's requests go.
+  void letGo(u64 f, u64 at) {
+    auto it = gates.find(f);
+    if (it == gates.end()) { pushDone(at, f); return; }
+    if (it->second.left == 0) {
+      u64 when = std::max(at, it->second.at.at(it->second.last, Drained::load));
+      gates.erase(it);
+      pushDone(when, f);
+    } else it->second.warpAt = at;
+  }
+
+  // SmMem.ungate: request id delivered at t.
+  void ungate(u64 t, u64 id) {
+    auto it = gating.find(id);
+    if (it == gating.end()) return;
+    std::vector<u64> fs = std::move(it->second);
+    gating.erase(it);
+    for (u64 f : fs) {
+      auto g = gates.find(f);
+      if (g == gates.end()) continue;
+      g->second.left -= 1;
+      g->second.last = std::max(g->second.last, t);
+      if (g->second.left == 0 && g->second.warpAt) {
+        u64 when = std::max(*g->second.warpAt, g->second.at.at(g->second.last, Drained::load));
+        gates.erase(g);
+        pushDone(when, f);
+      }
+    }
+  }
+
+  u64 fence(u64 t, Origin o, u64 cost, bool hasDrain, u64 afterLoad, u64 afterAtomic, u64 floor, bool smWide) {
     ReqState s;
     s.origin = o; s.fence = true; s.req = std::make_shared<MReq>();
     u64 id = alloc(std::move(s));
     FenceAt f;
     f.t = t; f.cost = cost; f.floor = floor; f.hasDrain = hasDrain; f.afterLoad = afterLoad; f.afterAtomic = afterAtomic;
+    if (smWide) {
+      // SmMem.fence's `sm`: every global or local request in flight on the SM, all warps'.
+      Gate g;
+      g.at = f;
+      for (u64 i = 0; i < reqs.size(); ++i) {
+        const ReqState& r = reqs[i];
+        if (i == id || !r.req || r.fence || r.code || r.async) continue;
+        if (r.req->space != Space::global && r.req->space != Space::local) continue;
+        g.left += 1;
+        gating[i].push_back(id);
+      }
+      if (g.left != 0) gates[id] = g;
+    }
     WarpMem& w = warp(o.slot);
     if (w.queued == 0 && w.inflight == 0) {
       settleWarp(o.slot);
@@ -315,7 +367,7 @@ struct SmMem {
       std::pair<u64, Drained> ld = it != lastDone.end() ? it->second : std::make_pair(u64(0), Drained::load);
       lastDone[o.slot] = {ld.first, Drained::load};
       u64 d = ld.second == Drained::load ? ld.first : t;
-      pushDone(hasDrain ? f.at(d, ld.second) : t + cost + floor, id);
+      letGo(id, hasDrain ? f.at(d, ld.second) : t + cost + floor);
     } else {
       f.kind = w.writes > 0 ? Drained::atomic : w.stores > 0 ? Drained::write : Drained::load;
       w.fences.push_back({id, f});
@@ -1038,10 +1090,11 @@ struct SmMem {
     bool drained = w.queued == 0 && w.inflight == 0 && !w.fences.empty();
     lastDone[r.origin.slot] = {t, drained ? Drained::load : kind};
     if (w.queued == 0 && w.inflight == 0) {
-      for (auto& [f, at] : w.fences) pushDone(at.at(t), f);
+      for (auto& [f, at] : w.fences) letGo(f, at.at(t));
       w.fences.clear();
     }
     settleWarp(r.origin.slot);
+    ungate(t, id);
     arm(t);
     return d;
   }

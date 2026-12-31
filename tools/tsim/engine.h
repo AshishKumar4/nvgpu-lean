@@ -31,6 +31,11 @@ constexpr u64 never = 1000000000ull;
 constexpr u64 pendingAt = 1000000000000000ull;
 constexpr u64 ctaBarriers = 24;
 
+// Engine's gpuFence: the GPU- and system-scope fences, which wait for their CTA's bulk copies and the SM's requests.
+inline bool gpuFence(const std::string& form) {
+  return form == "MEMBAR.ALL.GPU" || form == "MEMBAR.SC.GPU" || form == "MEMBAR.ALL.SYS" || form == "MEMBAR.SC.SYS";
+}
+
 enum class Stall : uint8_t { wait, longScoreboard, shortScoreboard, pipe, regRead, mio, fetch, barrier, fence, notSelected, dispatch, sleeping };
 inline const char* stallName(int i) {
   static const char* n[] = {"wait", "longScoreboard", "shortScoreboard", "pipe", "regRead", "mio", "fetch",
@@ -137,6 +142,7 @@ struct Ev {
   u64 load = 0;
   std::vector<u64> after;
   u64 cost = 0, floor = 0;  // fence
+  bool smWide = false;      // fence: a GPU- or system-scope one (Engine's gpuFence)
   bool hasDrain = false;
   u64 afterLoad = 0, afterAtomic = 0;
   const AsyncRec* op = nullptr;  // async
@@ -681,7 +687,7 @@ class Engine {
       if (r.space == Space::global) (r.returns() ? st.c.globalLoads : st.c.globalStores) += 1;
       else if (r.space == Space::shared) (r.returns() ? st.c.sharedLoads : st.c.sharedStores) += 1;
     } else if (ev.kind == Ev::fence) {
-      smem[si].fence(t, o, ev.cost, ev.hasDrain, ev.afterLoad, ev.afterAtomic, ev.floor);
+      smem[si].fence(t, o, ev.cost, ev.hasDrain, ev.afterLoad, ev.afterAtomic, ev.floor, ev.smWide);
     }
   }
 
@@ -1318,10 +1324,11 @@ class Engine {
             f.hasDrain = fd != p.fenceDrainCycles.end();
             if (f.hasDrain) { f.afterLoad = fd->second.first; f.afterAtomic = fd->second.second; }
             f.floor = s.firstAccessUnfenced && fa != p.fenceAfterAccessCycles.end() ? fa->second : 0;
+            f.smWide = gpuFence(form);
             st.wbs.push(std::max(t, s.lastMem), Wb{si, pick, std::move(f)});
             s.atFence = true;
             s.why = Stall::fence;
-            if (form == "MEMBAR.ALL.GPU" || form == "MEMBAR.SC.GPU" || form == "MEMBAR.ALL.SYS" || form == "MEMBAR.SC.SYS")
+            if (gpuFence(form))
               s.fenceCopies = st.au->pendingCopies(si, s.cta);
             s.firstAccessUnfenced = s.firstAccessUnfenced && fa == p.fenceAfterAccessCycles.end();
             break;
