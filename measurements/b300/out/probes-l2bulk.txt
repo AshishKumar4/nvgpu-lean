@@ -1,0 +1,5 @@
+# measurements/probes.py (l2bulk: each CTA streams 2 MB out of its own 64 KiB window of an L2-resident buffer through the TMA, 16 KiB bulk copies four in flight; no two CTAs read a line) on a Modal GPU of Dew's rime rc.18 wave, after its own timings, 2026-12-31; the model (B200's 60 a slice) read 18847 and 19134
+NVIDIA B300 SXM6 AC, 620.70.10, 2032 MHz, 2032 MHz
+probe l2bulk ctas_per_sm=1 window=65536 slot=16384 slots=4 gb_per_s=19018.3 per_sm_gb_per_s=128.5
+probe l2bulk ctas_per_sm=2 window=65536 slot=16384 slots=4 gb_per_s=20060.7 per_sm_gb_per_s=135.5
+2032 MHz
