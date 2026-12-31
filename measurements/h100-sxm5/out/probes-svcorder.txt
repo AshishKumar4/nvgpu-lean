@@ -1,0 +1,13 @@
+# measurements/probes.py at svcorder 31e165de (bwgap at PROBE_PER_SM=221, PROBE_FLUSH=512, PROBE_WARM=0; inter=1: a burst's lines assigned to the SMs side by side) as rc.19's guest (rime 92556e786 timing wave), 2026-12-31
+NVIDIA H100 80GB HBM3, 620.70.10, 1980 MHz, 1980 MHz
+probe bwgap resident=1 loads=4 resident_out=0 carveout=-1 inter=0 us=601.0 us_first=601.0 gb_per_s=1590.5 bytes_per_cycle=829 life=1224/1886/2835 fence=2238/2743/3726 gap=300/348/388 spread=904/1330/2277 first=1124/1619/2463 last=2327/3264/3886
+probe bwgap resident=1 loads=4 resident_out=1 carveout=-1 inter=0 us=629.8 us_first=629.8 gb_per_s=1517.8 bytes_per_cycle=786 life=1342/2220/2872 fence=2210/2871/3908 gap=301/350/388 spread=946/1529/2447 first=1224/1936/2482 last=3193/3450/3822
+probe bwgap resident=1 loads=1 resident_out=0 carveout=-1 inter=0 us=376.9 us_first=376.9 gb_per_s=634.0 bytes_per_cycle=333 life=861/1056/1301 fence=1623/1842/2126 gap=299/348/386 spread=253/366/666 first=796/831/914 last=1086/1199/1530
+probe bwgap resident=2 loads=4 resident_out=0 carveout=-1 inter=0 us=364.3 us_first=364.3 gb_per_s=2624.0 bytes_per_cycle=1408 life=1326/1650/2386 fence=2983/4004/4620 gap=301/359/418 spread=1152/1561/2292 first=1199/1381/1817 last=2496/2989/3836
+probe bwgap resident=4 loads=4 resident_out=0 carveout=-1 inter=0 us=330.8 us_first=330.8 gb_per_s=2890.1 bytes_per_cycle=1536 life=2143/3514/6077 fence=3219/5892/9046 gap=315/1606/2454 spread=2044/2672/3680 first=1725/2105/3955 last=4015/4860/7076
+probe bwgap resident=4 loads=4 resident_out=0 carveout=100 inter=0 us=330.0 us_first=330.0 gb_per_s=2896.3 bytes_per_cycle=1530 life=2994/4475/6823 fence=3100/6149/11031 gap=4189/8736/15956 spread=2130/2716/3599 first=1817/2381/4276 last=4291/5279/7258
+probe bwgap resident=4 loads=4 resident_out=0 carveout=0 inter=0 us=325.5 us_first=325.5 gb_per_s=2936.7 bytes_per_cycle=1490 life=3570/4683/6785 fence=5107/8065/11203 gap=1285/4435/8095 spread=1611/2661/4071 first=3043/3678/5180 last=5169/6561/8449
+probe bwgap resident=1 loads=4 resident_out=0 carveout=-1 inter=1 us=640.3 us_first=640.3 gb_per_s=1492.9 bytes_per_cycle=773 life=1372/2218/2963 fence=2205/2973/4011 gap=301/349/388 spread=1105/1794/2672 first=1151/1771/2366 last=3240/3595/4090
+probe bwgap resident=4 loads=4 resident_out=0 carveout=-1 inter=1 us=341.7 us_first=341.7 gb_per_s=2797.3 bytes_per_cycle=1481 life=2193/3774/6317 fence=3234/6095/9365 gap=313/1583/2548 spread=2297/3034/4169 first=1684/2091/4047 last=4252/5270/7542
+exit 0
+1980 MHz

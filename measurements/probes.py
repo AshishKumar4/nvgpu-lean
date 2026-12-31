@@ -20,7 +20,8 @@ names others (comma-separated):
   under the stream's load), the next CTA's start on the SM past it (the exit and the relaunch), and the spread of
   the CTA's warps' last load arrivals. Four resident also with no shared memory at the largest and the smallest
   shared-memory carveout (the L1's size apart from a CTA's shared memory). Each case runs twice, the first warming
-  its launch (PROBE_WARM=0 skips it); PROBE_RAW=PATH.csv.gz keeps every CTA's record.
+  its launch (PROBE_WARM=0 skips it); PROBE_RAW=PATH.csv.gz keeps every CTA's record. One and four resident also with
+  the lines a burst assigned to the SMs the other way (inter=1: each warp's 512 bytes the CTAs' side by side).
 - l2bulk (sm_90 and later): an L2 slice's service to the SMs through the TMA, every CTA streaming 2 MB out of its own
   64 KiB window of an L2-resident buffer (no two CTAs read a line, so the L2's request coalescer merges nothing) in
   16 KiB bulk copies, four in flight, one CTA an SM and two; GB/s by the global timer over all CTAs.
@@ -533,19 +534,22 @@ BDONE:
 IDONE:
   ret;
 }
-.visible .entry bwgap(.param .u64 src, .param .u64 out, .param .u32 loads) {
-  .reg .b32 %rt, %rc, %lane, %w, %nl, %acc, %x<16>, %sm, %i, %sa, %pb; .reg .b64 %a, %o, %off, %c0, %c1, %c2, %c3, %g0, %v,
-  %mn, %mx, %t; .reg .pred %z, %two, %lead, %more, %lo, %hi;
+.visible .entry bwgap(.param .u64 src, .param .u64 out, .param .u32 loads, .param .u32 inter) {
+  .reg .b32 %rt, %rc, %lane, %w, %nl, %acc, %x<16>, %sm, %i, %sa, %pb, %iv, %nc; .reg .b64 %a, %o, %off, %c0, %c1, %c2, %c3, %g0, %v,
+  %mn, %mx, %t, %st, %b1, %b2, %b3; .reg .pred %z, %two, %lead, %more, %lo, %hi, %il;
   mov.u32 %rt, %tid.x; mov.u32 %rc, %ctaid.x; and.b32 %lane, %rt, 31; shr.u32 %w, %rt, 5;
   mov.u64 %c0, %clock64; mov.u64 %g0, %globaltimer;
   ld.param.u32 %nl, [loads]; setp.gt.u32 %two, %nl, 1;
-  mul.wide.u32 %off, %rc, 32768; cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a;
-  ld.param.u64 %a, [src]; add.u64 %a, %a, %off;
+  mul.wide.u32 %off, %rc, 32768; cvt.u64.u32 %a, %rt; shl.b64 %a, %a, 4; add.u64 %off, %off, %a; mov.u64 %st, 8192;
+  ld.param.u32 %iv, [inter]; setp.ne.u32 %il, %iv, 0; mov.u32 %nc, %nctaid.x;
+  @%il mad.lo.u32 %iv, %w, %nc, %rc; @%il mul.wide.u32 %off, %iv, 512; @%il mul.wide.u32 %a, %lane, 16;
+  @%il add.u64 %off, %off, %a; @%il mul.wide.u32 %st, %nc, 8192;
+  ld.param.u64 %a, [src]; add.u64 %a, %a, %off; add.u64 %b1, %a, %st; add.u64 %b2, %b1, %st; add.u64 %b3, %b2, %st;
   mov.u32 %x4, 0; mov.u32 %x8, 0; mov.u32 %x12, 0;
   ld.global.v4.u32 {%x0, %x1, %x2, %x3}, [%a];
-  @%two ld.global.v4.u32 {%x4, %x5, %x6, %x7}, [%a+8192];
-  @%two ld.global.v4.u32 {%x8, %x9, %x10, %x11}, [%a+16384];
-  @%two ld.global.v4.u32 {%x12, %x13, %x14, %x15}, [%a+24576];
+  @%two ld.global.v4.u32 {%x4, %x5, %x6, %x7}, [%b1];
+  @%two ld.global.v4.u32 {%x8, %x9, %x10, %x11}, [%b2];
+  @%two ld.global.v4.u32 {%x12, %x13, %x14, %x15}, [%b3];
   add.u32 %acc, %x0, %x4; add.u32 %acc, %acc, %x8; add.u32 %acc, %acc, %x12; add.u32 %acc, %acc, %x3;
   mov.u64 %c1, %clock64;
   setp.eq.u32 %lead, %lane, 0;
@@ -839,20 +843,23 @@ if want('bwgap'):
     flush_mb = int(os.environ.get("PROBE_FLUSH", "512")); flush = alloc(flush_mb << 20) if flush_mb else None
     warm = int(os.environ.get("PROBE_WARM", "1")); raw = os.environ.get("PROBE_RAW", "")
     rawf = gzip.open(raw, "wt") if raw else None
-    if rawf: rawf.write("resident,loads,resident_out,carveout,cta,c0,c2,c3,sm,wmin,wmax,g0\n")
+    if rawf: rawf.write("resident,loads,resident_out,carveout,inter,cta,c0,c2,c3,sm,wmin,wmax,g0\n")
     e0, e1 = ctypes.c_void_p(), ctypes.c_void_p()
     ck(cu.cuEventCreate(ctypes.byref(e0), 0), "event"); ck(cu.cuEventCreate(ctypes.byref(e1), 0), "event")
     # (resident, loads a thread, the stamps' lines in the L2 before the launch, the carveout's percent: -1 the
     # driver's choice for the CTAs' shared memory, smem // resident; else only the warps' 128 bytes of stamps, at that carveout)
-    for resident, loads, held, carve in ((1, 4, 0, -1), (1, 4, 1, -1), (1, 1, 0, -1), (2, 4, 0, -1), (4, 4, 0, -1),
-                                         (4, 4, 0, 100), (4, 4, 0, 0)):
+    # inter: each warp's 512 bytes the CTAs' in turn (a load's chunks the launch's CTAs' side by side) rather than
+    # each CTA's 32 KB its own: the same lines a burst, another SM to line assignment.
+    for resident, loads, held, carve, inter in ((1, 4, 0, -1, 0), (1, 4, 1, -1, 0), (1, 1, 0, -1, 0), (2, 4, 0, -1, 0),
+                                                (4, 4, 0, -1, 0), (4, 4, 0, 100, 0), (4, 4, 0, 0, 0), (1, 4, 0, -1, 1),
+                                                (4, 4, 0, -1, 1)):
         times = []
         ck(cu.cuFuncSetAttribute(f, 9, carve), "carveout")
         for _ in range(1 + warm):
             if flush: ck(cu.cuMemsetD8_v2(flush, 2, ctypes.c_size_t(flush_mb << 20)), "flush")
             if held: ck(cu.cuMemsetD8_v2(out, 0, ctypes.c_size_t(64 * n)), "stamps")
             ck(cu.cuEventRecord(e0, None), "record")
-            launch(f, n, 512, smem // resident - 1024 if carve < 0 else 128, src, out, loads)
+            launch(f, n, 512, smem // resident - 1024 if carve < 0 else 128, src, out, loads, inter)
             ck(cu.cuEventRecord(e1, None), "record"); ck(cu.cuEventSynchronize(e1), "sync")
             ms = ctypes.c_float(); ck(cu.cuEventElapsedTime(ctypes.byref(ms), e0, e1), "elapsed"); times.append(ms.value * 1000)
         h = get(out, 8 * n); per = loads * 8192
@@ -872,11 +879,11 @@ if want('bwgap'):
                 gaps.append(starts[j] - e); j += 1
         rates.sort(); gaps.sort()
         q = lambda xs: f"{pc(xs, .1)}/{pc(xs, .5)}/{pc(xs, .9)}"
-        print(f"probe bwgap resident={resident} loads={loads} resident_out={held} carveout={carve} us={times[-1]:.1f} us_first={times[0]:.1f} "
+        print(f"probe bwgap resident={resident} loads={loads} resident_out={held} carveout={carve} inter={inter} us={times[-1]:.1f} us_first={times[0]:.1f} "
               f"gb_per_s={n * per / (times[-1] * 1e3):.1f} bytes_per_cycle={pc(rates, .5) * len(by):.0f} life={q(life)} "
               f"fence={q(fence)} gap={q(gaps)} spread={q(spread)} first={q(first)} last={q(last)}")
         if rawf:
-            for c, r in enumerate(recs): rawf.write(f"{resident},{loads},{held},{carve},{c},{r[0]},{r[1]},{r[6]},{r[2]},{r[3]},{r[4]},{r[5]}\n")
+            for c, r in enumerate(recs): rawf.write(f"{resident},{loads},{held},{carve},{inter},{c},{r[0]},{r[1]},{r[6]},{r[2]},{r[3]},{r[4]},{r[5]}\n")
     if rawf: rawf.close()
 
 if want('l2bulk'):
