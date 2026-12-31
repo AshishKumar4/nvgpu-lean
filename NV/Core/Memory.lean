@@ -194,8 +194,8 @@ def departAt (m : MemSys) (sm id : Nat) : Nat :=
   ((m.sms[sm]!).reqs[id / m.sms.size]?.map (·.departAt)).getD 0
 
 def fence (m : MemSys) (t : Nat) (o : Origin) (cost : Nat) (drain : Option (Nat × Nat) := none)
-    (floor : Nat := 0) : MemSys × Nat :=
-  let (m', id) := m.withSm o.sm (·.fence t o cost drain floor)
+    (floor : Nat := 0) (sm : Bool := false) : MemSys × Nat :=
+  let (m', id) := m.withSm o.sm (·.fence t o cost drain floor sm)
   (m', m.globalId o.sm id)
 
 /-- A code line's refill for SM `o.sm`'s instruction caches (`SmMem.issueCode`). -/

@@ -355,6 +355,18 @@ def tests : Except String T := do
   let fAt := ((ds.find? (·.id == fid)).map (·.at_)).getD 0
   t := t.check "fence its own cost after the store's acknowledgement" (fAt == sAt + 9 && sAt > 0)
     s!"{sAt} {fAt}"
+  -- A GPU-scope fence waits for the SM's other warps' loads in flight too; a CTA-scope one does not.
+  let other := origin 0 1
+  let (m1, lid) := fresh.issue 0 other (req .global .ld [some far])
+  let (mg, gid) := m1.fence 1 origin 9 (sm := true)
+  let (mc, cid) := m1.fence 1 origin 9
+  let (_, dg) ← drain mg
+  let (_, dc) ← drain mc
+  let lAt := ((dg.find? (·.id == lid)).map (·.at_)).getD 0
+  let gAt := ((dg.find? (·.id == gid)).map (·.at_)).getD 0
+  let cAt := ((dc.find? (·.id == cid)).map (·.at_)).getD 0
+  t := t.check "a GPU-scope fence waits for the SM's other warps' loads, a CTA-scope one not"
+    (gAt == lAt + 9 && cAt == 1 + 9 && lAt > 100) s!"load {lAt}, gpu fence {gAt}, cta fence {cAt}"
   let mut m := fresh
   for _ in [0:mem.mioQueueDepth.value] do m := ((m.reserve 0 0 0 0).issue 0 origin lds).1
   t := t.check "MIO queue full" (!m.accepts 0 0 0 && m.accepts 0 1 0)

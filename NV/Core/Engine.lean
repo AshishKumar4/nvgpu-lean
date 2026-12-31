@@ -280,9 +280,10 @@ structure Result where
   lanes waiting at a convergence barrier (a hex mask), the first 64. -/
   stoppedWarps : Array String := #[]
 
-/-- The fences whose completion waits for their CTA's bulk copies in flight: GPU and system scope
-(tchand.cu on the B200; a CTA-scope `MEMBAR.ALL.CTA` does not, nor `fence.proxy.async`). -/
-private def gpuFenceDrainsCopies (form : String) : Bool :=
+/-- The GPU- and system-scope fences: their completion waits for their CTA's bulk copies in flight
+(tchand.cu on the B200; a CTA-scope `MEMBAR.ALL.CTA` does not, nor `fence.proxy.async`) and for the
+SM's memory requests in flight (`SmMem.fence`). -/
+private def gpuFence (form : String) : Bool :=
   form == "MEMBAR.ALL.GPU" || form == "MEMBAR.SC.GPU" || form == "MEMBAR.ALL.SYS" || form == "MEMBAR.SC.SYS"
 
 /-- Work in flight for warp `slot` of SM `sm`. -/
@@ -300,7 +301,7 @@ private inductive Ev where
   | mem (req : Warp → Req) (wb : Resp → Warp → Warp) (bar : Option (Fin 6)) (issued : Nat) (pc : Nat)
     (rbar : Option (Fin 6)) (tix land : Nat) (load : Nat) (after : Array Nat)
   /-- A fence reaching the memory system behind the warp's earlier requests. -/
-  | fence (cost : Nat) (drain : Option (Nat × Nat)) (floor : Nat)
+  | fence (cost : Nat) (drain : Option (Nat × Nat)) (floor : Nat) (sm : Bool)
   /-- An asynchronous instruction reading its sources: its operation is built from the warp and
   handed to the async units (`NV.Core.Async`). -/
   | async (op : Warp → NV.Async.Op) (wb : Resp → Warp → Warp) (pc : Nat) (tix land : Nat) (rbar : Option (Fin 6))
@@ -614,8 +615,8 @@ private def toMemory (fps : Array NV.SASS.Footprint) (t si slot : Nat) (s : Slot
       | .shared, false => { c with sharedStores := c.sharedStores + 1 }
       | _, _ => c
     (s, mem, memWbs, c)
-  | .fence cost drain floor =>
-    let (mem, _) := mem.fence t { sm := si, smsp := s.smsp, cta := s.cta, slot } cost drain floor
+  | .fence cost drain floor sm =>
+    let (mem, _) := mem.fence t { sm := si, smsp := s.smsp, cta := s.cta, slot } cost drain floor sm
     (s, mem, memWbs, c)
   | _ => (s, mem, memWbs, c)
 
@@ -1756,12 +1757,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let drain := (p.sync.fenceDrainCycles.value.find? (·.1 == form)).map (·.2)
         let after := (p.sync.fenceAfterAccessCycles.value.find? (·.1 == form)).map (·.2)
         let floor := if s.firstAccessUnfenced then after.getD 0 else 0
-        wbs := wbs.push (max t s.lastMem) { sm := si, slot := pick, ev := .fence own drain floor }
+        wbs := wbs.push (max t s.lastMem) { sm := si, slot := pick, ev := .fence own drain floor (gpuFence form) }
         -- A GPU- or system-scope fence (`fence.acq_rel.cluster` and the release of a cluster-scope
         -- arrive compile to `MEMBAR.ALL.GPU`) also waits for its CTA's bulk copies in flight
         -- (tchand.cu on the B200: a release.cluster arrive's round trip 801 cycles, 3273 with
         -- another warp's four 32 KB copies from L2 in flight, the relaxed arrive's 382 and 311).
-        let copies := if l.functional || !gpuFenceDrainsCopies form then #[]
+        let copies := if l.functional || !gpuFence form then #[]
           else AsyncUnit.pendingCopies asyncU si s.cta
         s := { s with fenceCopies := copies }
         s := { s with w, atFence := true, why := .fence,
