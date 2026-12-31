@@ -182,7 +182,8 @@ def tests : Except String T := do
     busy[256]!.at_ == idle[0]!.at_ && busy[0]!.at_ > busy[256]!.at_)
     s!"idle {idle[0]!.at_ - 9010}, behind the misses {busy[256]!.at_ - 9010}, first miss {busy[0]!.at_ - 9000}"
   -- A full DRAM channel (`dramQueue`, here one read) holds the requests for its lines at the L2, an L2 hit behind its
-  -- misses too, while a hit on another channel's line goes on as on an idle L2.
+  -- misses too (64 whole lines, the channel's backlog for some hundred cycles), while a hit on another channel's line
+  -- goes on as on an idle L2.
   let chan (l : Nat) : Nat := spread (l >>> cfg.chanShift) cfg.channels
   let first := base.toNat / cfg.lineBytes + 4096
   let lines := (List.range 400000).map (first + ·)
@@ -192,15 +193,16 @@ def tests : Except String T := do
   let mq := freshOf { cfg with dramQueue := 1 }
   let (mq, _) ← runAll mq [(0, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
                           (0, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
-  let fill := same.zipIdx.map fun (l, i) => (9000, origin (2 + i % 100), req .global .ld [some (g l)] (hint := #[".cg"]))
-  let hits := [(9050, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
-               (9050, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
+  let fill := same.zipIdx.map fun (l, i) =>
+    (9000, origin (2 + i % 100), req .global .ld (lanes (fun k => g l + (4 * k).toUInt64)) (hint := #[".cg"]))
+  let hits := [(9001, origin, req .global .ld [some (g hot)] (hint := #[".cg"])),
+               (9001, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
   let (_, idleQ) ← runAll mq hits
   let (mb, busyQ) ← runAll mq (fill ++ hits)
   t := t.check "a full DRAM channel holds its own lines' requests, a hit too, and no other channel's"
     (same.length == 64 && busyQ[64]!.at_ > idleQ[0]!.at_ && busyQ[65]!.at_ == idleQ[1]!.at_)
-    (s!"{same.length} lines on channel {chan hot}; hit on it {busyQ[64]!.at_ - 9050} (idle {idleQ[0]!.at_ - 9050}), " ++
-     s!"on another {busyQ[65]!.at_ - 9050} (idle {idleQ[1]!.at_ - 9050}); misses {busyQ[0]!.at_ - 9000} to " ++
+    (s!"{same.length} lines on channel {chan hot}; hit on it {busyQ[64]!.at_ - 9001} (idle {idleQ[0]!.at_ - 9001}), " ++
+     s!"on another {busyQ[65]!.at_ - 9001} (idle {idleQ[1]!.at_ - 9001}); misses {busyQ[0]!.at_ - 9000} to " ++
      s!"{busyQ[63]!.at_ - 9000}, {mb.counters.dramReadBytes} DRAM bytes")
   let remote := req .sharedCluster .ld [some (((1 : UInt64) <<< 24) + 64)]
   let (_, ds) ← runAll fresh [(100, origin, remote)]
