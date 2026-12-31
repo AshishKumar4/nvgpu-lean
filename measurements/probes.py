@@ -21,6 +21,9 @@ names others (comma-separated):
   the CTA's warps' last load arrivals. Four resident also with no shared memory at the largest and the smallest
   shared-memory carveout (the L1's size apart from a CTA's shared memory). Each case runs twice, the first warming
   its launch (PROBE_WARM=0 skips it); PROBE_RAW=PATH.csv.gz keeps every CTA's record.
+- l2bulk (sm_90 and later): an L2 slice's service to the SMs through the TMA, every CTA streaming 2 MB out of its own
+  64 KiB window of an L2-resident buffer (no two CTAs read a line, so the L2's request coalescer merges nothing) in
+  16 KiB bulk copies, four in flight, one CTA an SM and two; GB/s by the global timer over all CTAs.
 - launchgap: a stream's spacing between one-CTA kernels' starts (global timer) and an empty graph's launch.
 - chase: DRAM's latency distribution, one thread chasing a random cycle of PROBE_CHASE_LINES 128-byte lines (2^22, 512 MiB;
   under 2^20 the cycle stays in the L2 and the probe reads its hit latency) (L2-cached
@@ -875,6 +878,70 @@ if want('bwgap'):
         if rawf:
             for c, r in enumerate(recs): rawf.write(f"{resident},{loads},{held},{carve},{c},{r[0]},{r[1]},{r[6]},{r[2]},{r[3]},{r[4]},{r[5]}\n")
     if rawf: rawf.close()
+
+if want('l2bulk'):
+    # An L2 slice's service through the TMA (measurements/b200/bench/l2tma.cu's stream as driver PTX): each CTA's
+    # thread 0 streams `chunks` bulk copies of `slot` bytes out of its own window of an L2-resident buffer, `slots` in
+    # flight (a ring of mbarriers), the global timer at its first issue and its last arrival.
+    BULK = r"""
+.version 8.0
+.target sm_90
+.address_size 64
+.extern .shared .align 128 .b8 ring[];
+.shared .align 8 .b64 bars[8];
+.visible .entry l2bulk(.param .u64 src, .param .u64 window, .param .u32 chunks, .param .u32 slot, .param .u32 slots,
+    .param .u32 wmask, .param .u32 sshift, .param .u64 out) {
+  .reg .b32 %t, %k, %c, %n, %sl, %ns, %wm, %sh, %bar, %dst, %rb, %bb, %ph, %lim, %x; .reg .b64 %a, %base, %w, %o, %g0, %g1, %st, %off;
+  .reg .pred %z, %more, %old, %live, %done;
+  mov.u32 %t, %tid.x; setp.ne.u32 %z, %t, 0; @%z bra BD;
+  ld.param.u32 %n, [chunks]; ld.param.u32 %sl, [slot]; ld.param.u32 %ns, [slots]; ld.param.u32 %wm, [wmask];
+  ld.param.u32 %sh, [sshift]; ld.param.u64 %w, [window]; ld.param.u64 %base, [src];
+  mov.u32 %x, %ctaid.x; cvt.u64.u32 %off, %x; mul.lo.u64 %off, %off, %w; add.u64 %base, %base, %off;
+  mov.u32 %rb, ring; mov.u32 %bb, bars; mov.u32 %k, 0;
+BI:
+  setp.lt.u32 %more, %k, %ns; @!%more bra BIE;
+  shl.b32 %bar, %k, 3; add.u32 %bar, %bar, %bb; mbarrier.init.shared.b64 [%bar], 1;
+  add.u32 %k, %k, 1; bra BI;
+BIE:
+  fence.mbarrier_init.release.cluster;
+  mov.u64 %g0, %globaltimer; add.u32 %lim, %n, %ns; mov.u32 %c, 0;
+BL:
+  setp.lt.u32 %more, %c, %lim; @!%more bra BE;
+  sub.u32 %k, %ns, 1; and.b32 %k, %c, %k; shl.b32 %bar, %k, 3; add.u32 %bar, %bar, %bb;
+  setp.ge.u32 %old, %c, %ns; @!%old bra BC;
+  sub.u32 %ph, %c, %ns; shr.u32 %ph, %ph, %sh; and.b32 %ph, %ph, 1;
+BW:
+  mbarrier.try_wait.parity.shared.b64 %done, [%bar], %ph; @!%done bra BW;
+BC:
+  setp.lt.u32 %live, %c, %n; @!%live bra BN;
+  mbarrier.arrive.expect_tx.shared.b64 %st, [%bar], %sl;
+  mul.lo.u32 %dst, %k, %sl; add.u32 %dst, %dst, %rb;
+  and.b32 %x, %c, %wm; mul.wide.u32 %a, %x, %sl; add.u64 %a, %a, %base;
+  cp.async.bulk.shared::cluster.global.mbarrier::complete_tx::bytes [%dst], [%a], %sl, [%bar];
+BN:
+  add.u32 %c, %c, 1; bra BL;
+BE:
+  mov.u64 %g1, %globaltimer;
+  ld.param.u64 %o, [out]; mov.u32 %x, %ctaid.x; mul.wide.u32 %off, %x, 16; add.u64 %o, %o, %off;
+  st.global.u64 [%o], %g0; st.global.u64 [%o+8], %g1;
+BD:
+  ret;
+}
+"""
+    bmod = ctypes.c_void_p(); ck(cu.cuModuleLoadData(ctypes.byref(bmod), ctypes.c_char_p(BULK.encode())), "bulk module")
+    f = ctypes.c_void_p(); ck(cu.cuModuleGetFunction(ctypes.byref(f), bmod, b"l2bulk"), "l2bulk")
+    window, slot, slots, total = 64 << 10, 16 << 10, 4, 2 << 20
+    ck(cu.cuFuncSetAttribute(f, 8, slot * slots), "smem attr")
+    for per in (1, 2):
+        n = sms * per; src = alloc(n * window); out = alloc(16 * n)
+        ck(cu.cuMemsetD8_v2(src, 3, ctypes.c_size_t(n * window)), "memset")
+        rates = []
+        for _ in range(REPS + 1):
+            launch(f, n, 32, slot * slots, src, ctypes.c_uint64(window), total // slot, slot, slots, window // slot - 1, 2, out)
+            h = get(out, 2 * n); t0, t1 = min(h[0::2]), max(h[1::2])
+            rates.append(n * total / max(t1 - t0, 1))
+        print(f"probe l2bulk ctas_per_sm={per} window={window} slot={slot} slots={slots} gb_per_s={statistics.median(rates[1:]):.1f} "
+              f"per_sm_gb_per_s={statistics.median(rates[1:]) / sms:.1f}")
 
 if want('launchgap'):
     # A stream's gap between kernels: N one-CTA kernels back to back, each stamping the global timer at its start; the
