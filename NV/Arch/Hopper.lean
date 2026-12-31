@@ -653,6 +653,11 @@ def dramBankPs : Fact Nat :=
   inferred 45000 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
     "with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM" (some "A100 SXM4 40GB")
 
+def dramSchedQueue : Fact Nat :=
+  { value := 128, kind := .simulator,
+    source := { ref := "accelsim-h100", loc := "gpgpusim.config:155-156, -gpgpu_dram_scheduler 1 (FR-FCFS), -gpgpu_frfcfs_dram_sched_queue_size 128" },
+    note := "" }
+
 def storeCreditBytes : Fact Nat :=
   inferred 16384 "meas-gh200" ""
     ""

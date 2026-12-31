@@ -126,7 +126,7 @@ def b200 : Params := {
     sectorBytes, lineBytes, smemBanks, smemBankBytes, lsuInterval,
     l1BytesPerCycle, l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates, l2Ways,
     l2SliceWriteBytesPerCycle, dsmemBytesPerCycle,
-    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramBankPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle
+    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramBankPs, xbarWriteBytesPerCycle, xbarRedBytesPerCycle, dramSchedQueue
     storeRegCycles := onH200 storeRegCycles
     -- mioq.cu's four warps of one sub-partition on the B300 (b300/modal/out/mioq.txt, LDS.32 N 16 and 32: 167, 302
     -- cycles; the model 166, 294 with the H100's measured depth and interval).
