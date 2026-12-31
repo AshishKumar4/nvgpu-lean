@@ -152,7 +152,12 @@ structure L2Mem where
   in turn; whether the channel's next start is scheduled. -/
   chanQ : Std.HashMap (Nat × Nat) (Std.Queue Nat) := {}
   chanTurn : Array (Std.Queue Nat) := #[]
+  /-- Under `Config.dramSchedQueue`: per channel, its queued reads in the order they came. -/
+  chanFifo : Array (Array Nat) := #[]
   chanArmed : Array Bool := #[]
+  /-- Per slice, its DRAM reads in flight, and (under `Config.l2Mshrs`) the requests waiting at its input, in order. -/
+  missOut : Array Nat := #[]
+  held : Array (Std.Queue Nat) := #[]
   /-- Per DRAM channel and bank (`Config.dramBanks`), the cycle the bank frees. -/
   bankFree : Array Nat := #[]
   /-- Per DRAM channel and bank, its open row (its 512-byte group, plus one; 0: none) and the cycle it opened. -/
@@ -176,7 +181,9 @@ def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
   { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {}, rates := L2Res.rates c,
     l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Tags.empty c.l2Sets c.l2Ways),
     l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
-    chanArmed := Array.replicate c.channels false, sliceSectors := Array.replicate c.slices 0 }
+    chanFifo := Array.replicate c.channels #[], chanArmed := Array.replicate c.channels false,
+    missOut := Array.replicate c.slices 0, held := Array.replicate c.slices Std.Queue.empty,
+    sliceSectors := Array.replicate c.slices 0 }
 
 /-- The counters, the busiest slice's sectors and the busiest GPC link's bytes among them. -/
 def countersNow (m : L2Mem) : Counters :=
@@ -308,30 +315,46 @@ private def takeChan (m : L2Mem) (ch t bytes : Nat) (write : Bool) : Nat × Nat 
       else m.chanWrite ++ Array.replicate (ch + 1 - m.chanWrite.size) false).set! ch write }
   m.take (.chan ch) t (bytes + if turn then m.cfg.turnBytes else 0)
 
+/-- `line`'s DRAM bank on channel `ch`, its index among all the channels' banks, and its row (its 512-byte group). -/
+private def bankOf (c : Config) (ch line : Nat) : Nat × Nat :=
+  let grp := (line >>> 2) / c.channels
+  (ch * c.dramBanks + spread grp c.dramBanks, grp)
+
+/-- Bank `i`'s refresh (`Config.refreshInterval`): its windows begin `i`'s share of the interval in. An access the bank
+would start in one starts at its end (`pastRefresh`), and a refresh since a row opened has closed it (`refreshWindow`
+changed): both judged at the cycle the access reaches the bank, after the accesses queued before it, not at its
+arrival. -/
+private def refreshWindow (c : Config) (i s : Nat) : Nat :=
+  if c.refreshInterval != 0 && c.refreshCycles != 0 then
+    (s + i * c.refreshInterval / (c.channels * c.dramBanks)) / c.refreshInterval else 0
+
+private def pastRefresh (c : Config) (i s : Nat) : Nat :=
+  if c.refreshInterval == 0 || c.refreshCycles == 0 then s else
+  let x := (s + i * c.refreshInterval / (c.channels * c.dramBanks)) % c.refreshInterval
+  if x < c.refreshCycles then s + (c.refreshCycles - x) else s
+
+/-- An access at `t` to `line` on channel `ch` finds its bank's row open (its group's, not closed by a refresh). -/
+private def rowOpen (m : L2Mem) (ch line t : Nat) : Bool :=
+  let c := m.cfg
+  if c.dramBanks == 0 then false else
+  let (i, grp) := bankOf c ch line
+  match m.bankRow[i]? with
+  | some (row, opened) => row == grp + 1 && pastRefresh c i t == t && refreshWindow c i t == refreshWindow c i opened
+  | none => false
+
 /-- An access at `t` to `line`'s DRAM bank (`Config.dramBanks`; its 512-byte group's, `channelOf`'s) on channel
 `ch`: with the group's row open it waits only for the row's activation to start; another group's waits for the bank
 to free, then opens its row and holds the bank `cycles`. The access's wait, and the banks after it. -/
 private def bankAccess (m : L2Mem) (ch line t cycles : Nat) : Nat × L2Mem := Id.run do
   let c := m.cfg
   if c.dramBanks == 0 then return (0, m)
-  let grp := (line >>> 2) / c.channels
-  let i := ch * c.dramBanks + spread grp c.dramBanks
+  let (i, grp) := bankOf c ch line
   let n := c.channels * c.dramBanks
   let m := if m.bankFree.size > i then m else
     { m with bankFree := m.bankFree ++ Array.replicate (n - m.bankFree.size) 0,
              bankRow := m.bankRow ++ Array.replicate (n - m.bankRow.size) (0, 0) }
-  -- Its refresh (`Config.refreshInterval`): bank `i`'s windows begin `i`'s share of the interval in. An access the bank
-  -- would start in one starts at its end, and a refresh since a row opened has closed it: both judged at the cycle the
-  -- access reaches the bank, after the accesses queued before it, not at its arrival.
-  let refreshing := c.refreshInterval != 0 && c.refreshCycles != 0
-  let offset := i * c.refreshInterval / n
-  let window (s : Nat) : Nat := if refreshing then (s + offset) / c.refreshInterval else 0
-  let pastRefresh (s : Nat) : Nat :=
-    let x := if refreshing then (s + offset) % c.refreshInterval else c.refreshCycles
-    if refreshing && x < c.refreshCycles then s + (c.refreshCycles - x) else s
-  let (row, opened) := m.bankRow[i]!
-  if row == grp + 1 && pastRefresh t == t && window t == window opened then return (opened - min opened t, m)
-  let start := pastRefresh (max t m.bankFree[i]!)
+  if m.rowOpen ch line t then return (m.bankRow[i]!.2 - min m.bankRow[i]!.2 t, m)
+  let start := pastRefresh c i (max t m.bankFree[i]!)
   return (start - t, { m with bankFree := m.bankFree.set! i (start + cycles), bankRow := m.bankRow.set! i (grp + 1, start) })
 
 /-- Write a dirty line evicted from the L2 back to DRAM. -/
@@ -374,13 +397,16 @@ private def queueRead (m : L2Mem) (t sm s line mask after : Nat) (waiter : Nat �
   let m := if m.chanTurn.size > ch then m else
     { m with chanTurn := m.chanTurn ++ Array.replicate (ch + 1 - m.chanTurn.size) Std.Queue.empty,
              chanArmed := m.chanArmed ++ Array.replicate (ch + 1 - m.chanArmed.size) false }
-  let q := m.chanQ.getD (ch, sm) Std.Queue.empty
-  let m := if q.isEmpty then { m with chanTurn := m.chanTurn.modify ch (·.enqueue sm) } else m
-  let m := { m with chanQ := m.chanQ.insert (ch, sm) (q.enqueue id), dramOf := m.dramOf.insert (s, line) id }
+  let m := if m.cfg.dramSchedQueue != 0 then { m with chanFifo := m.chanFifo.modify ch (·.push id) } else
+    let q := m.chanQ.getD (ch, sm) Std.Queue.empty
+    let m := if q.isEmpty then { m with chanTurn := m.chanTurn.modify ch (·.enqueue sm) } else m
+    { m with chanQ := m.chanQ.insert (ch, sm) (q.enqueue id) }
+  let m := { m with dramOf := m.dramOf.insert (s, line) id, missOut := m.missOut.modify s (· + 1) }
   m.armChan ch t
 
-/-- Channel `ch` at `t`: once it is free, the next read in turn starts, one SM's at a time in turn,
-each SM's in the order queued (the channel serves the SMs a burst of misses comes from alike); the
+/-- Channel `ch` at `t`: once it is free, its next read starts. Under `Config.dramSchedQueue`, first ready, first
+come: the oldest of its first `dramSchedQueue` reads whose bank's row is open, else the oldest. Otherwise one SM's at
+a time in turn, each SM's in the order queued (the channel serves the SMs a burst of misses comes from alike). The
 line arrives `dramExtra` after the transfer, and its waiters go on. -/
 private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
   let c := m.cfg
@@ -388,10 +414,20 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
   -- The cycle the channel frees in, so that transfers follow each other at the channel's own tick.
   let freeIn (m : L2Mem) : Nat := m.ports[(L2Res.chan ch).index c]!.free / max c.channel.units 1
   if freeIn m > t then return m.armChan ch (freeIn m)
-  let some (sm, turn) := (m.chanTurn.getD ch Std.Queue.empty).dequeue? | return m
-  let some (id, q) := (m.chanQ.getD (ch, sm) Std.Queue.empty).dequeue? | return { m with chanTurn := m.chanTurn.set! ch turn }
-  m := { m with chanTurn := m.chanTurn.set! ch (if q.isEmpty then turn else turn.enqueue sm),
-                chanQ := if q.isEmpty then m.chanQ.erase (ch, sm) else m.chanQ.insert (ch, sm) q }
+  let mut picked : Option Nat := none
+  if c.dramSchedQueue != 0 then
+    let q := m.chanFifo.getD ch #[]
+    if q.isEmpty then return m
+    let k := ((List.range (min q.size c.dramSchedQueue)).find? fun k => m.rowOpen ch m.dram[q[k]!]!.line t).getD 0
+    m := { m with chanFifo := m.chanFifo.set! ch (q.eraseIdxIfInBounds k) }
+    picked := some q[k]!
+  else
+    let some (sm, turn) := (m.chanTurn.getD ch Std.Queue.empty).dequeue? | return m
+    let some (id, q) := (m.chanQ.getD (ch, sm) Std.Queue.empty).dequeue? | return { m with chanTurn := m.chanTurn.set! ch turn }
+    m := { m with chanTurn := m.chanTurn.set! ch (if q.isEmpty then turn else turn.enqueue sm),
+                  chanQ := if q.isEmpty then m.chanQ.erase (ch, sm) else m.chanQ.insert (ch, sm) q }
+    picked := some id
+  let some id := picked | return m
   let d := m.dram[id]!
   let (_, cLast, m') := m.takeChan ch t (popcount d.mask * c.sectorBytes) false
   m := m'
@@ -404,7 +440,8 @@ private def chanStage (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
                 dramOf := m.dramOf.erase (d.slice, d.line), freeDram := m.freeDram.push id }
   m := m.push fill (.filled d.slice d.line fill)
   for (ready, ev) in d.waiters do m := m.push (max ready fill) ev
-  if !(m.chanTurn.getD ch Std.Queue.empty).isEmpty then m := m.armChan ch (max t (freeIn m))
+  let more := if c.dramSchedQueue != 0 then !(m.chanFifo.getD ch #[]).isEmpty else !(m.chanTurn.getD ch Std.Queue.empty).isEmpty
+  if more then m := m.armChan ch (max t (freeIn m))
   return m
 
 /-- A write at the home slice drops the line's copies in the other partitions. -/
@@ -467,11 +504,21 @@ private def copyStage (m : L2Mem) (t id cs : Nat) : Except String L2Mem := do
                  counters := { m'.counters with l2FarSectors := m'.counters.l2FarSectors + n } }
   return m.push (last + c.out[1]! - c.out[0]!) (.slice id)
 
-private def sliceStage (m : L2Mem) (t id : Nat) : Except String L2Mem := do
+/-- The request, at its slice now, would queue a DRAM read of its own (`Config.l2Mshrs`). -/
+private def opensRead (m : L2Mem) (x : LineReq) : Bool :=
+  x.req.op != .st && (x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors) != 0 && !m.dramOf.contains (x.slice, x.line)
+
+private def sliceStage (m : L2Mem) (t id : Nat) (admitted : Bool := false) : Except String L2Mem := do
   let c := m.cfg
   let y := m.txns[id]!
   if let some cs := y.x.copy then
     if !y.forwarded then return ← m.copyStage t id cs
+  -- A slice with `l2Mshrs` DRAM reads in flight holds a request that would open another, and every later request
+  -- behind it, until one of its reads fills (`filledStage`).
+  if c.l2Mshrs != 0 && !admitted then
+    let s := y.x.slice
+    if !m.held[s]!.isEmpty || (m.missOut[s]! ≥ c.l2Mshrs && m.opensRead y.x) then
+      return { m with held := m.held.modify s (·.enqueue id) }
   let x := y.x
   let n := popcount x.sectors
   -- Writes go into a slice at `sliceWrite` bytes per cycle, against reads' `slice` rate.
@@ -538,11 +585,19 @@ private def atomStage (m : L2Mem) (t id : Nat) : L2Mem :=
   let (_, last, m) := m.take (.atom y.x.slice) t y.x.lanes.size
   m.push (last + m.cfg.atomCycles) (.ret id)
 
-/-- A recorded fill has arrived: forget it, unless a later one for the line replaced it. -/
-private def filledStage (m : L2Mem) (s line ready : Nat) : L2Mem :=
-  match m.l2Fill[s]!.get? line with
-  | some (_, r) => if r == ready then { m with l2Fill := m.l2Fill.modify s (·.erase line) } else m
-  | none => m
+/-- A recorded fill has arrived: forget it, unless a later one for the line replaced it. Its slice has a read free:
+its requests held there (`Config.l2Mshrs`) go on in order while the first opens no read or a read is free. -/
+private def filledStage (m : L2Mem) (s line ready : Nat) : Except String L2Mem := do
+  let mut m := match m.l2Fill[s]!.get? line with
+    | some (_, r) => if r == ready then { m with l2Fill := m.l2Fill.modify s (·.erase line) } else m
+    | none => m
+  m := { m with missOut := m.missOut.modify s (· - 1) }
+  if m.cfg.l2Mshrs == 0 then return m
+  for _ in [0:m.held[s]!.toArray.size] do
+    let some (id, rest) := m.held[s]!.dequeue? | break
+    if m.missOut[s]! ≥ m.cfg.l2Mshrs && m.opensRead m.txns[id]!.x then break
+    m ← { m with held := m.held.set! s rest }.sliceStage ready id true
+  return m
 
 /-- The answer leaves the slice at `t` for its SM. -/
 private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
@@ -588,7 +643,7 @@ private def step (m : L2Mem) (t : Nat) : L2Ev → Except String L2Mem
   | .enter sm x => pure (m.enterStage t sm x)
   | .slice id => m.sliceStage t id
   | .atom id => pure (m.atomStage t id)
-  | .filled s line ready => pure (m.filledStage s line ready)
+  | .filled s line ready => m.filledStage s line ready
   | .ret id => pure (m.retStage t id)
   | .chan ch => pure (m.chanStage t ch)
 

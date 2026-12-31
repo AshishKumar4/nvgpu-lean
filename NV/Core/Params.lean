@@ -220,6 +220,15 @@ structure MemoryParams where
   dramLatencyRefMHz : Fact Nat :=
     { value := 0, kind := .inferred, source := { ref := "meas", loc := "" },
       note := "no clock measured with this part's DRAM latency: its cycles at any clock" }
+  /-- A DRAM channel's scheduler (`L2.chanStage`): first ready, first come over this many of the channel's oldest
+  reads, a read to its bank's open row before an older one that would open another. 0: the SMs' reads in turn, each
+  SM's in order. -/
+  dramSchedQueue : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "the SMs' reads in turn" }
+  /-- A slice's DRAM reads in flight (`L2.sliceStage`): a request that would open one more waits at its slice, and the
+  slice's later requests behind it, until one of its reads fills. 0: no bound. -/
+  l2Mshrs : Fact Nat :=
+    { value := 0, kind := .inferred, source := { ref := "", loc := "" }, note := "no bound" }
   deriving Repr, Inhabited
 
 /-- A sub-partition's register file: banks, read ports and the operand reuse cache. -/

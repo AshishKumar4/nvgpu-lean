@@ -120,6 +120,10 @@ structure Config where
   `dramRefreshBankPs`); 0: none. -/
   refreshInterval : Nat := 0
   refreshCycles : Nat := 0
+  /-- A DRAM channel's scheduler window (`MemParams.dramSchedQueue`; 0: the SMs' reads in turn). -/
+  dramSchedQueue : Nat := 0
+  /-- A slice's DRAM reads in flight (`MemParams.l2Mshrs`; 0: no bound). -/
+  l2Mshrs : Nat := 0
   /-- Atomic operations per slice. -/
   atom : Rate
   /-- Cycles an atomic spends in the atomic unit beyond a hit (`MemParams.l2AtomicCycles`). -/
@@ -247,6 +251,8 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     bankCycles := m.dramBankPs.value * p.clockMHz.value / 1000000
     refreshInterval := m.dramRefreshIntervalPs.value * p.clockMHz.value / 1000000
     refreshCycles := m.dramRefreshBankPs.value * p.clockMHz.value / 1000000
+    dramSchedQueue := m.dramSchedQueue.value
+    l2Mshrs := m.l2Mshrs.value
     atom := Rate.perSecond (m.l2RedF32BytesPerSec.value / 4) (p.clockMHz.value * slices)
     atomCycles := m.l2AtomicCycles.value
     dsmem := { units := m.dsmemBytesPerCycle.value }
