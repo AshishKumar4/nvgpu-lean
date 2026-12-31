@@ -45,6 +45,10 @@ struct Config {
   // A write-back waits there while reads go first; the channel drains it once it holds that many (down to half), or
   // when no read waits.
   u64 writeBuffer = 0;
+  // A DRAM channel's scheduler (MemParams.dramSchedQueue): 0 (a recording before it), the SMs' reads in turn, each
+  // SM's in order; else first-ready first-come-first-served over that many of the channel's oldest reads, a read to a
+  // bank's open row before an older one that would open another.
+  u64 dramSchedQueue = 0;
   bool storeInvalidates, farCopies;
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
@@ -70,6 +74,7 @@ struct Config {
     if (j.has("dirtyLines")) dirtyLines = j["dirtyLines"].num();
     if (j.has("writeMissBytes")) writeMissBytes = j["writeMissBytes"].num();
     if (j.has("writeBuffer")) writeBuffer = j["writeBuffer"].num();
+    if (j.has("dramSchedQueue")) dramSchedQueue = j["dramSchedQueue"].num();
     storeInvalidates = j["storeInvalidates"].flag();
     farCopies = j["farCopies"].flag();
     nearPartition = nums(j["nearPartition"]);

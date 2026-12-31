@@ -57,6 +57,7 @@ struct L2Mem {
   std::unordered_map<u64, u64> dramOf;  // (slice, line) -> dram read
   std::map<std::pair<u64, u64>, std::deque<u64>> chanQ;  // (channel, sm) -> reads
   std::vector<std::deque<u64>> chanTurn;
+  std::vector<std::deque<u64>> chanFifo;  // Config::dramSchedQueue: each channel's reads in arrival order
   std::vector<bool> chanArmed;
   std::vector<u64> bankFree;
   std::vector<std::pair<u64, u64>> bankRow;
@@ -92,6 +93,7 @@ struct L2Mem {
     else l2.assign(c.slices, Tags(c.l2Sets, c.l2Ways));
     l2Fill.resize(c.slices);
     chanTurn.resize(c.channels);
+    chanFifo.resize(c.channels);
     chanArmed.assign(c.channels, false);
     sliceSectors.assign(c.slices, 0);
     if (c.dirtyLines == 0) return;
@@ -196,27 +198,42 @@ struct L2Mem {
     return take(chanBase() + ch, t, bytes + (turn ? c.turnBytes : 0));
   }
 
-  // L2Mem.bankAccess: an access at t to line's bank on channel ch; with its group's row open it waits for the
-  // row's activation to start, else for the bank to free, then opens the row and holds the bank `cycles`. Its wait.
-  u64 bankAccess(u64 ch, u64 line, u64 t, u64 cycles) {
-    if (c.dramBanks == 0) return 0;
+  // L2Mem.bankOf: line's bank on channel ch (its index among all banks) and its row (group).
+  std::pair<u64, u64> bankOf(u64 ch, u64 line) {
     u64 grp = (line >> c.chanShift) / c.channels;
     u64 i = ch * c.dramBanks + spread(grp, c.dramBanks);
     u64 n = c.channels * c.dramBanks;
     if (bankFree.size() <= i) { bankFree.resize(n, 0); bankRow.resize(n, {0, 0}); }
-    // L2Mem.bankAccess: the bank's refresh windows, judged at the cycle the access reaches the bank (after the
-    // accesses queued before it); one starting in a window starts at its end, and a refresh since a row opened closed it.
-    bool refreshing = c.refreshInterval != 0 && c.refreshCycles != 0;
-    u64 offset = refreshing ? i * c.refreshInterval / n : 0;
-    auto window = [&](u64 s) { return refreshing ? (s + offset) / c.refreshInterval : 0; };
-    auto pastRefresh = [&](u64 s) {
-      if (!refreshing) return s;
-      u64 x = (s + offset) % c.refreshInterval;
-      return x < c.refreshCycles ? s + (c.refreshCycles - x) : s;
-    };
+    return {i, grp};
+  }
+  // The bank's refresh windows, judged at the cycle the access reaches the bank (after the accesses queued before it);
+  // one starting in a window starts at its end, and a refresh since a row opened closed it.
+  u64 refreshOffset(u64 i) const {
+    return c.refreshInterval != 0 && c.refreshCycles != 0 ? i * c.refreshInterval / (c.channels * c.dramBanks) : 0;
+  }
+  u64 refreshWindow(u64 i, u64 s) const {
+    return c.refreshInterval != 0 && c.refreshCycles != 0 ? (s + refreshOffset(i)) / c.refreshInterval : 0;
+  }
+  u64 pastRefresh(u64 i, u64 s) const {
+    if (c.refreshInterval == 0 || c.refreshCycles == 0) return s;
+    u64 x = (s + refreshOffset(i)) % c.refreshInterval;
+    return x < c.refreshCycles ? s + (c.refreshCycles - x) : s;
+  }
+  // L2Mem.rowOpen: an access at t to line on channel ch finds its row open.
+  bool rowOpen(u64 ch, u64 line, u64 t) {
+    if (c.dramBanks == 0) return false;
+    auto [i, grp] = bankOf(ch, line);
     auto [row, opened] = bankRow[i];
-    if (row == grp + 1 && pastRefresh(t) == t && window(t) == window(opened)) return opened - std::min(opened, t);
-    u64 start = pastRefresh(std::max(t, bankFree[i]));
+    return row == grp + 1 && pastRefresh(i, t) == t && refreshWindow(i, t) == refreshWindow(i, opened);
+  }
+
+  // L2Mem.bankAccess: an access at t to line's bank on channel ch; with its group's row open it waits for the
+  // row's activation to start, else for the bank to free, then opens the row and holds the bank `cycles`. Its wait.
+  u64 bankAccess(u64 ch, u64 line, u64 t, u64 cycles) {
+    if (c.dramBanks == 0) return 0;
+    auto [i, grp] = bankOf(ch, line);
+    if (rowOpen(ch, line, t)) return bankRow[i].second - std::min(bankRow[i].second, t);
+    u64 start = pastRefresh(i, std::max(t, bankFree[i]));
     bankFree[i] = start + cycles;
     bankRow[i] = {grp + 1, start};
     return start - t + c.rowMiss;
@@ -282,9 +299,12 @@ struct L2Mem {
     u64 ch = channelOf(line);
     if (chanTurn.size() <= ch) chanTurn.resize(ch + 1);
     if (chanArmed.size() <= ch) chanArmed.resize(ch + 1, false);
-    auto& q = chanQ[{ch, sm}];
-    if (q.empty()) chanTurn[ch].push_back(sm);
-    q.push_back(id);
+    if (c.dramSchedQueue != 0) chanFifo[ch].push_back(id);
+    else {
+      auto& q = chanQ[{ch, sm}];
+      if (q.empty()) chanTurn[ch].push_back(sm);
+      q.push_back(id);
+    }
     dramOf[pairKey(s, line)] = id;
     armChan(ch, t);
   }
@@ -294,7 +314,7 @@ struct L2Mem {
     u64 ci = chanBase() + ch;
     auto freeIn = [&]() { return (u64)(ports[ci].free / std::max<u64>(c.channel.units, 1)); };
     if (freeIn() > t) { armChan(ch, freeIn()); return; }
-    bool reads = ch < chanTurn.size() && !chanTurn[ch].empty();
+    bool reads = c.dramSchedQueue != 0 ? !chanFifo[ch].empty() : ch < chanTurn.size() && !chanTurn[ch].empty();
     if (ch < writeQ.size() && !writeQ[ch].empty()) {
       // The write buffer drains from full down to half, and whenever no read waits.
       auto& q = writeQ[ch];
@@ -308,18 +328,29 @@ struct L2Mem {
       }
     }
     if (!reads) return;
-    u64 sm = chanTurn[ch].front();
-    chanTurn[ch].pop_front();
-    auto it = chanQ.find({ch, sm});
-    if (it == chanQ.end() || it->second.empty()) {
-      // The SM's queue was empty: its turn is dropped.
-      if (ch < writeQ.size() && !writeQ[ch].empty()) armChan(ch, t + 1);
-      return;
+    u64 id;
+    if (c.dramSchedQueue != 0) {
+      // First ready, first come: the oldest of the channel's first dramSchedQueue reads whose row is open, else the oldest.
+      auto& q = chanFifo[ch];
+      size_t pick = 0, n = std::min<size_t>(q.size(), c.dramSchedQueue);
+      for (size_t k = 0; k < n; ++k)
+        if (rowOpen(ch, dram[q[k]].line, t)) { pick = k; break; }
+      id = q[pick];
+      q.erase(q.begin() + (long)pick);
+    } else {
+      u64 sm = chanTurn[ch].front();
+      chanTurn[ch].pop_front();
+      auto it = chanQ.find({ch, sm});
+      if (it == chanQ.end() || it->second.empty()) {
+        // The SM's queue was empty: its turn is dropped.
+        if (ch < writeQ.size() && !writeQ[ch].empty()) armChan(ch, t + 1);
+        return;
+      }
+      id = it->second.front();
+      it->second.pop_front();
+      if (!it->second.empty()) chanTurn[ch].push_back(sm);
+      else chanQ.erase(it);
     }
-    u64 id = it->second.front();
-    it->second.pop_front();
-    if (!it->second.empty()) chanTurn[ch].push_back(sm);
-    else chanQ.erase(it);
     DramRead d = std::move(dram[id]);
     u64 cLast = takeChan(ch, t, popcount(d.mask) * c.sectorBytes, false).second;
     u64 wait = bankAccess(ch, d.line, t, c.bankCycles);
@@ -336,7 +367,8 @@ struct L2Mem {
     e.kind = L2Ev::filled; e.id = d.slice; e.line = d.line; e.ready = fill;
     push(fill, e);
     for (auto& [ready, ev] : d.waiters) push(std::max(ready, fill), ev);
-    if (!chanTurn[ch].empty() || (ch < writeQ.size() && !writeQ[ch].empty())) armChan(ch, std::max(t, freeIn()));
+    bool more = c.dramSchedQueue != 0 ? !chanFifo[ch].empty() : !chanTurn[ch].empty();
+    if (more || (ch < writeQ.size() && !writeQ[ch].empty())) armChan(ch, std::max(t, freeIn()));
   }
 
   void dropCopies(const LineReq& x) {
