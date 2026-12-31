@@ -163,7 +163,7 @@ decreasing_by
 
 /-- The machine for a launch: every thread at the kernel's first instruction. -/
 def init (prog : Prog) (l : Launch) : Except String Machine := do
-  let some entry := prog.byName.get? l.entry | throw s!"no kernel {l.entry}"
+  let some entry := prog.funcs.findIdx? (·.name == l.entry) | throw s!"no kernel {l.entry}"
   let (gx, gy, gz) := l.grid
   let (bx, by_, bz) := l.block
   let (cx, cy, cz) := l.cluster

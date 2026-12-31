@@ -41,6 +41,7 @@ structure Agent (σ : Type) where
   /-- The warp a thread agent belongs to, and its lane there: who joins its warp collectives. -/
   warp : Nat := tid / 32
   lane : Nat := tid % 32
+  deriving Inhabited
 
 structure Program (σ : Type) where
   step : σ → Effect σ

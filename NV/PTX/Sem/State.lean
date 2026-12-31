@@ -104,7 +104,6 @@ structure Prog where
   /-- The target's SM version (`.target sm_80` is 80): it picks the tensor-core datapath. -/
   sm : Nat := 90
   funcs : Array Func
-  byName : Std.HashMap String Nat
   vars : Array Placed
   /-- Static shared memory per CTA; dynamic (`extern .shared`) starts here. -/
   sharedBytes : Nat
@@ -392,7 +391,7 @@ def Prog.ofModule (m : Module Instr) (globalBase : UInt64 := 0x1000) : Except St
     shared := sb
   let sm := ((m.target.head?.map fun t => (t.drop 3).takeWhile Char.isDigit).bind
     (·.toString.toNat?)).getD 90
-  return { sm, funcs, byName, vars, sharedBytes := dynBase, globalBase, globalBytes := global,
+  return { sm, funcs, vars, sharedBytes := dynBase, globalBase, globalBytes := global,
            constBytes := const, localBytes }
 
 /-! ## Threads -/
