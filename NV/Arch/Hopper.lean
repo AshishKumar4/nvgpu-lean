@@ -613,9 +613,14 @@ def l2FarBytesPerCycle : Fact Nat :=
     3827 GB/s with 40 MB (both partitions)"
     "" (some "H100 PCIe")
 
+/-- A slice's hit service, bytes a cycle at `l2ClockRefMHz` (`L2.sliceStage` charges every hit byte to it). Rime rc.17's
+`rime_gemm_bf16_762019128f7e` (128x256x64 tiles, one CTA a cluster: no multicast) read 1.644 GB of L2 hits in 177.8 µs
+on 4096^3 and 13.02 GB in 1397 µs on 8192^3 on a real H100 SXM5 (9.25 and 9.32 TB/s), past the 7.61 TB/s that 52 caps
+80 slices at. The GH200's 52 was its GPC links' limit (690 bytes a cycle, 132/18 of them: 5060) over its 96 slices;
+over the H100's 80 that limit is 63.25 a slice. -/
 def l2SliceBytesPerCycle : Fact Nat :=
-  inferred 52 "meas-gh200" ""
-    "" (some "GH200")
+  inferred 64 "meas" "dew-wave-rime-rc18-a36dffcf-30231216-h100 times.jsonl (rc.17 'was' wheel, 4096^3 and 8192^3 kn)"
+    "a cluster-1 GEMM's L2 hits at 9.25-9.32 TB/s on 80 slices at 1980 MHz: at least 63.2 a slice at 1830" (some "H100 SXM5")
 
 def l2SliceWriteBytesPerCycle : Fact Nat :=
   inferred 21 "meas-gh200" ""
