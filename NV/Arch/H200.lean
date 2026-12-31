@@ -47,7 +47,7 @@ def h200 : Params := {
     dsmemLatency, l2Partitions, l2NearHitLatency, l2FarHitLatency, lsuInterval, storeRegCycles, l1BytesPerCycle,
     l1TagSectorsPerCycle, l1Ways, l1Mshrs, l1StoreInvalidates,
     l2Ways, l2SliceBytesPerCycle, l2SliceWriteBytesPerCycle, xbarBytesPerCycle, gpcLinkBytesPerCycle, xbarWriteBytesPerCycle, xbarRedBytesPerCycle, dsmemBytesPerCycle, smemCarveoutsKB,
-    l2FarBytesPerCycle, smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs
+    l2FarBytesPerCycle, smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs, dramQueue
     mioQueueDepth := onPart "H100 SXM5" mioQueueDepth
     addressInterval := onPart "H100 SXM5" addressInterval
     subLoadBytesPerKCycle := onPart "H100 SXM5" subLoadBytesPerKCycle
