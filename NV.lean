@@ -22,6 +22,7 @@ import NV.Formal.System
 import NV.Formal.Explore
 import NV.Formal.Count
 import NV.Formal.Outcomes
+import NV.Formal.Refine
 import NV.Formal.DRF
 import NV.Formal.Sim
 import NV.Formal.NonBlocking
