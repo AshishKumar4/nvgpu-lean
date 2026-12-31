@@ -42,7 +42,7 @@ def h100 : Params := {
     -- turnaround, banks and latency, the far link and the GPC links moved it under 4%.
     l2SliceWriteBytesPerCycle := inferred 28 "meas" "h100-sxm5/out/normbwd.txt:1-5"
       "normbwd at 8192 and 32768 rows: -2.5, -3.1, -0.8, -3.8% where 21 gave +20, +26, +23, +22%"
-    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs
+    smemAtomicInterval, l2FarCopiesNear, l2ClockRefMHz, l2LatencyFixedPermille, l2LatencyRefMHz, dramTurnaroundPs, dramRefreshPermille, dramBanks, dramBankPs, l2Mshrs
     xbarBytesPerCycle := onH200 xbarBytesPerCycle
     xbarWriteBytesPerCycle, xbarRedBytesPerCycle, gpcLinkBytesPerCycle
     l2NearHitLatency := onH200 l2NearHitLatency

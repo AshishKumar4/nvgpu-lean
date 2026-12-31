@@ -653,6 +653,11 @@ def dramBankPs : Fact Nat :=
   inferred 45000 "meas" "a100-sxm4-40gb/out/loadsweep.txt"
     "with eight banks a channel, a row-at-a-time stream's rounds within 6% at 1, 2 and 7 warps an SM" (some "A100 SXM4 40GB")
 
+def l2Mshrs : Fact Nat :=
+  { value := 384, kind := .simulator,
+    source := { ref := "accelsim-h100", loc := "gpgpusim.config:120, dl2 A:384:4" },
+    note := "" }
+
 def storeCreditBytes : Fact Nat :=
   inferred 16384 "meas-gh200" ""
     ""
