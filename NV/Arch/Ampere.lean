@@ -188,6 +188,12 @@ def l2FarHitLatency : Fact Nat := measOn 314 "a100-sxm4-40gb/out/l2hist.txt:1"
 def l2Partitions : Fact Nat :=
   doc 2 "a100-whitepaper" "p. 35: the L2 cache is divided into two partitions"
 
+/-- A DRAM channel's scheduler queue (`L2.queueRead`), as `Hopper.dramQueue`. -/
+def dramQueue : Fact Nat :=
+  { value := 64, kind := .simulator,
+    source := { ref := "accelsim-a100", loc := "gpgpusim.config:145, -gpgpu_frfcfs_dram_sched_queue_size 64" },
+    note := "" }
+
 def l2SliceBytesPerCycle : Fact Nat :=
   inferred 36 "meas-a100" ""
     "" (some "A100 SXM4 40GB")
