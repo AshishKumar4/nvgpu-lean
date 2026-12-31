@@ -2495,9 +2495,13 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let gpcOf (i : Nat) : Nat :=
     ((List.range gpcSize.size).find? fun g => gpcStart[g]! ≤ i && i < gpcStart[g]! + gpcSize[g]!).getD i
   let nW := min (if byGpc then gpcSize.size else nSms) (if l.workers == 0 then 8 else l.workers)
-  let wOf (i : Nat) : Nat := (if byGpc then gpcOf i else i / 2) % nW
+  -- Tabled once: the master asks them of every SM every quantum.
+  let gpcOfSm : Array Nat := (Array.range nSms).map gpcOf
+  let wOfSm : Array Nat := (Array.range nSms).map fun i => (if byGpc then gpcOfSm[i]! else i / 2) % nW
+  let wOf (i : Nat) : Nat := wOfSm[i]!
+  let idsOf : Array (Array Nat) := (Array.range nW).map fun w => (Array.range nSms).filter (wOf · == w)
   let ws := (Array.range nW).map fun w =>
-    let ids := (Array.range nSms).filter (wOf · == w)
+    let ids := idsOf[w]!
     ({ ids, sms := ids.foldl (fun a i => a.set! i { sm0 with code := warm (machine.code[i]?.getD #[]) })
                     (Array.replicate nSms default),
        mem := { mem.forWorker ids with logGlobal := l.functional && nW > 1 }, runs := ids.map fun _ => run0,
@@ -2653,10 +2657,10 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     let cmds := (Array.range nW).map fun w =>
       ({ t, stop, global := mem.global, dir := mem.dir, start := mem.start,
          answers := answersFor[w]!, placements := placeFor[w]!, releases, atomAnswers := atomsFor[w]!,
-         reserved := ((Array.range nSms).filter (wOf · == w)).filterMap fun i =>
+         reserved := idsOf[w]!.filterMap fun i =>
            if res[i]!.isEmpty then none else some (i, res[i]!),
-         codeShared := ((Array.range nSms).filter (wOf · == w)).map fun i => (i, codeShared[i]!),
-         constShared := ((Array.range nSms).filter (wOf · == w)).map fun i => (i, constShared[i]!) } : Cmd)
+         codeShared := idsOf[w]!.map fun i => (i, codeShared[i]!),
+         constShared := idsOf[w]!.map fun i => (i, constShared[i]!) } : Cmd)
     answersFor := Array.replicate nW #[]
     placeFor := Array.replicate nW #[]
     atomsFor := Array.replicate nW #[]
@@ -2702,15 +2706,15 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     let mut refills : Array Nat := Array.replicate gpcSize.size 0
     let mut misses : Array Nat := Array.replicate gpcSize.size 0
     for x in reports do
-      let g := gpcOf x.sm
+      let g := gpcOfSm[x.sm]!
       if g < refills.size then
         refills := refills.modify g (· + x.codeRefills)
         misses := misses.modify g (· + x.constMisses)
     codeShared := (Array.range nSms).map fun i =>
-      let d := (refills[gpcOf i]?).getD 0
+      let d := (refills[gpcOfSm[i]!]?).getD 0
       if cap == 0 then 1000 else max 1000 (d * 1000000 / cap)
     constShared := (Array.range nSms).map fun i =>
-      let d := (misses[gpcOf i]?).getD 0
+      let d := (misses[gpcOfSm[i]!]?).getD 0
       if ccap == 0 then 1000 else max 1000 (d * 1000000 / ccap)
     for x in reports do
       resident := resident.set! x.sm x.resident
