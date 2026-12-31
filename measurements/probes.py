@@ -22,6 +22,8 @@ names others (comma-separated):
   shared-memory carveout (the L1's size apart from a CTA's shared memory). Each case runs twice, the first warming
   its launch (PROBE_WARM=0 skips it); PROBE_RAW=PATH.csv.gz keeps every CTA's record. One and four resident also with
   the lines a burst assigned to the SMs the other way (inter=1: each warp's 512 bytes the CTAs' side by side).
+- bwlat: one CTA an SM's loaded latency taken apart: bwgap's kernel alone (one CTA) and as one wave, one load a thread
+  and four, with the L1 a CTA's largest shared memory leaves and with the L1 whole.
 - l2bulk (sm_90 and later): an L2 slice's service to the SMs through the TMA, every CTA streaming 2 MB out of its own
   64 KiB window of an L2-resident buffer (no two CTAs read a line, so the L2's request coalescer merges nothing) in
   16 KiB bulk copies, four in flight, one CTA an SM and two; GB/s by the global timer over all CTAs.
@@ -885,6 +887,34 @@ if want('bwgap'):
         if rawf:
             for c, r in enumerate(recs): rawf.write(f"{resident},{loads},{held},{carve},{inter},{c},{r[0]},{r[1]},{r[6]},{r[2]},{r[3]},{r[4]},{r[5]}\n")
     if rawf: rawf.close()
+
+if want('bwlat'):
+    # One CTA an SM's loaded latency taken apart (Row 17605: an H100 CTA's 32 KB took 3264 cycles to its last load at
+    # one an SM, the model's 1807): bwgap's kernel, its source out of the L2 before each launch, launched alone (one CTA:
+    # no other SM's traffic) and as one wave (a CTA on every SM), each with the L1 the driver's carve-out leaves beside
+    # a CTA's largest shared memory and with no shared memory at the smallest carve-out (the L1 whole). Per case the
+    # CTAs' first and last load arrivals past their start (cycles), over PROBE_REPS launches.
+    f = fn("bwgap")
+    ck(cu.cuFuncSetAttribute(f, 8, smem), "smem attr")
+    src = alloc(sms * 32768); out = alloc(64 * sms)
+    ck(cu.cuMemsetD8_v2(src, 1, ctypes.c_size_t(sms * 32768)), "memset")
+    flush_mb = int(os.environ.get("PROBE_FLUSH", "512")); flush = alloc(flush_mb << 20) if flush_mb else None
+    pc = lambda xs, q: xs[min(len(xs) - 1, int(q * len(xs)))] if xs else -1
+    for grid in (1, sms):
+        for loads in (1, 4):
+            for big in (True, False):
+                ck(cu.cuFuncSetAttribute(f, 9, -1 if big else 0), "carveout")
+                firsts, lasts = [], []
+                for _ in range(max(REPS, 1)):
+                    if flush: ck(cu.cuMemsetD8_v2(flush, 2, ctypes.c_size_t(flush_mb << 20)), "flush")
+                    launch(f, grid, 512, smem - 1024 if big else 128, src, out, loads, 0)
+                    h = get(out, 8 * grid)
+                    for c in range(grid):
+                        r = h[8 * c: 8 * c + 8]
+                        firsts.append(r[3] - r[0]); lasts.append(r[4] - r[0])
+                firsts.sort(); lasts.sort()
+                print(f"probe bwlat grid={grid} loads={loads} l1={'carveout' if big else 'whole'} "
+                      f"first={pc(firsts, .1)}/{pc(firsts, .5)}/{pc(firsts, .9)} last={pc(lasts, .1)}/{pc(lasts, .5)}/{pc(lasts, .9)}")
 
 if want('l2bulk'):
     # An L2 slice's service through the TMA (measurements/b200/bench/l2tma.cu's stream as driver PTX): each CTA's
