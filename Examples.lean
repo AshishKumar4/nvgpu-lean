@@ -10,3 +10,4 @@ import Examples.RingRace
 import Examples.AsyncCopy
 import Examples.RingProgram
 import Examples.ShflSwap
+import Examples.ElemAdd

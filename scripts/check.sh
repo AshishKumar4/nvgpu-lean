@@ -18,11 +18,12 @@ fi
 # The decided examples are the memory peaks: build each alone, after its dependencies, so no
 # other Lean process shares the machine's memory with it.
 lake build Examples.SplitMerge NV.PTX.Memory.Model
-for heavy in NV.PTX.Memory.Examples Examples.SplitMergeExamples; do
+for heavy in NV.PTX.Memory.Examples Examples.SplitMergeExamples Examples.ElemAdd; do
   /usr/bin/time -f "$heavy: %M KB peak, %e s" lake build "$heavy"
 done
 lake build
 lake exe audit
+lake exe elemadd-data
 lake exe litmus-tests
 lake exe engine-smoke
 lake exe memory-tests

@@ -37,6 +37,9 @@ lean_exe «memory-tests» where
 lean_exe «sass-tests» where
   root := `Tests.SassReader
 
+lean_exe «elemadd-data» where
+  root := `Tests.ElemAddData
+
 /-- Helpers shared by test executables. -/
 lean_lib TestSupport where
   roots := #[`Tests.Kernels]

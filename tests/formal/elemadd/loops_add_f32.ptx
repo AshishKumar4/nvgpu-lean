@@ -1,0 +1,39 @@
+.version 8.6
+.target sm_90a
+.address_size 64
+
+.visible .entry rime_loops_c528c870f7518994(
+    .param .u64 in0,
+    .param .u64 in1,
+    .param .u64 out0
+)
+.reqntid 256, 1, 1
+{
+    .reg .pred %p<1>;
+    .reg .b32 %v<6>;
+    .reg .b64 %w<9>;
+
+    ld.param.u64 %w0, [in0];
+    cvta.to.global.u64 %w1, %w0;
+    ld.param.u64 %w2, [in1];
+    cvta.to.global.u64 %w3, %w2;
+    ld.param.u64 %w4, [out0];
+    cvta.to.global.u64 %w5, %w4;
+    mov.u32 %v0, %ctaid.x;
+    mov.u32 %v1, %tid.x;
+    mad.lo.u32 %v2, %v0, 256, %v1;
+    setp.lt.u32 %p0, %v2, 256;
+    @!%p0 bra L0;
+    mad.wide.u32 %w6, %v2, 4, %w3;
+    ld.global.b32 %v3, [%w6];
+    mad.wide.u32 %w7, %v2, 4, %w1;
+    ld.global.b32 %v4, [%w7];
+    add.f32 %v5, %v4, %v3;
+    mad.wide.u32 %w8, %v2, 4, %w5;
+    st.global.b32 [%w8], %v5;
+L3:
+    bra L0;
+L1:
+L0:
+    ret;
+}

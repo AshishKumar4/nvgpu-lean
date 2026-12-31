@@ -1,0 +1,169 @@
+tag=loops_add_f32
+entry=rime_loops_c528c870f7518994
+target=Sm90a
+grid_rules=[Fixed(1), Fixed(1), Fixed(1)]
+required_block=[256, 1, 1]
+smem_bytes=0
+num_elements=256
+buffer_bytes=1024
+params=[
+    PtxParam {
+        name: "in0",
+        kind: Scalar(
+            U64,
+        ),
+    },
+    PtxParam {
+        name: "in1",
+        kind: Scalar(
+            U64,
+        ),
+    },
+    PtxParam {
+        name: "out0",
+        kind: Scalar(
+            U64,
+        ),
+    },
+]
+abi=FormalKernelAbi {
+    param_roles: [
+        DeviceArg(
+            0,
+        ),
+        DeviceArg(
+            1,
+        ),
+        DeviceRet(
+            0,
+        ),
+    ],
+    scalar_rules: [
+        Any,
+        Any,
+        Any,
+    ],
+    tma_expectations: [],
+    arg_specs: [
+        FormalBufferSpec {
+            dtype_mask: 4,
+            rank: Some(
+                1,
+            ),
+            dims: [
+                Fixed(
+                    256,
+                ),
+                AnyPos,
+                AnyPos,
+                AnyPos,
+                AnyPos,
+            ],
+            same_dtype_as_arg: None,
+        },
+        FormalBufferSpec {
+            dtype_mask: 4,
+            rank: Some(
+                1,
+            ),
+            dims: [
+                Fixed(
+                    256,
+                ),
+                AnyPos,
+                AnyPos,
+                AnyPos,
+                AnyPos,
+            ],
+            same_dtype_as_arg: None,
+        },
+    ],
+    ret_specs: [
+        FormalBufferSpec {
+            dtype_mask: 4,
+            rank: Some(
+                1,
+            ),
+            dims: [
+                Fixed(
+                    256,
+                ),
+                AnyPos,
+                AnyPos,
+                AnyPos,
+                AnyPos,
+            ],
+            same_dtype_as_arg: None,
+        },
+    ],
+    scratch_specs: [],
+    allowed_aliases: [],
+    zeroed_ret_indices: [],
+    required_block: [
+        256,
+        1,
+        1,
+    ],
+    required_cluster: [
+        1,
+        1,
+        1,
+    ],
+    grid_rules: [
+        Fixed(
+            1,
+        ),
+        Fixed(
+            1,
+        ),
+        Fixed(
+            1,
+        ),
+    ],
+    smem_bytes: 0,
+    subbyte_fp4: false,
+    starts: BufferStarts {
+        args: [
+            4,
+            4,
+        ],
+        rets: [
+            4,
+        ],
+        scratches: [],
+    },
+    ptx_blake3: [
+        199,
+        211,
+        33,
+        170,
+        93,
+        153,
+        249,
+        94,
+        83,
+        83,
+        104,
+        251,
+        68,
+        23,
+        194,
+        205,
+        19,
+        156,
+        200,
+        102,
+        15,
+        128,
+        150,
+        54,
+        28,
+        75,
+        143,
+        138,
+        211,
+        229,
+        78,
+        226,
+    ],
+}
