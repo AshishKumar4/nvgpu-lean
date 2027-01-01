@@ -111,7 +111,7 @@ def write (d : Device) (addr : UInt64) (data : ByteArray) : Device × String :=
   let (g, mc) := (d.global, d.machine)
   let d := { d with global := default, machine := default }  -- `g`, `mc` unshared, so updated in place
   ({ d with global := g.writeBytes (addr - g.base).toNat data,
-            machine := mc.touched (memCfg d) addr.toNat data.size false }, "")
+            machine := mc.touched (memCfg d) addr.toNat data.size true }, "")
 
 @[export nvgpu_read]
 def read (d : Device) (addr : UInt64) (n : UInt64) : IO ByteArray := do
@@ -130,7 +130,7 @@ def memset (d : Device) (addr : UInt64) (v : UInt8) (n : UInt64) : Device × Str
   if let some e := outside? d "memset" addr n.toNat then (d, e) else
   let (g, mc) := (d.global, d.machine)
   let d := { d with global := default, machine := default }
-  ({ d with global := g.fill (addr - g.base).toNat n.toNat v, machine := mc.touched (memCfg d) addr.toNat n.toNat false }, "")
+  ({ d with global := g.fill (addr - g.base).toNat n.toNat v, machine := mc.touched (memCfg d) addr.toNat n.toNat true }, "")
 
 /-- Freed device memory: its whole pages are given back (`Store.release`). -/
 @[export nvgpu_release]
@@ -148,7 +148,7 @@ def copy (d : Device) (dst src n : UInt64) : Device × String :=
   let (g, mc) := (d.global, d.machine)
   let d := { d with global := default, machine := default }
   let bytes := g.readBytes (src - g.base).toNat n.toNat
-  let machine := (mc.touched (memCfg d) src.toNat n.toNat false).touched (memCfg d) dst.toNat n.toNat false
+  let machine := (mc.touched (memCfg d) src.toNat n.toNat false).touched (memCfg d) dst.toNat n.toNat true
   ({ d with global := g.writeBytes (dst - g.base).toNat bytes, machine }, "")
 
 /-- A module's data written to device memory where they were placed: an error for any outside it. -/
