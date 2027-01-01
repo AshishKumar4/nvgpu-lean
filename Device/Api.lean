@@ -102,12 +102,16 @@ def outside? (d : Device) (what : String) (addr : UInt64) (n : Nat) : Option Str
   if d.global.contains addr n then none
   else some s!"{what} of {n} bytes at {addr} outside device memory"
 
+/-- The L2's shape, for the host's accesses to device memory (`Machine.touched`). -/
+def memCfg (d : Device) : Memory.Config := Memory.Config.ofParams d.p 0
+
 @[export nvgpu_write]
 def write (d : Device) (addr : UInt64) (data : ByteArray) : Device × String :=
   if let some e := outside? d "write" addr data.size then (d, e) else
-  let g := d.global
-  let d := { d with global := default }  -- `g` unshared, so updated in place
-  ({ d with global := g.writeBytes (addr - g.base).toNat data }, "")
+  let (g, mc) := (d.global, d.machine)
+  let d := { d with global := default, machine := default }  -- `g`, `mc` unshared, so updated in place
+  ({ d with global := g.writeBytes (addr - g.base).toNat data,
+            machine := mc.touched d.memCfg addr.toNat data.size true }, "")
 
 @[export nvgpu_read]
 def read (d : Device) (addr : UInt64) (n : UInt64) : IO ByteArray := do
@@ -124,9 +128,9 @@ def globalChunks (d : Device) : Array (Array (Option ByteArray)) := d.global.chu
 @[export nvgpu_memset]
 def memset (d : Device) (addr : UInt64) (v : UInt8) (n : UInt64) : Device × String :=
   if let some e := outside? d "memset" addr n.toNat then (d, e) else
-  let g := d.global
-  let d := { d with global := default }
-  ({ d with global := g.fill (addr - g.base).toNat n.toNat v }, "")
+  let (g, mc) := (d.global, d.machine)
+  let d := { d with global := default, machine := default }
+  ({ d with global := g.fill (addr - g.base).toNat n.toNat v, machine := mc.touched d.memCfg addr.toNat n.toNat true }, "")
 
 /-- Freed device memory: its whole pages are given back (`Store.release`). -/
 @[export nvgpu_release]
@@ -141,10 +145,11 @@ def release (d : Device) (addr n : UInt64) : Device :=
 def copy (d : Device) (dst src n : UInt64) : Device × String :=
   if let some e := outside? d "copy source" src n.toNat then (d, e) else
   if let some e := outside? d "copy destination" dst n.toNat then (d, e) else
-  let g := d.global
-  let d := { d with global := default }
+  let (g, mc) := (d.global, d.machine)
+  let d := { d with global := default, machine := default }
   let bytes := g.readBytes (src - g.base).toNat n.toNat
-  ({ d with global := g.writeBytes (dst - g.base).toNat bytes }, "")
+  let machine := (mc.touched d.memCfg src.toNat n.toNat false).touched d.memCfg dst.toNat n.toNat true
+  ({ d with global := g.writeBytes (dst - g.base).toNat bytes, machine }, "")
 
 /-- A module's data written to device memory where they were placed: an error for any outside it. -/
 def writeModuleData (d : Device) (m : SASS.Read.Module) : Device × String := Id.run do

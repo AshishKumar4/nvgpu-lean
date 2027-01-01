@@ -2367,6 +2367,41 @@ def Machine.fresh (p : Params) : Machine where
     (p.frontEnd.codeCaches.value.map fun (bytes, lineCycles) =>
       ({ capacity := bytes / p.mem.lineBytes.value, lineCycles } : CodeLevel)).toArray
 
+/-- The machine after bytes `[addr, addr + n)` of device memory are written, or read when `dirty` is false, from
+outside a kernel (a memset, a copy, the host's data): every access to device memory passes through its L2 slice
+(the memory side's point of coherence), so the lines end in their slices, written ones dirty, as a kernel's
+accesses leave them, and evict what those sets replace. Only each set's last `ways` lines of the range stay, so
+only those are filled, in order: a memset far larger than the L2 costs the L2's lines, not its own. -/
+def Machine.touched (m : Machine) (c : Memory.Config) (addr n : Nat) (dirty : Bool) : Machine := Id.run do
+  if n == 0 then return m
+  let lb := c.lineBytes
+  let spl := lb / c.sectorBytes
+  let first := addr / lb
+  let last := (addr + n - 1) / lb
+  -- The tags taken out, so each fill updates them in place.
+  let (l2, m) := (m.l2, { m with l2 := #[] })
+  let mut l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Memory.Tags.empty c.l2Sets c.l2Ways)
+  let sets := (l2[0]?.map (·.sets)).getD 1
+  let ways := (l2[0]?.map (·.ways)).getD 1
+  -- Newest first: each set's last `ways` lines, until every set of every slice has them.
+  let mut count : Std.HashMap (Nat × Nat) Nat := {}
+  let mut full := 0
+  let mut keep : Array Nat := #[]
+  for j in [0:last + 1 - first] do
+    if full ≥ c.slices * sets then break
+    let line := last - j
+    let key := (Memory.spread line c.slices, line % sets)
+    let k := count.getD key 0
+    if k < ways then
+      count := count.insert key (k + 1)
+      keep := keep.push line
+      if k + 1 == ways then full := full + 1
+  for line in keep.reverse do
+    let lo := if line == first then addr % lb / c.sectorBytes else 0
+    let hi := if line == last then (addr + n - 1) % lb / c.sectorBytes else spl - 1
+    l2 := l2.modify (Memory.spread line c.slices) fun t => (t.fill line (Memory.sectorRange lo hi) dirty).1
+  return { m with l2 }
+
 /-- Run the launch on a machine in a given state, to completion, the SMs' quanta run by `pool`:
 the machine after it, and the launch's result. -/
 private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m σ) (p : Params)
