@@ -11,10 +11,12 @@ The crossbar's far side, the L2 slices and their two partitions, the DRAM channe
 atomic units, each GPC's link from the L2 (which its SMs' answers share: a GH200's SMs of one GPC
 copying from L2 together take 690 bytes a cycle, as many spread over the GPCs take each its own
 port's rate) and the SM-to-SM network, and the request machine (`NV.Memory.Flat`) that holds
-every byte of global and shared memory. It runs sequentially (phase B of a quantum): first it
-replays what the SMs did to the request machine in the quantum (`Log`), checking that the machine
-gives every lane the bytes the SM gave it; then it takes the SMs' messages, in stamp order, and
-runs its events up to the quantum's end. Its answers reach the SMs at least a quantum later.
+every byte of global and shared memory. It runs in phase B of a quantum, in two parts the timing
+never waits on each other for: the timing takes the SMs' messages, in stamp order, and runs its
+events up to the quantum's end; the request machine (`Rm`) replays what the SMs did to it in the
+quantum (`Log`), checking that it gives every lane the bytes the SM gave it, then performs the lanes
+the timing performs at the slices, in the order the timing performs them (`RmOp`), their answers'
+words filled in as the quantum ends (`L2Mem.finish`). The answers reach the SMs at least a quantum later.
 
 A read's sectors a slice lacks come from DRAM through the line's channel, which serves the reads
 queued at it one SM at a time in turn, each SM's in the order they came (a GH200's 132 SMs copying
@@ -83,8 +85,10 @@ structure L2Txn where
   far : Bool
   /-- A far request that went on from its copy slice to the home slice. -/
   forwarded : Bool := false
-  /-- The answers of the lanes performed. -/
+  /-- The answers of the lanes performed; while the request machine owes them, its perform's number
+  (`L2Mem.performs`). -/
   resp : Array (Nat × Array UInt32) := #[]
+  answer : Option Nat := none
   deriving Inhabited
 
 /-- Whether a request crosses the partition link: a far line not served by its copy slice. -/
@@ -118,14 +122,36 @@ structure DramRead where
 
 instance : Inhabited (Std.Queue Nat) := ⟨Std.Queue.empty⟩
 
-structure L2Mem where
-  cfg : Config
+/-- The L2 side's request machine (`NV.Memory.Flat`, every byte of global memory and the requests in flight),
+with its slot of each agent, its CTA index of each `(sm, cta)`, and its `(slot, id)` of each request part
+in flight. The L2's timing never reads it: it hands it its work (`RmOp`), which it does in order. -/
+structure Rm where
   flat : Flat
-  /-- The request machine's slot of each agent, its CTA index of each `(sm, cta)`, and its
-  `(slot, id)` of each request part in flight. -/
+  /-- The request machine's checks of the SMs' shared-memory requests (`Config.checked`). -/
+  checked : Bool := true
   slots : Std.HashMap Agent Nat := {}
   ctas : Std.HashMap (Nat × Nat) Nat := {}
   keys : Std.HashMap Key (Nat × Nat) := {}
+  deriving Inhabited
+
+/-- The request machine's work, in the order the L2 side makes it. -/
+inductive RmOp where
+  /-- The SMs' records of a quantum (`Log`), replayed in stamp order. -/
+  | replay (logs : Array (Stamped Log))
+  /-- Lanes `lanes` of request part `key` (`req`) performed at their slice: the next answer owed. -/
+  | perform (key : Key) (lanes : Array Nat) (req : Req)
+  deriving Inhabited
+
+structure L2Mem where
+  cfg : Config
+  /-- The request machine's work made since it was last taken (`takeOps`); the performs made so far (the
+  next one's number), and the first of the quantum's; the quantum's performs, each with its txn; and the
+  answers in the outbox that wait for theirs, each at its index there. -/
+  ops : Array RmOp := #[]
+  performs : Nat := 0
+  base : Nat := 0
+  performed : Array (Nat × Nat) := #[]
+  pending : Array (Nat × Nat) := #[]
   ports : Array Port
   /-- Each port's rate (`L2Res.rates`), beside it by index. -/
   rates : Array Rate
@@ -173,12 +199,10 @@ structure L2Mem where
 namespace L2Mem
 
 /-- The request machine, taken out so that it (and the stores in it) update in place. -/
-@[inline] def takeFlat (m : L2Mem) : L2Mem × Flat := ({ m with flat := default }, m.flat)
-
-/-- The L2 side over `global`, its tags holding `l2` from an earlier launch on the same machine
-(empty tags if they do not fit this configuration). -/
-def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
-  { cfg := c, flat := Flat.init global #[] 0, ports := Array.replicate (L2Res.count c) {}, rates := L2Res.rates c,
+/-- The L2 side, its tags holding `l2` from an earlier launch on the same machine (empty tags if they do
+not fit this configuration). -/
+def init (c : Config) (l2 : Array Tags := #[]) : L2Mem :=
+  { cfg := c, ports := Array.replicate (L2Res.count c) {}, rates := L2Res.rates c,
     l2 := if l2.size == c.slices then l2 else Array.replicate c.slices (Tags.empty c.l2Sets c.l2Ways),
     l2Fill := Array.replicate c.slices {}, chanTurn := Array.replicate c.channels Std.Queue.empty,
     chanArmed := Array.replicate c.channels false, chanWaiting := Array.replicate c.channels 0,
@@ -188,12 +212,6 @@ def init (c : Config) (global : Store) (l2 : Array Tags := #[]) : L2Mem :=
 def countersNow (m : L2Mem) : Counters :=
   { m.counters with l2SliceMaxSectors := m.sliceSectors.foldl max 0,
                     gpcLinkMaxBytes := m.gpcBytes.fold (fun b _ v => max b v) 0 }
-
-/-- CTA `cta` of `sm` starts with `bytes` of shared memory. -/
-def addCta (m : L2Mem) (sm cta bytes : Nat) (init : Array (Nat × UInt32) := #[]) : L2Mem :=
-  let (m, f) := m.takeFlat
-  let (flat, i) := f.addCta bytes init
-  { m with flat, ctas := m.ctas.insert (sm, cta) i }
 
 def next (m : L2Mem) : Option Nat := m.events.minKey?
 
@@ -217,56 +235,6 @@ private def push (m : L2Mem) (t : Nat) (e : L2Ev) : L2Mem := { m with events := 
 
 private def send (m : L2Mem) (t sm : Nat) (msg : Msg) : L2Mem :=
   { m with outbox := m.outbox.push { stamp := t, sm, seq := m.seq, body := msg }, seq := m.seq + 1 }
-
-/-- The request machine's slot for `a`, made on its first request. -/
-private def slotOf (m : L2Mem) (a : Agent) : L2Mem × Nat :=
-  match m.slots.get? a with
-  | some s => (m, s)
-  | none =>
-    let (m, f) := m.takeFlat
-    let (flat, s) := f.addSlot
-    ({ m with flat, slots := m.slots.insert a s }, s)
-
-/-- The agent's own CTA, which its issuer names. -/
-private def ownCta : Agent → Nat × Nat
-  | .warp sm _ cta => (sm, cta)
-  | .async sm cta _ => (sm, cta)
-
-/-- Replay one record of an SM's phase A. Without the request machine's checks of shared-memory requests
-(`Config.checked`), such a request's issue is not replayed, nor any perform of a request not issued here. -/
-private def replay (m : L2Mem) (e : Log) : Except String L2Mem := do
-  match e with
-  | .issue key a cta r =>
-    if !m.cfg.checked && (r.space == .shared || r.space == .sharedCluster) then return m
-    let (m, slot) := m.slotOf a
-    let some own := m.ctas.get? (ownCta a) | throw s!"{repr a}: its CTA is unknown"
-    let some ci := m.ctas.get? cta | throw s!"{repr key}: CTA {cta} is unknown"
-    let (m, f) := m.takeFlat
-    let (flat, id) ← f.issue { slot, tid := slot * 32, cta := own } r (cta := ci)
-    return { m with flat, keys := m.keys.insert key (slot, id) }
-  | .perform key reads =>
-    let some (slot, id) := m.keys.get? key
-      | if m.cfg.checked then throw s!"request {repr key} is not in flight" else return m
-    let some (_, q) := m.flat.find slot id | throw s!"request {id} is not in flight"
-    let lanes := reads.toList.map (·.1)
-    let (m, f) := m.takeFlat
-    -- Shared-memory lanes: their SM performed them on its CTA's shared memory, which the SM holds (the
-    -- request machine keeps none); their checks and retirement here, the SM's bytes their reads
-    -- (`Flat.deliverShared_spec`), together (`Flat.deliverSharedLanes_eq`).
-    let m ← if q.req.space == .shared then do
-        pure { m with flat := ← f.deliverSharedLanes slot id lanes }
-      else do
-        let (flat, got) ← f.deliverLanes slot id lanes
-        for ((lane, read), read') in reads.toList.zip got do
-          if read' != read then
-            throw s!"{repr key} lane {lane}: the SM read {read}, the request machine {read'}"
-        pure { m with flat }
-    -- Forget the part once its last lane has performed.
-    return if (m.flat.find slot id).isNone then { m with keys := m.keys.erase key } else m
-  | .fence a =>
-    let (m, slot) := m.slotOf a
-    let (m, f) := m.takeFlat
-    return { m with flat := ← f.fence slot }
 
 private def allocTxn (m : L2Mem) (x : L2Txn) : L2Mem × Nat :=
   match m.freeTxns.back? with
@@ -424,26 +392,19 @@ private def dropCopies (m : L2Mem) (x : LineReq) : L2Mem := Id.run do
       m := { m with l2 := m.l2.modify cs (·.invalidate x.line x.sectors) }
   return m
 
-/-- Perform the request's lanes on the request machine, keeping their answers. -/
-private def performLanes (m : L2Mem) (id : Nat) : Except String L2Mem := do
+/-- The request's lanes performed here: the request machine's next perform (`RmOp.perform`), its answer owed
+to the txn (none without lanes). -/
+private def performLanes (m : L2Mem) (id : Nat) : L2Mem :=
   let y := m.txns[id]!
-  if y.x.lanes.isEmpty then return { m with txns := m.txns.modify id ({ · with resp := #[] }) }
-  let some (slot, rid) := m.keys.get? y.x.key | throw s!"request {repr y.x.key} is not in flight"
-  -- Its lanes to the request machine together (`Flat.deliverLanes`: one after another).
-  let (m, f) := m.takeFlat
-  let (flat, reads) ← f.deliverLanes slot rid y.x.lanes.toList
-  let m := { m with flat }
-  -- Forget the part once its last lane has performed.
-  let m := if (flat.find slot rid).isNone then { m with keys := m.keys.erase y.x.key } else m
-  let resp := if y.x.req.op.returns then
-      (y.x.lanes.zip reads.toArray).map fun (lane, read) => (lane, laneWords y.x.req read)
-    else #[]
-  return { m with txns := m.txns.modify id ({ · with resp }) }
+  if y.x.lanes.isEmpty then { m with txns := m.txns.modify id ({ · with resp := #[], answer := none }) } else
+  let n := m.performs
+  { m with ops := m.ops.push (.perform y.x.key y.x.lanes y.x.req), performs := n + 1,
+           performed := m.performed.push (n, id), txns := m.txns.modify id ({ · with answer := some n }) }
 
 /-- A far read at its copy slice: served there if every sector is present, held there if the
 missing ones are on their way from reads forwarded before it, else sent on over the partition link
 to the home slice. -/
-private def copyStage (m : L2Mem) (t id cs : Nat) : Except String L2Mem := do
+private def copyStage (m : L2Mem) (t id cs : Nat) : L2Mem := Id.run do
   let c := m.cfg
   let y := m.txns[id]!
   let n := popcount y.x.sectors
@@ -464,7 +425,7 @@ private def copyStage (m : L2Mem) (t id cs : Nat) : Except String L2Mem := do
                   counters := { m.counters with l2HitSectors := m.counters.l2HitSectors + n,
                                                 l2ReadSectors := m.counters.l2ReadSectors + n },
                   sliceSectors := m.sliceSectors.modify cs (· + n) }
-    m ← m.performLanes id
+    m := m.performLanes id
     return m.push sLast (.ret id)
   let (_, last, m') := m.take .farOut sLast y.x.bytes
   m := { m' with txns := m'.txns.modify id ({ · with forwarded := true }),
@@ -477,11 +438,11 @@ private def blocks (m : L2Mem) (x : LineReq) : Bool :=
   m.chanWaiting[channelOf m.cfg x.line]! ≥ m.cfg.dramQueue && x.req.op != .st &&
     (x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors) != 0 && !m.dramOf.contains (x.slice, x.line)
 
-private def sliceStage (m : L2Mem) (t id : Nat) (resumed : Bool := false) : Except String L2Mem := do
+private def sliceStage (m : L2Mem) (t id : Nat) (resumed : Bool := false) : L2Mem := Id.run do
   let c := m.cfg
   let y := m.txns[id]!
   if let some cs := y.x.copy then
-    if !y.forwarded then return ← m.copyStage t id cs
+    if !y.forwarded then return m.copyStage t id cs
   -- A channel's lines are its own slices' (as its controller owns them on the chip): with `dramQueue` reads waiting
   -- for it, a request for one of its lines that would queue another, and every later request for its lines, waits in
   -- order until the channel starts one (`resume`).
@@ -499,7 +460,7 @@ private def sliceStage (m : L2Mem) (t id : Nat) (resumed : Bool := false) : Exce
   let missing := if x.req.op == .ld then x.sectors ^^^ m.l2[x.slice]!.present x.line x.sectors else 0
   let (_, sLast, m) := m.take (.slice x.slice) t (cost - popcount missing * c.sectorBytes)
   let sLast := if missing == 0 then sLast else max sLast (({} : Port).take c.slice t cost).2.1
-  let mut m ← m.performLanes id
+  let mut m := m.performLanes id
   -- Sectors still arriving from DRAM.
   let (pmask, pready) := (m.l2Fill[x.slice]!.get? x.line).getD (0, 0)
   let (pmask, pready) := if pready ≤ t then (0, 0) else (pmask, pready)
@@ -598,36 +559,30 @@ private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
         m := { m with copyFill := if leaders ≤ 1 then m.copyFill.erase (cs, x.line)
                                   else m.copyFill.insert (cs, x.line) (coming, leaders - 1, #[]) }
         for w in waiting do m := m.push atCopy (.slice w)
+  -- Its words, while the request machine owes them, filled in as the quantum ends (`finish`).
+  if let some n := y.answer then m := { m with pending := m.pending.push (m.outbox.size, n) }
   return m.send answer y.sm (.answer x.txn y.resp)
 
 /-- Channel `ch`'s held requests go on in order while the first would not queue on it full. -/
-private def resume (m : L2Mem) (t ch : Nat) : Except String L2Mem := do
+private def resume (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
   let mut m := m
   for _ in [0:m.held[ch]!.toArray.size] do
     let some (id, rest) := m.held[ch]!.dequeue? | break
     if m.blocks m.txns[id]!.x then break
-    m ← { m with held := m.held.set! ch rest }.sliceStage t id true
+    m := { m with held := m.held.set! ch rest }.sliceStage t id true
   return m
 
-private def step (m : L2Mem) (t : Nat) : L2Ev → Except String L2Mem
-  | .enter sm x => pure (m.enterStage t sm x)
+private def step (m : L2Mem) (t : Nat) : L2Ev → L2Mem
+  | .enter sm x => m.enterStage t sm x
   | .slice id => m.sliceStage t id
-  | .atom id => pure (m.atomStage t id)
-  | .filled s line ready => pure (m.filledStage s line ready)
-  | .ret id => pure (m.retStage t id)
-  | .chan ch => pure (m.chanStage t ch)
+  | .atom id => m.atomStage t id
+  | .filled s line ready => m.filledStage s line ready
+  | .ret id => m.retStage t id
+  | .chan ch => m.chanStage t ch
   | .wake ch => m.resume t ch
 
-/-- Phase B's first part: the SMs' records of the quantum replayed on the request machine, in stamp order. -/
-def replayLogs (m : L2Mem) (logs : Array (Stamped Log)) : Except String L2Mem := do
-  let mut m := m
-  for e in logs.qsort (·.before ·) do m ← m.replay e.body
-  return m
-
-/-- Phase B's second part, after `replayLogs`: take the SMs' messages, run the events before `stop`. The
-messages for the SMs, stamped with their arrival. -/
-def runMsgs (m : L2Mem) (msgs : Array (Stamped Msg)) (stop : Nat) :
-    Except String (L2Mem × Array (Stamped Msg)) := do
+/-- Phase B's timing, first: the SMs' messages of the quantum taken, in stamp order. -/
+def receive (m : L2Mem) (msgs : Array (Stamped Msg)) : Except String L2Mem := do
   let c := m.cfg
   let mut m := m
   for msg in msgs.qsort (·.before ·) do
@@ -639,22 +594,140 @@ def runMsgs (m : L2Mem) (msgs : Array (Stamped Msg)) (stop : Nat) :
       m := m.send (msg.stamp + if pair && c.pairBack > 0 then c.pairBack else c.dsmemBack) key.sm
         (.peerAnswer key resp pair)
     | .answer .. => throw "an answer sent to the L2"
-  -- Each event is taken once; the bound only guards a defect.
-  for _ in [0:1000000000] do
-    let some at_ := m.events.minKey? | break
-    if at_ ≥ stop then break
-    -- `m` itself the one without them, so the heap is not shared past the `break` (`SmMem.advance`).
-    let (h, m0) := takeField m (·.events) (fun x => { x with events := {} })
-    m := m0
-    let e := h.min!
-    m ← { m with events := h.dropMin }.step at_ e
-  return ({ m with outbox := #[] }, m.outbox)
+  return m
 
-/-- Phase B of the quantum ending at `stop`: replay the SMs' records, take their messages, run
-the events before `stop`. The messages for the SMs, stamped with their arrival. -/
-def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (stop : Nat) :
-    Except String (L2Mem × Array (Stamped Msg)) := do
-  (← m.replayLogs logs).runMsgs msgs stop
+/-- Then up to `budget` of its events before `stop`: whether none is left. -/
+def runSome (m : L2Mem) (stop budget : Nat) : L2Mem × Bool := Id.run do
+  let mut m := m
+  for _ in [0:budget] do
+    let some at_ := m.events.minKey? | return (m, true)
+    if at_ ≥ stop then return (m, true)
+    -- `m` itself the one without them, so the heap is not shared past the `return` (`SmMem.advance`).
+    let (h, m0) := takeField m (·.events) (fun x => { x with events := {} })
+    let e := h.min!
+    m := { m0 with events := h.dropMin }.step at_ e
+  return (m, m.events.minKey?.all (· ≥ stop))
+
+/-- The request machine's work made since it was last taken. -/
+def takeOps (m : L2Mem) : L2Mem × Array RmOp := ({ m with ops := #[] }, m.ops)
+
+/-- The quantum's end, the request machine having done its work: `answers` its answers to the quantum's
+performs, in order. Each answer sent gets its words, and each txn still on its way its own. The messages for
+the SMs, stamped with their arrival. -/
+def finish (m : L2Mem) (answers : Array (Array (Nat × Array UInt32))) : L2Mem × Array (Stamped Msg) :=
+  let at_ (n : Nat) := answers[n - m.base]!
+  let outbox := m.pending.foldl (init := m.outbox) fun o (i, n) => o.modify i fun s => match s.body with
+    | .answer txn _ => { s with body := .answer txn (at_ n) }
+    | _ => s
+  let txns := m.performed.foldl (init := m.txns) fun ts (n, id) => ts.modify id fun y =>
+    if y.answer == some n then { y with resp := at_ n, answer := none } else y
+  ({ m with outbox := #[], pending := #[], performed := #[], base := m.performs, txns }, outbox)
+
+end L2Mem
+
+namespace Rm
+
+@[inline] def takeFlat (m : Rm) : Rm × Flat := ({ m with flat := default }, m.flat)
+
+def init (global : Store) (checked := true) : Rm := { flat := Flat.init global #[] 0, checked }
+
+/-- CTA `cta` of `sm` starts with `bytes` of shared memory. -/
+def addCta (m : Rm) (sm cta bytes : Nat) (init : Array (Nat × UInt32) := #[]) : Rm :=
+  let (m, f) := m.takeFlat
+  let (flat, i) := f.addCta bytes init
+  { m with flat, ctas := m.ctas.insert (sm, cta) i }
+
+/-- The request machine's slot for `a`, made on its first request. -/
+private def slotOf (m : Rm) (a : Agent) : Rm × Nat :=
+  match m.slots.get? a with
+  | some s => (m, s)
+  | none =>
+    let (m, f) := m.takeFlat
+    let (flat, s) := f.addSlot
+    ({ m with flat, slots := m.slots.insert a s }, s)
+
+/-- The agent's own CTA, which its issuer names. -/
+private def ownCta : Agent → Nat × Nat
+  | .warp sm _ cta => (sm, cta)
+  | .async sm cta _ => (sm, cta)
+
+/-- Replay one record of an SM's phase A. Without the request machine's checks of shared-memory requests
+(`Config.checked`), such a request's issue is not replayed, nor any perform of a request not issued here. -/
+private def replay (m : Rm) (e : Log) : Except String Rm := do
+  match e with
+  | .issue key a cta r =>
+    if !m.checked && (r.space == .shared || r.space == .sharedCluster) then return m
+    let (m, slot) := m.slotOf a
+    let some own := m.ctas.get? (ownCta a) | throw s!"{repr a}: its CTA is unknown"
+    let some ci := m.ctas.get? cta | throw s!"{repr key}: CTA {cta} is unknown"
+    let (m, f) := m.takeFlat
+    let (flat, id) ← f.issue { slot, tid := slot * 32, cta := own } r (cta := ci)
+    return { m with flat, keys := m.keys.insert key (slot, id) }
+  | .perform key reads =>
+    let some (slot, id) := m.keys.get? key
+      | if m.checked then throw s!"request {repr key} is not in flight" else return m
+    let some (_, q) := m.flat.find slot id | throw s!"request {id} is not in flight"
+    let lanes := reads.toList.map (·.1)
+    let (m, f) := m.takeFlat
+    -- Shared-memory lanes: their SM performed them on its CTA's shared memory, which the SM holds (the
+    -- request machine keeps none); their checks and retirement here, the SM's bytes their reads
+    -- (`Flat.deliverShared_spec`), together (`Flat.deliverSharedLanes_eq`).
+    let m ← if q.req.space == .shared then do
+        pure { m with flat := ← f.deliverSharedLanes slot id lanes }
+      else do
+        let (flat, got) ← f.deliverLanes slot id lanes
+        for ((lane, read), read') in reads.toList.zip got do
+          if read' != read then
+            throw s!"{repr key} lane {lane}: the SM read {read}, the request machine {read'}"
+        pure { m with flat }
+    -- Forget the part once its last lane has performed.
+    return if (m.flat.find slot id).isNone then { m with keys := m.keys.erase key } else m
+  | .fence a =>
+    let (m, slot) := m.slotOf a
+    let (m, f) := m.takeFlat
+    return { m with flat := ← f.fence slot }
+
+/-- Lanes `lanes` of part `key` (`req`) performed (`Flat.deliverLanes`: one after another): their answers. -/
+def perform (m : Rm) (key : Key) (lanes : Array Nat) (req : Req) :
+    Except String (Rm × Array (Nat × Array UInt32)) := do
+  let some (slot, rid) := m.keys.get? key | throw s!"request {repr key} is not in flight"
+  let (m, f) := m.takeFlat
+  let (flat, reads) ← f.deliverLanes slot rid lanes.toList
+  -- Forget the part once its last lane has performed.
+  let m := { m with flat, keys := if (flat.find slot rid).isNone then m.keys.erase key else m.keys }
+  return (m, if req.op.returns then (lanes.zip reads.toArray).map fun (lane, read) => (lane, laneWords req read)
+    else #[])
+
+/-- `ops` done in order, each perform's answer after `answers`. -/
+def run (m : Rm) (ops : Array RmOp) (answers : Array (Array (Nat × Array UInt32))) :
+    Except String (Rm × Array (Array (Nat × Array UInt32))) := do
+  let mut m := m
+  let mut answers := answers
+  for op in ops do
+    match op with
+    | .replay logs => for e in logs.qsort (·.before ·) do m ← m.replay e.body
+    | .perform key lanes req =>
+      let (m', a) ← m.perform key lanes req
+      m := m'
+      answers := answers.push a
+  return (m, answers)
+
+end Rm
+
+namespace L2Mem
+
+/-- Phase B of the quantum ending at `stop`, in one thread: the SMs' records replayed on the request machine,
+their messages taken, the events before `stop` run, and the request machine's performs done in the order the
+events made them. The messages for the SMs, stamped with their arrival. -/
+def run (m : L2Mem) (rm : Rm) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (stop : Nat) :
+    Except String (L2Mem × Rm × Array (Stamped Msg)) := do
+  let (rm, _) ← rm.run #[.replay logs] #[]
+  -- Each event is taken once; the bound only guards a defect.
+  let (m, _) := (← m.receive msgs).runSome stop 1000000000
+  let (m, ops) := m.takeOps
+  let (rm, answers) ← rm.run ops #[]
+  let (m, out) := m.finish answers
+  return (m, rm, out)
 
 end L2Mem
 
