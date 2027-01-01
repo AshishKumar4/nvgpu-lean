@@ -409,8 +409,9 @@ structure Key where
 inductive Log where
   /-- `agent` issued request part `key`, its shared addresses naming CTA `cta` (`(sm, index)`). -/
   | issue (key : Key) (agent : Agent) (cta : Nat × Nat) (r : Req)
-  /-- Lane `lane` of `key` performed in phase A; its reads returned `read` there. -/
-  | perform (key : Key) (lane : Nat) (read : List UInt8)
+  /-- Lanes of `key` performed together in phase A, in order, each with the bytes its reads returned
+  there; a shared-memory lane's none (the request machine, which keeps no shared memory, checks its order only). -/
+  | perform (key : Key) (reads : Array (Nat × List UInt8))
   /-- A warp's fence passed. -/
   | fence (agent : Agent)
   deriving Inhabited
