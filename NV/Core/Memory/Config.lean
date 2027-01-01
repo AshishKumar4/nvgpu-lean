@@ -132,8 +132,8 @@ structure Config where
   dsmemOut : Nat
   dsmemBack : Nat
   /-- A CTA pair's tensor-core traffic with its peer, each way (`TensorParams.pairRoundTrip`); 0 takes
-  the network's (`dsmemOut`, `dsmemBack`). A launch without clusters of two sets them to 0, so its
-  quanta (`lookahead`) stay the network's. -/
+  the network's (`dsmemOut`, `dsmemBack`). A launch without clusters of two sets them to 0, and one without
+  clusters the network's too (`forLaunch`), so its quanta (`lookahead`) are the paths it uses. -/
   pairOut : Nat := 0
   pairBack : Nat := 0
   smemAtomInterval : Nat
@@ -269,11 +269,14 @@ def Config.ofParams (p : Params) (smemDemand : Nat) : Config :=
     tryWaitWake := p.sync.tryWaitWake.value }
 
 /-- A launch's timing: `ofParams` with its shared-memory demand, a CTA pair's own path (`pairOut`, `pairBack`) only
-where its clusters are pairs (a launch without them keeps the network's quanta). The engine's and a recording's
+where its clusters are pairs, and the SM-to-SM network (`dsmemOut`, `dsmemBack`) only where it has clusters: a
+launch of single-CTA clusters sends nothing over it (its `shared::cluster` accesses are its CTA's own, which its SM
+serves, `SmMem.clusterParts`), so its quanta (`lookahead`) are the L2's. The engine's and a recording's
 (`NV.Core.Tsim.retime`) one derivation. -/
 def Config.forLaunch (p : Params) (smemDemand clusterCtas : Nat) : Config :=
   let c := Config.ofParams p smemDemand
-  if clusterCtas == 2 then c else { c with pairOut := 0, pairBack := 0 }
+  let c := if clusterCtas == 2 then c else { c with pairOut := 0, pairBack := 0 }
+  if clusterCtas > 1 then c else { c with dsmemOut := 0, dsmemBack := 0 }
 
 /-- The slice in partition `q` that holds copies of far lines: lines spread over the partition's
 slices as over all slices. -/
@@ -361,10 +364,11 @@ def Counters.add (a b : Counters) : Counters where
   tensorPortMax := max a.tensorPortMax b.tensorPortMax
 
 /-- The fewest cycles between an SM sending anything off the SM (to the L2, or to a peer SM) and
-anything it causes reaching any SM: the longest quantum the two halves may run apart for. -/
+anything it causes reaching any SM: the longest quantum the two halves may run apart for. The paths a launch
+does not use (0, `forLaunch`) bound nothing. -/
 def Config.lookahead (c : Config) : Nat :=
-  ([c.out[0]!, c.out[1]!, c.back[0]!, c.back[1]!, c.dsmemOut, c.dsmemBack] ++
-    [c.pairOut, c.pairBack].filter (· > 0)).foldl min c.out[0]!
+  ([c.out[0]!, c.out[1]!, c.back[0]!, c.back[1]!] ++
+    [c.dsmemOut, c.dsmemBack, c.pairOut, c.pairBack].filter (· > 0)).foldl min c.out[0]!
 
 /-- Where local memory sits in the device address space, for the caches: above any real address. -/
 def localBase : Nat := 1 <<< 56
