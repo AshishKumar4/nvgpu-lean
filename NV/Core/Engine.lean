@@ -2360,7 +2360,7 @@ private def phaseBThreaded (mem : MemSys) (msgs : Array (Memory.Stamped Memory.M
       for i in [0:1000000000] do
         let w := start + i * leg
         if w ≥ stop then break
-        let (l2', batch) := (l2.window (min (w + leg) stop) true).exchange
+        let (l2', batch) := (l2.window (min (w + leg) stop) false).exchange
         l2 := l2'
         if !batch.isEmpty then ops.send (some batch)
       pure (.ok l2)
