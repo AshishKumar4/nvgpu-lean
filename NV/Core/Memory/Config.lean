@@ -363,13 +363,6 @@ def Counters.add (a b : Counters) : Counters where
   dsmemBytes := a.dsmemBytes + b.dsmemBytes
   tensorPortMax := max a.tensorPortMax b.tensorPortMax
 
-/-- The fewest cycles between an SM sending anything off the SM (to the L2, or to a peer SM) and
-anything it causes reaching any SM: the longest quantum the two halves may run apart for. The paths a launch
-does not use (0, `forLaunch`) bound nothing. -/
-def Config.lookahead (c : Config) : Nat :=
-  ([c.out[0]!, c.out[1]!, c.back[0]!, c.back[1]!] ++
-    [c.dsmemOut, c.dsmemBack, c.pairOut, c.pairBack].filter (· > 0)).foldl min c.out[0]!
-
 /-- The L2 side's processes (`L2Sys`): one per partition (`Config.partOf`: its slices, their atomic units, tags and
 fills, and the copy slices in it), the memory (`Config.memLp`: the DRAM channels, their queues, banks and refresh,
 `dramQueue`'s held reads and `codeDram`), and the crossbar (`Config.xbarLp`: the link between the partitions, the GPC
@@ -382,12 +375,20 @@ def Config.lps (c : Config) : Nat := c.partitions + 2
 def Config.partOf (c : Config) (slice : Nat) : Nat := slice * c.partitions / c.slices
 
 /-- The leg a message between the L2's processes takes, out of the latency of the path it cuts: the far link's
-legs' extra over the near ones' (`out`, `back`) and DRAM's (`dramExtra`), each path at least two legs, so a
-message and the one it causes fit (a read forwarded to the crossbar and on to its home slice; a read to the memory
-and its fill back). The processes run apart a leg at a time (`L2Sys.run`). -/
+legs' extra over the near ones' (`out`, `back`), DRAM's (`dramExtra`) and an answer's way back (`back`), each at
+least two legs, so a message and the one it causes fit (a read forwarded to the crossbar and on to its home slice;
+a read to the memory and its fill back). The processes run apart a leg at a time (`L2Sys.run`). -/
 def Config.leg (c : Config) : Nat :=
   let far := if c.partitions > 1 then min (c.out[1]! - c.out[0]!) (c.back[1]! - c.back[0]!) else c.dramExtra
-  min far c.dramExtra / 2
+  min (min far c.dramExtra) c.back[0]! / 2
+
+/-- The fewest cycles between an SM sending anything off the SM (to the L2, or to a peer SM) and
+anything it causes reaching any SM, where it is made: the longest quantum the two halves may run apart for. An
+answer is made by the crossbar a leg after its slice sends it (`Config.leg`), in the phase B of that quantum, so its
+way back bounds the quantum a leg less. The paths a launch does not use (0, `forLaunch`) bound nothing. -/
+def Config.lookahead (c : Config) : Nat :=
+  ([c.out[0]!, c.out[1]!, c.back[0]! - c.leg, c.back[1]! - c.leg] ++
+    [c.dsmemOut, c.dsmemBack, c.pairOut, c.pairBack].filter (· > 0)).foldl min c.out[0]!
 
 /-- Where local memory sits in the device address space, for the caches: above any real address. -/
 def localBase : Nat := 1 <<< 56

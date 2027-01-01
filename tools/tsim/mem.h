@@ -67,7 +67,7 @@ struct Config {
   u64 leg() const {
     auto sub = [](u64 a, u64 b) { return a > b ? a - b : 0; };
     u64 far = partitions > 1 ? std::min(sub(out[1], out[0]), sub(back[1], back[0])) : dramExtra;
-    return std::min(far, dramExtra) / 2;
+    return std::min(std::min(far, dramExtra), back[0]) / 2;
   }
 
   explicit Config(const Json& j) {
