@@ -2795,7 +2795,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     if began.isSome then
       records := logs.foldl (fun (sh, gl, ln) e => match e.body with
         | .issue _ _ _ r => if r.space == .shared || r.space == .sharedCluster then (sh + 1, gl, ln) else (sh, gl + 1, ln)
-        | .perform .. => (sh, gl, ln + 1)
+        | .perform _ reads => (sh, gl, ln + reads.size)
         | .fence _ => (sh, gl, ln)) records
     match mem0.replayLogs logs with
     | .error e => return ← abort ps e

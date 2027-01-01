@@ -387,6 +387,44 @@ def deliverLanesGo (slot id : Nat) (qs cand : List InFlight) (m : Flat) (q : InF
       | none => (deliverSeq (m'.withRetired slot id qs (done ++ [l])) slot id ls).map
           fun (m, bs) => (m, acc.reverse ++ b :: bs)
 
+/-- Shared-memory lanes `ls` of request `id` of issuer slot `slot`, performed by its SM, one after
+another (`deliverShared`). -/
+def deliverSharedSeq (m : Flat) (slot id : Nat) : List Nat → Except String Flat
+  | [] => .ok m
+  | l :: ls => match m.deliverShared slot id l with
+    | .error e => .error e
+    | .ok m' => deliverSharedSeq m' slot id ls
+
+/-- Whether `deliverSharedAt` accepts lane `lane` of `q`, none of `cand` (the requests before `q` that may
+hold one of its lanes back) holding it back. -/
+def sharedLaneOk (cand : List InFlight) (q : InFlight) (lane : Nat) : Bool :=
+  q.lanes.contains lane && (cand.findSome? (blocker · q lane)).isNone &&
+    match loc q.cta q.req lane with
+    | some l => l.space == .shared
+    | none => false
+
+/-- `deliverSharedLanes`' loop: `q` the request without the lanes `done`, whose queue was `qs`. -/
+def deliverSharedLanesGo (slot id : Nat) (qs cand : List InFlight) (m : Flat) (q : InFlight) (done : List Nat) :
+    List Nat → Except String Flat
+  | [] => .ok (m.withRetired slot id qs done)
+  | l :: ls =>
+    if sharedLaneOk cand q l then
+      match retireOne id l q with
+      | some q' => deliverSharedLanesGo slot id qs cand m q' (done ++ [l]) ls
+      | none => deliverSharedSeq (m.withRetired slot id qs (done ++ [l])) slot id ls
+    else deliverSharedSeq (m.withRetired slot id qs done) slot id (l :: ls)
+
+/-- `deliverSharedSeq` at once, as `deliverLanes` is `deliverSeq`: the request found once, the requests
+that may hold one of its lanes back picked once, and its issuer's queue rebuilt once at the end
+(`NV.Flat.deliverSharedLanes_eq`). The replay of an SM's shared-memory accesses, a request part's lanes
+together. -/
+def deliverSharedLanes (m : Flat) (slot id : Nat) (lanes : List Nat) : Except String Flat :=
+  match m.find slot id with
+  | none => deliverSharedSeq m slot id lanes
+  | some (i, q) =>
+    let qs := m.queue slot
+    deliverSharedLanesGo slot id qs ((qs.take i).filter (mayBlock lanes · q)) m q [] lanes
+
 /-! ### Lanes delivered without keeping the machine
 
 `deliverLanesGo` keeps `m` for the lane that would not perform (`deliverSeq` takes the rest from it), so

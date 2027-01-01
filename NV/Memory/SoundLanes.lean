@@ -286,4 +286,83 @@ theorem deliverLanes_eq (m : Flat) (slot id : Nat) (lanes : List Nat) :
     rw [deliverLanesGo_eq hs lanes m q [] [] (fun _ h => h) rfl hsz (retireLanes_nil id q), withRetired_nil]
     cases deliverSeq m slot id lanes <;> simp [Except.map]
 
+/-! ### Shared-memory lanes performed by their SM, together -/
+
+theorem withRetired_more (m : Flat) (slot id : Nat) (qs : List InFlight) (done : List Nat) (lane : Nat) :
+    { m.withRetired slot id qs done with
+        queues := (m.withRetired slot id qs done).queues.set! slot (qs.filterMap (retireLanes id (done ++ [lane]))) } =
+      m.withRetired slot id qs (done ++ [lane]) := by
+  have hne : (done ++ [lane]).isEmpty = false := by simp
+  unfold withRetired
+  rw [hne]
+  cases hd : done.isEmpty <;> simp [Array.set!_eq_setIfInBounds, Array.setIfInBounds_setIfInBounds]
+
+/-- A lane `sharedLaneOk` accepts is the request machine's `deliverShared` of it, from the machine after
+the lanes before it. -/
+theorem deliverShared_of_ok {m : Flat} {slot id i : Nat} {qs : List InFlight} {q q₀ : InFlight}
+    {done lanes : List Nat} {lane : Nat}
+    (hq : m.queue slot = qs) (hsz : slot < m.queues.size) (hs : Split qs id i q₀)
+    (hr : retireLanes id done q₀ = some q) (hlane : lane ∈ lanes)
+    (hok : sharedLaneOk ((qs.take i).filter (mayBlock lanes · q₀)) q lane = true) :
+    (m.withRetired slot id qs done).deliverShared slot id lane =
+      .ok (m.withRetired slot id qs (done ++ [lane])) := by
+  obtain ⟨hs', htake⟩ := split_retired hs hr
+  have hqr := withRetired_queue (id := id) (done := done) hq hsz
+  have hfind : (m.withRetired slot id qs done).find slot id = some (i, q) := by
+    apply find_of_split; rw [hqr]; exact hs'
+  obtain ⟨-, hreq, hcta⟩ := retireLanes_keeps hr
+  simp only [sharedLaneOk, Bool.and_eq_true] at hok
+  obtain ⟨⟨hcon, hb⟩, hsh⟩ := hok
+  have hb : ((qs.take i).filter (mayBlock lanes · q₀)).findSome? (blocker · q lane) = none :=
+    Option.isNone_iff_eq_none.1 hb
+  -- No request before `q` holds this lane back: those `mayBlock` keeps do not, by `hb`; the
+  -- others cannot.
+  have hnone : (qs.take i).findSome? (blocker · q lane) = none := by
+    rw [List.findSome?_eq_none_iff] at hb ⊢
+    intro p hp
+    by_cases hm : mayBlock lanes p q₀ = true
+    · exact hb p (List.mem_filter.2 ⟨hp, hm⟩)
+    · rw [blocker_congr hreq hcta]
+      exact blocker_none (by simpa using hm) hlane
+  obtain ⟨l, hl, hsp⟩ : ∃ l, loc q.cta q.req lane = some l ∧ l.space = .shared := by
+    cases h : loc q.cta q.req lane with
+    | none => simp [h] at hsh
+    | some l => exact ⟨l, rfl, by simpa [h] using hsh⟩
+  simp only [deliverShared, hfind, deliverSharedAt, hqr, htake, hcon, Bool.not_true, Bool.false_eq_true,
+    ↓reduceIte, hnone, hl, hsp, bne_self_eq_false]
+  rw [hs'.self, retire_filterMap, withRetired_more]
+
+/-- `deliverSharedLanes`' loop is `deliverSharedSeq` from the machine after the lanes it has retired. -/
+theorem deliverSharedLanesGo_eq {slot id i : Nat} {qs : List InFlight} {q₀ : InFlight} {lanes : List Nat}
+    (hs : Split qs id i q₀) :
+    ∀ (ls : List Nat) (m : Flat) (q : InFlight) (done : List Nat),
+      (∀ x ∈ ls, x ∈ lanes) → m.queue slot = qs → slot < m.queues.size → retireLanes id done q₀ = some q →
+      deliverSharedLanesGo slot id qs ((qs.take i).filter (mayBlock lanes · q₀)) m q done ls =
+        deliverSharedSeq (m.withRetired slot id qs done) slot id ls
+  | [], m, q, done, _, _, _, _ => by simp [deliverSharedLanesGo, deliverSharedSeq]
+  | l :: ls, m, q, done, hin, hq, hsz, hr => by
+    simp only [deliverSharedLanesGo]
+    split
+    · next hok =>
+      have hd := deliverShared_of_ok hq hsz hs hr (hin l (by simp)) hok
+      simp only [deliverSharedSeq, hd]
+      split
+      · next q' hr' =>
+        exact deliverSharedLanesGo_eq hs ls m q' (done ++ [l]) (fun x hx => hin x (by simp [hx])) hq hsz
+          (by rw [← retireLanes_append, hr]; exact hr')
+      · rfl
+    · rfl
+
+/-- `deliverSharedLanes` is `deliverSharedSeq`. -/
+theorem deliverSharedLanes_eq (m : Flat) (slot id : Nat) (lanes : List Nat) :
+    m.deliverSharedLanes slot id lanes = m.deliverSharedSeq slot id lanes := by
+  unfold deliverSharedLanes
+  split
+  · rfl
+  · next i q hf =>
+    have hs := split_of_find hf
+    have hsz : slot < m.queues.size := slot_lt (List.mem_of_getElem? hs.get)
+    dsimp only
+    rw [deliverSharedLanesGo_eq hs lanes m q [] (fun _ h => h) rfl hsz (retireLanes_nil id q), withRetired_nil]
+
 end NV.Flat

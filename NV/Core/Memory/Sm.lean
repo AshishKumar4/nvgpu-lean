@@ -512,6 +512,7 @@ private def performOn (m : SmMem) (t : Nat) (s : Store) (cta id : Nat) (key : Ke
   let mut m := m
   let mut s := s
   let mut out := #[]
+  let mut reads : Array (Nat × List UInt8) := #[]
   for lane in lanes do
     let some l := Flat.loc cta r lane | continue
     -- Writing, the store is handed over (its only reference), so it is written in place.
@@ -522,7 +523,7 @@ private def performOn (m : SmMem) (t : Nat) (s : Store) (cta id : Nat) (key : Ke
     else
       let (_, rd) ← Flat.perform r lane l s
       read := rd
-    m := m.record t (.perform key lane read)
+    reads := reads.push (lane, if r.space == .shared then [] else read)
     -- The race check's synchronization: an mbarrier arrive's release, an acquire read's acquire.
     if m.cfg.races && answer && r.space == .shared then
       if let some (a : UInt64) := r.addrs[lane]! then
@@ -534,6 +535,7 @@ private def performOn (m : SmMem) (t : Nat) (s : Store) (cta id : Nat) (key : Ke
     let ws := laneWords r read
     if answer then m := m.answerLane id lane ws
     out := out.push (lane, ws)
+  if !reads.isEmpty then m := m.record t (.perform key reads)
   return (m, s, out)
 
 /-- Perform lanes of a local request on the warp's lanes' stores, in issue order per thread

@@ -244,21 +244,25 @@ private def replay (m : L2Mem) (e : Log) : Except String L2Mem := do
     let (m, f) := m.takeFlat
     let (flat, id) ← f.issue { slot, tid := slot * 32, cta := own } r (cta := ci)
     return { m with flat, keys := m.keys.insert key (slot, id) }
-  | .perform key lane read =>
+  | .perform key reads =>
     let some (slot, id) := m.keys.get? key
       | if m.cfg.checked then throw s!"request {repr key} is not in flight" else return m
-    let some (i, q) := m.flat.find slot id | throw s!"request {id} is not in flight"
-    -- The part leaves its queue with its last lane (`Flat.retire`), and the key with it.
-    let m := if (q.lanes.erase lane).isEmpty then { m with keys := m.keys.erase key } else m
+    let some (_, q) := m.flat.find slot id | throw s!"request {id} is not in flight"
+    let lanes := reads.toList.map (·.1)
     let (m, f) := m.takeFlat
-    -- A shared-memory lane: its SM performed it on its CTA's shared memory, which the SM holds
-    -- (the request machine keeps none); its checks and retirement here, the SM's bytes its reads
-    -- (`Flat.deliverShared_spec`).
-    if q.req.space == .shared then return { m with flat := ← f.deliverSharedAt slot i q lane }
-    let (flat, read') ← f.deliverAt slot i q lane
-    if read' != read then
-      throw s!"{repr key} lane {lane}: the SM read {read}, the request machine {read'}"
-    return { m with flat }
+    -- Shared-memory lanes: their SM performed them on its CTA's shared memory, which the SM holds (the
+    -- request machine keeps none); their checks and retirement here, the SM's bytes their reads
+    -- (`Flat.deliverShared_spec`), together (`Flat.deliverSharedLanes_eq`).
+    let m ← if q.req.space == .shared then do
+        pure { m with flat := ← f.deliverSharedLanes slot id lanes }
+      else do
+        let (flat, got) ← f.deliverLanes slot id lanes
+        for ((lane, read), read') in reads.toList.zip got do
+          if read' != read then
+            throw s!"{repr key} lane {lane}: the SM read {read}, the request machine {read'}"
+        pure { m with flat }
+    -- Forget the part once its last lane has performed.
+    return if (m.flat.find slot id).isNone then { m with keys := m.keys.erase key } else m
   | .fence a =>
     let (m, slot) := m.slotOf a
     let (m, f) := m.takeFlat
