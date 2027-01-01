@@ -2339,31 +2339,30 @@ private def rmLoop (rm0 : Memory.Rm) (ops : Std.Channel.Sync (Option (Array Memo
     | .ok (rm', got') => rm := rm'; answers := got'
   return .ok (rm, answers)
 
-/-- Events the timing runs between handing the request machine its work. -/
-private def opsEvery : Nat := 256
-
-/-- `MemSys.endQuantumWith` with the request machine in its own thread beside the timing (`L2Mem.run` in two):
-the timing hands it the quantum's records, then its performs as it makes them (`L2Mem.takeOps`), and fills in
-their answers once it has done them all (`L2Mem.finish`). The same work in the same order, so the same machine,
-answers and error: an error the timing meets (`L2Mem.receive`) yields to the request machine's, which its work
-before came first. -/
+/-- `MemSys.endQuantumWith` in threads: the L2 side's processes each in a task of its own a leg at a time
+(`L2Sys.window`), and the request machine in a thread of its own beside them, handed the quantum's records, then
+each leg's performs (`L2Sys.exchange`), their answers filled in once it has done them all (`L2Sys.finish`). The
+same work in the same order, so the same machine, answers and error: an error the timing meets (`L2Sys.receive`)
+yields to the request machine's, which its work before came first. -/
 private def phaseBThreaded (mem : MemSys) (msgs : Array (Memory.Stamped Memory.Msg)) (logs : Array (Memory.Stamped Memory.Log)) (stop : Nat) :
     IO (Except String (MemSys × Array (Memory.Stamped Memory.Msg) × Nat)) := do
+  let start := mem.start
   let (l2, rm, mem) := mem.takeL2
   let ops : Std.Channel.Sync (Option (Array Memory.RmOp)) ← Std.Channel.Sync.new
   let worker ← IO.asTask (rmLoop rm ops) (prio := .dedicated)
   ops.send (some #[.replay logs])
-  let timed : Except String Memory.L2Mem ← match l2.receive msgs with
+  let timed : Except String Memory.L2Sys ← match l2.receive msgs with
     | .error e => pure (.error e)
     | .ok l2 => do
       let mut l2 := l2
-      -- Each pass runs `opsEvery` events; the bound only guards a defect.
-      for _ in [0:4000000000] do
-        let (l2', done) := l2.runSome stop opsEvery
-        let (l2', batch) := l2'.takeOps
+      let leg := l2.cfg.leg
+      -- Each pass is one leg of the quantum; the bound only guards a defect.
+      for i in [0:1000000000] do
+        let w := start + i * leg
+        if w ≥ stop then break
+        let (l2', batch) := (l2.window (min (w + leg) stop) true).exchange
         l2 := l2'
         if !batch.isEmpty then ops.send (some batch)
-        if done then break
       pure (.ok l2)
   ops.send none
   let w0 ← IO.monoNanosNow

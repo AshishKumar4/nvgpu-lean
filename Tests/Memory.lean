@@ -1,5 +1,6 @@
 import NV.Core.Memory
 import NV.Arch.H200
+import NV.Arch.Parts
 
 /-!
 `lake exe memory-tests`: the memory system on the H200 parameters, request by request. An idle
@@ -186,8 +187,8 @@ def tests : Except String T := do
   t := t.check "a slice serves a hit under misses" (missLines.length == 256 &&
     busy[256]!.at_ == idle[0]!.at_ && busy[0]!.at_ > busy[256]!.at_)
     s!"idle {idle[0]!.at_ - 9010}, behind the misses {busy[256]!.at_ - 9010}, first miss {busy[0]!.at_ - 9000}"
-  -- A full DRAM channel (`dramQueue`, here one read) holds the requests for its lines at the L2, an L2 hit behind its
-  -- misses too, while a hit on another channel's line goes on as on an idle L2.
+  -- A full DRAM channel (`dramQueue`, here one read) holds the reads for its lines at the memory, while a hit on its
+  -- lines, and on another channel's, goes on as on an idle L2.
   -- The hits' lines in SM 0's own partition, so their home slice serves them (no near copy answers first).
   let chan (l : Nat) : Nat := spread (l >>> cfg.chanShift) cfg.channels
   let nearSm0 (l : Nat) : Bool := spread l cfg.slices * cfg.partitions / cfg.slices == cfg.nearPartition[0]!
@@ -205,11 +206,15 @@ def tests : Except String T := do
                (9001, origin 1, req .global .ld [some (g other)] (hint := #[".cg"]))]
   let (_, idleQ) ← runAll mq hits
   let (mb, busyQ) ← runAll mq (fill ++ hits)
-  t := t.check "a full DRAM channel holds its own lines' requests, a hit too, and no other channel's"
-    (same.length == 64 && busyQ[64]!.at_ > idleQ[0]!.at_ && busyQ[65]!.at_ == idleQ[1]!.at_)
+  t := t.check "a full DRAM channel holds its own lines' reads, not a hit on its lines, nor another channel's"
+    (same.length == 64 && busyQ[64]!.at_ == idleQ[0]!.at_ && busyQ[65]!.at_ == idleQ[1]!.at_ &&
+      (busyQ.extract 0 64).all (·.at_ > idleQ[0]!.at_))
     (s!"{same.length} lines on channel {chan hot}; hit on it {busyQ[64]!.at_ - 9001} (idle {idleQ[0]!.at_ - 9001}), " ++
      s!"on another {busyQ[65]!.at_ - 9001} (idle {idleQ[1]!.at_ - 9001}); misses {busyQ[0]!.at_ - 9000} to " ++
      s!"{busyQ[63]!.at_ - 9000}, {mb.counters.dramReadBytes} DRAM bytes")
+  -- Every part's L2 processes run apart a leg of at least a cycle (`Config.leg`), so each leg makes progress.
+  let legs := NV.Arch.parts.map fun (n, q) => (n, (Config.forLaunch q 0 1).leg)
+  t := t.check "every part's L2 leg is at least a cycle" (legs.all (·.2 ≥ 1)) s!"{legs}"
   let remote := req .sharedCluster .ld [some (((1 : UInt64) <<< 24) + 64)]
   let (_, ds) ← runAll (synced fresh) [(100, origin, remote)]
   t := t.check "dsmem latency" (ds[0]!.at_ - 100 == mem.dsmemLatency.value) s!"{ds[0]!.at_ - 100}"

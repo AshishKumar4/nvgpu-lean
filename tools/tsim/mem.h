@@ -58,6 +58,18 @@ struct Config {
   std::vector<u64> nearPartition, out, back, gpcOf;
   Rate slice, xbar, gpcLink, tpcLink, xbarWrite, far, channel, atom, dsmem;
 
+  // Memory.Config.memLp, xbarLp, lps, partOf: the L2 side's processes (L2Sys).
+  u64 memLp() const { return partitions; }
+  u64 xbarLp() const { return partitions + 1; }
+  u64 lps() const { return partitions + 2; }
+  u64 partOf(u64 slice) const { return slice * partitions / slices; }
+  // Memory.Config.leg: a message's leg between the processes, out of the latency of the path it cuts.
+  u64 leg() const {
+    auto sub = [](u64 a, u64 b) { return a > b ? a - b : 0; };
+    u64 far = partitions > 1 ? std::min(sub(out[1], out[0]), sub(back[1], back[0])) : dramExtra;
+    return std::min(far, dramExtra) / 2;
+  }
+
   explicit Config(const Json& j) {
 #define F(x) x = j[#x].num()
     F(smsps); F(sectorBytes); F(lineBytes); F(banks); F(bankBytes); F(mioDepth); F(lsuInterval); F(addressInterval);

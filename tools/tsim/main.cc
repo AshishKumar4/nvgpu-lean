@@ -107,16 +107,16 @@ int main(int argc, char** argv) {
                   (unsigned long long)e.sms[k].lastExit);
         fprintf(stderr, "\n");
         // The DRAM channels' balance: the bytes the busiest moved against the mean.
-        if (e.l2 && !e.l2->chanBytes.empty()) {
+        if (e.l2 && !e.l2->mem().chanBytes.empty()) {
           unsigned long long mx = 0, sum = 0;
-          for (auto b : e.l2->chanBytes) { mx = std::max<unsigned long long>(mx, b); sum += b; }
+          for (auto b : e.l2->mem().chanBytes) { mx = std::max<unsigned long long>(mx, b); sum += b; }
           fprintf(stderr, "tsim: DRAM channels: busiest %llu bytes, mean %.0f (%.2fx)\n", mx,
-                  (double)sum / e.l2->chanBytes.size(), mx * (double)e.l2->chanBytes.size() / std::max<unsigned long long>(sum, 1));
+                  (double)sum / e.l2->mem().chanBytes.size(), mx * (double)e.l2->mem().chanBytes.size() / std::max<unsigned long long>(sum, 1));
         }
-        if (e.l2 && e.l2->reads)
+        if (e.l2 && e.l2->mem().reads)
           fprintf(stderr, "tsim: DRAM reads %llu, cycles each: queued %.0f, on the channel %.0f, bank %.0f, then %.0f\n",
-                  (unsigned long long)e.l2->reads, (double)e.l2->readQueued / e.l2->reads, (double)e.l2->readOnChan / e.l2->reads,
-                  (double)e.l2->readBank / e.l2->reads, (double)e.l2->readFixed / e.l2->reads);
+                  (unsigned long long)e.l2->mem().reads, (double)e.l2->mem().readQueued / e.l2->mem().reads, (double)e.l2->mem().readOnChan / e.l2->mem().reads,
+                  (double)e.l2->mem().readBank / e.l2->mem().reads, (double)e.l2->mem().readFixed / e.l2->mem().reads);
         // The issue mix: warp instructions by form (opcode and modifiers), the most issued first.
         std::map<std::string, unsigned long long> byForm;
         unsigned long long all = 0;

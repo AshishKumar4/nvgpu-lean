@@ -370,6 +370,25 @@ def Config.lookahead (c : Config) : Nat :=
   ([c.out[0]!, c.out[1]!, c.back[0]!, c.back[1]!] ++
     [c.dsmemOut, c.dsmemBack, c.pairOut, c.pairBack].filter (· > 0)).foldl min c.out[0]!
 
+/-- The L2 side's processes (`L2Sys`): one per partition (`Config.partOf`: its slices, their atomic units, tags and
+fills, and the copy slices in it), the memory (`Config.memLp`: the DRAM channels, their queues, banks and refresh,
+`dramQueue`'s held reads and `codeDram`), and the crossbar (`Config.xbarLp`: the link between the partitions, the GPC
+and TPC links, and the answers to the SMs). -/
+def Config.memLp (c : Config) : Nat := c.partitions
+def Config.xbarLp (c : Config) : Nat := c.partitions + 1
+def Config.lps (c : Config) : Nat := c.partitions + 2
+
+/-- The partition a slice is in. -/
+def Config.partOf (c : Config) (slice : Nat) : Nat := slice * c.partitions / c.slices
+
+/-- The leg a message between the L2's processes takes, out of the latency of the path it cuts: the far link's
+legs' extra over the near ones' (`out`, `back`) and DRAM's (`dramExtra`), each path at least two legs, so a
+message and the one it causes fit (a read forwarded to the crossbar and on to its home slice; a read to the memory
+and its fill back). The processes run apart a leg at a time (`L2Sys.run`). -/
+def Config.leg (c : Config) : Nat :=
+  let far := if c.partitions > 1 then min (c.out[1]! - c.out[0]!) (c.back[1]! - c.back[0]!) else c.dramExtra
+  min far c.dramExtra / 2
+
 /-- Where local memory sits in the device address space, for the caches: above any real address. -/
 def localBase : Nat := 1 <<< 56
 

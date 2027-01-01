@@ -365,7 +365,7 @@ class Engine {
   // The run.
   std::vector<Sm> sms;
   std::vector<SmMem> smem;
-  std::unique_ptr<L2Mem> l2;
+  std::unique_ptr<L2Sys> l2;
   std::vector<St> runs;
   u64 quantum = 1, memStart = 0;
 
@@ -504,7 +504,7 @@ class Engine {
     u64 all = (u64(1) << (cfg.lineBytes / cfg.sectorBytes)) - 1;
     for (u64 line = first; line < first + count; ++line) {
       u64 a, b;
-      l2->l2[spread(line, cfg.slices)].fill(line, all, false, a, b);
+      l2->tag(spread(line, cfg.slices)).fill(line, all, false, a, b);
     }
   }
 
@@ -1564,7 +1564,7 @@ class Engine {
         if (gpcStart[g] <= i && i < gpcStart[g] + gpcSize[g]) return g;
       return i;
     };
-    l2 = std::make_unique<L2Mem>(cfg, machine.l2);
+    l2 = std::make_unique<L2Sys>(cfg, machine.l2);
     smem.clear();
     for (u64 i = 0; i < nSms; ++i) {
       smem.emplace_back(cfg, i);
@@ -1777,7 +1777,7 @@ class Engine {
         constShared[i] = ccap == 0 ? 1000 : std::max<u64>(1000, dc * 1000000 / ccap);
       }
       // Phase B.
-      for (auto& a : l2->run(msgs, stop)) {
+      for (auto& a : l2->run(msgs, memStart, stop)) {
         if (a.stamp < stop) throw std::runtime_error("an L2 answer before the quantum's end");
         earliest[a.sm] = earliest[a.sm] ? std::min(*earliest[a.sm], a.stamp) : a.stamp;
         answers.push_back(std::move(a));
@@ -1845,7 +1845,7 @@ class Engine {
       for (auto& l : levels) l.fill = Port{};
       machine.code.push_back(std::move(levels));
     }
-    machine.l2 = l2->l2;
+    machine.l2 = l2->tags();
     machine.clock += c.startCycles + c.cycles + c.endCycles;
     if (firstLoad) machine.modules.insert(machine.modules.begin(), module);
     return c;

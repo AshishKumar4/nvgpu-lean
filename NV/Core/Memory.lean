@@ -75,7 +75,7 @@ open NV Memory
 structure MemSys where
   cfg : Config
   sms : Array SmMem
-  l2 : L2Mem
+  l2 : L2Sys
   /-- The L2 side's request machine, which holds global memory (`L2Mem`, `Rm`). -/
   rm : Rm
   dir : Directory := {}
@@ -93,14 +93,14 @@ namespace MemSys
 /-- A memory system of `sms` SMs over `global`, its L2 holding `l2` from an earlier launch on the
 same machine. L1s start empty: a launch invalidates them. -/
 def init (c : Config) (sms : Nat) (global : Store) (l2 : Array Tags := #[]) : MemSys :=
-  { cfg := c, sms := (Array.range sms).map (SmMem.init c), l2 := L2Mem.init c l2, rm := Rm.init global c.checked,
+  { cfg := c, sms := (Array.range sms).map (SmMem.init c), l2 := L2Sys.init c l2, rm := Rm.init global c.checked,
     quantum := max 1 c.lookahead }
 
 /-- Global memory. -/
 def global (m : MemSys) : Store := m.rm.flat.global
 
 /-- What the L2 holds, for the next launch on the machine. -/
-def l2Tags (m : MemSys) : Array Tags := m.l2.l2
+def l2Tags (m : MemSys) : Array Tags := m.l2.tags
 
 /-- The last cycle the L2 side is busy with work already taken (`L2Mem.busyUntil`). -/
 def l2BusyUntil (m : MemSys) : Nat := m.l2.busyUntil
@@ -110,8 +110,7 @@ def l2BusyUntil (m : MemSys) : Nat := m.l2.busyUntil
 def loadCode (m : MemSys) (lines : List Nat) : MemSys :=
   let c := m.l2.cfg
   let all := (1 <<< (c.lineBytes / c.sectorBytes)) - 1
-  let l2 := lines.foldl (fun l2 line => l2.modify (spread line c.slices) fun t => (t.fill line all false).1) m.l2.l2
-  { m with l2 := { m.l2 with l2 } }
+  { m with l2 := lines.foldl (fun l2 line => l2.modifyTags (spread line c.slices) fun t => (t.fill line all false).1) m.l2 }
 
 /-- The shared memory of CTA `cta` on `sm`. -/
 def sharedOf (m : MemSys) (sm cta : Nat) : Store := m.sms[sm]!.shared[cta]!
@@ -309,7 +308,7 @@ def deliverAnswers (m : MemSys) (answers : Array (Stamped Msg)) : MemSys :=
   answers.foldl (fun m a => { m with sms := m.sms.modify a.sm (·.deliverIn a) }) m
 
 /-- The L2 side and its request machine, taken out (`takeField`), so each is updated in place. -/
-def takeL2 (m : MemSys) : L2Mem × Rm × MemSys :=
+def takeL2 (m : MemSys) : L2Sys × Rm × MemSys :=
   let (l2, m) := takeField m (·.l2) (fun x => { x with l2 := default })
   let (rm, m) := takeField m (·.rm) (fun x => { x with rm := default })
   (l2, rm, m)
@@ -317,7 +316,7 @@ def takeL2 (m : MemSys) : L2Mem × Rm × MemSys :=
 /-- Phase B's end at `stop`: the L2 side and its request machine put back, and their answers for the SMs, which
 reach them at `stop` or later (the SMs have run to `stop`: an answer stamped earlier would change their past, so
 the quantum would not be a valid lookahead). -/
-def endQuantumAt (m : MemSys) (l2 : L2Mem) (rm : Rm) (answers : Array (Stamped Msg)) (stop : Nat) :
+def endQuantumAt (m : MemSys) (l2 : L2Sys) (rm : Rm) (answers : Array (Stamped Msg)) (stop : Nat) :
     Except String (MemSys × Array (Stamped Msg)) := do
   for a in answers do
     if a.stamp < stop then
@@ -325,11 +324,12 @@ def endQuantumAt (m : MemSys) (l2 : L2Mem) (rm : Rm) (answers : Array (Stamped M
   return ({ m with l2, rm, start := stop }, answers)
 
 /-- Phase B at the quantum's end `stop`, on the SMs' messages and records taken out by their workers, in one
-thread (`L2Mem.run`): the L2 side runs to `stop`; its answers, for later quanta. -/
+thread (`L2Sys.run`): the L2 side runs from the quantum's start to `stop`; its answers, for later quanta. -/
 def endQuantumWith (m : MemSys) (msgs : Array (Stamped Msg)) (logs : Array (Stamped Log)) (stop : Nat) :
     Except String (MemSys × Array (Stamped Msg)) := do
+  let start := m.start
   let (l2, rm, m) := m.takeL2
-  let (l2, rm, answers) ← l2.run rm logs msgs stop
+  let (l2, rm, answers) ← l2.run rm logs msgs start stop
   m.endQuantumAt l2 rm answers stop
 
 /-- Phase B at the quantum's end `stop`: the L2 side takes every SM's messages and records in
