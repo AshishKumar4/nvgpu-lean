@@ -900,8 +900,8 @@ def exchange (s : L2Sys) : L2Sys × Array RmOp := Id.run do
   let before (a b : Nat × Nat × Nat) : Bool := a.1 < b.1 || (a.1 == b.1 && (a.2.1 < b.2.1 || (a.2.1 == b.2.1 && a.2.2 < b.2.2)))
   for (t, _, _, lp, e) in msgs.qsort (fun a b => before (a.1, a.2.1, a.2.2.1) (b.1, b.2.1, b.2.2.1)) do
     lps := lps.modify lp (·.deliver t e)
-  let work := work.qsort (fun a b => before (a.1, a.2.1, a.2.2.1) (b.1, b.2.1, b.2.2.1))
-  return ({ s with lps, order := s.order ++ work.map fun (_, i, k, _) => (i, k) }, work.map (·.2.2.2))
+  let sorted := work.qsort (fun a b => before (a.1, a.2.1, a.2.2.1) (b.1, b.2.1, b.2.2.1))
+  return ({ s with lps, order := s.order ++ sorted.map fun (_, i, k, _) => (i, k) }, sorted.map (·.2.2.2))
 
 /-- Phase B's end, the request machine having done the quantum's work: `answers` its answers to the quantum's
 performs, in order (`order`). Each answer sent gets its words; those still owed are kept. The messages for the SMs,
@@ -927,21 +927,21 @@ they made them. The messages for the SMs, stamped with their arrival. -/
 def run (s : L2Sys) (rm : Rm) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (start stop : Nat) :
     Except String (L2Sys × Rm × Array (Stamped Msg)) := do
   let (rm, _) ← rm.run #[.replay logs] #[]
-  let mut s ← s.receive msgs
+  let mut sys ← s.receive msgs
   let mut rm := rm
   let mut answers := #[]
-  let leg := s.cfg.leg
+  let leg := sys.cfg.leg
   -- Each pass is one leg of the quantum; the bound only guards a defect.
   for i in [0:1000000000] do
     let w := start + i * leg
     if w ≥ stop then break
-    let (s', ops) := (s.window (min (w + leg) stop) false).exchange
-    s := s'
+    let (sys', ops) := (sys.window (min (w + leg) stop) false).exchange
+    sys := sys'
     let (rm', answers') ← rm.run ops answers
     rm := rm'
     answers := answers'
-  let (s, out) := s.finish answers
-  return (s, rm, out)
+  let (sys, out) := sys.finish answers
+  return (sys, rm, out)
 
 end L2Sys
 
