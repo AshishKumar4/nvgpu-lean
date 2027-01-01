@@ -306,12 +306,17 @@ def takeOutSm (m : MemSys) (si : Nat) : MemSys × Array (Stamped Msg) × Array (
 def deliverAnswers (m : MemSys) (answers : Array (Stamped Msg)) : MemSys :=
   answers.foldl (fun m a => { m with sms := m.sms.modify a.sm (·.deliverIn a) }) m
 
-/-- Phase B at the quantum's end `stop`, on the SMs' messages and records taken out by their
-workers: the L2 side runs to `stop`; its answers, for later quanta. -/
-def endQuantumWith (m : MemSys) (msgs : Array (Stamped Msg)) (logs : Array (Stamped Log))
-    (stop : Nat) : Except String (MemSys × Array (Stamped Msg)) := do
+/-- Phase B's first part, on the SMs' records taken out by their workers: replayed on the request machine. -/
+def replayLogs (m : MemSys) (logs : Array (Stamped Log)) : Except String MemSys := do
   let (l2, m) := takeField m (·.l2) (fun x => { x with l2 := default })
-  let (l2, answers) ← l2.run logs msgs stop
+  return { m with l2 := ← l2.replayLogs logs }
+
+/-- Phase B at the quantum's end `stop`, after `replayLogs`, on the SMs' messages taken out by their
+workers: the L2 side runs to `stop`; its answers, for later quanta. -/
+def endQuantumWith (m : MemSys) (msgs : Array (Stamped Msg)) (stop : Nat) :
+    Except String (MemSys × Array (Stamped Msg)) := do
+  let (l2, m) := takeField m (·.l2) (fun x => { x with l2 := default })
+  let (l2, answers) ← l2.runMsgs msgs stop
   for a in answers do
     if a.stamp < stop then
       throw s!"an L2 answer stamped {a.stamp} for SM {a.sm}, before the quantum's end {stop}"
@@ -328,7 +333,7 @@ def endQuantum (m : MemSys) (stop : Nat) : Except String MemSys := do
     m := m'
     msgs := msgs ++ o
     logs := logs ++ l
-  let (m', answers) ← m.endQuantumWith msgs logs stop
+  let (m', answers) ← (← m.replayLogs logs).endQuantumWith msgs stop
   return m'.deliverAnswers answers
 
 /-- Run to cycle `t`: every quantum that ends by `t` in full (phase A, then phase B), then the SMs
