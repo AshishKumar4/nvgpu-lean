@@ -232,15 +232,6 @@ private def ownCta : Agent → Nat × Nat
   | .warp sm _ cta => (sm, cta)
   | .async sm cta _ => (sm, cta)
 
-/-- Deliver lane `lane` of part `key` to the request machine: the bytes its reads returned. -/
-private def deliver (m : L2Mem) (key : Key) (lane : Nat) : Except String (L2Mem × List UInt8) := do
-  let some (slot, id) := m.keys.get? key | throw s!"request {repr key} is not in flight"
-  let (m, f) := m.takeFlat
-  let (flat, read) ← f.deliver slot id lane
-  let m := { m with flat }
-  -- Forget the part once its last lane has performed.
-  return (if (flat.find slot id).isNone then { m with keys := m.keys.erase key } else m, read)
-
 /-- Replay one record of an SM's phase A. Without the request machine's checks of shared-memory requests
 (`Config.checked`), such a request's issue is not replayed, nor any perform of a request not issued here. -/
 private def replay (m : L2Mem) (e : Log) : Except String L2Mem := do
@@ -256,18 +247,18 @@ private def replay (m : L2Mem) (e : Log) : Except String L2Mem := do
   | .perform key lane read =>
     let some (slot, id) := m.keys.get? key
       | if m.cfg.checked then throw s!"request {repr key} is not in flight" else return m
+    let some (i, q) := m.flat.find slot id | throw s!"request {id} is not in flight"
+    -- The part leaves its queue with its last lane (`Flat.retire`), and the key with it.
+    let m := if (q.lanes.erase lane).isEmpty then { m with keys := m.keys.erase key } else m
+    let (m, f) := m.takeFlat
     -- A shared-memory lane: its SM performed it on its CTA's shared memory, which the SM holds
     -- (the request machine keeps none); its checks and retirement here, the SM's bytes its reads
     -- (`Flat.deliverShared_spec`).
-    if ((m.flat.find slot id).map (·.2.req.space == .shared)).getD false then
-      let (m, f) := m.takeFlat
-      let flat ← f.deliverShared slot id lane
-      let m := { m with flat }
-      return if (flat.find slot id).isNone then { m with keys := m.keys.erase key } else m
-    let (m, read') ← m.deliver key lane
+    if q.req.space == .shared then return { m with flat := ← f.deliverSharedAt slot i q lane }
+    let (flat, read') ← f.deliverAt slot i q lane
     if read' != read then
       throw s!"{repr key} lane {lane}: the SM read {read}, the request machine {read'}"
-    return m
+    return { m with flat }
   | .fence a =>
     let (m, slot) := m.slotOf a
     let (m, f) := m.takeFlat
@@ -623,13 +614,18 @@ private def step (m : L2Mem) (t : Nat) : L2Ev → Except String L2Mem
   | .chan ch => pure (m.chanStage t ch)
   | .wake ch => m.resume t ch
 
-/-- Phase B of the quantum ending at `stop`: replay the SMs' records, take their messages, run
-the events before `stop`. The messages for the SMs, stamped with their arrival. -/
-def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (stop : Nat) :
+/-- Phase B's first part: the SMs' records of the quantum replayed on the request machine, in stamp order. -/
+def replayLogs (m : L2Mem) (logs : Array (Stamped Log)) : Except String L2Mem := do
+  let mut m := m
+  for e in logs.qsort (·.before ·) do m ← m.replay e.body
+  return m
+
+/-- Phase B's second part, after `replayLogs`: take the SMs' messages, run the events before `stop`. The
+messages for the SMs, stamped with their arrival. -/
+def runMsgs (m : L2Mem) (msgs : Array (Stamped Msg)) (stop : Nat) :
     Except String (L2Mem × Array (Stamped Msg)) := do
   let c := m.cfg
   let mut m := m
-  for e in logs.qsort (·.before ·) do m ← m.replay e.body
   for msg in msgs.qsort (·.before ·) do
     match msg.body with
     | .line x => m := m.push msg.stamp (.enter msg.sm x)
@@ -649,6 +645,12 @@ def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (s
     let e := h.min!
     m ← { m with events := h.dropMin }.step at_ e
   return ({ m with outbox := #[] }, m.outbox)
+
+/-- Phase B of the quantum ending at `stop`: replay the SMs' records, take their messages, run
+the events before `stop`. The messages for the SMs, stamped with their arrival. -/
+def run (m : L2Mem) (logs : Array (Stamped Log)) (msgs : Array (Stamped Msg)) (stop : Nat) :
+    Except String (L2Mem × Array (Stamped Msg)) := do
+  (← m.replayLogs logs).runMsgs msgs stop
 
 end L2Mem
 

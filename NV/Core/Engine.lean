@@ -2576,21 +2576,25 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   -- When the last progress line was written (`Launch.progressMs`).
   let mut noted ← if l.progressMs > 0 then pool.clock else pure none
   -- With progress lines, where the wall time goes: the quanta, the master waiting on the workers'
-  -- phase A, and the master's phase B (the L2 side); the rest is the master's dispatch and merging.
+  -- phase A, and the master's phase B (the L2 side): its replay of the SMs' records on the request
+  -- machine (`replay`, with the records' count: their issues of shared-memory and of other requests,
+  -- and their lanes performed) and the rest; the rest of the wall time is the master's dispatch and merging.
   let began := noted
   let mut quanta := 0
   let mut waitA := 0
   let mut phaseB := 0
+  let mut replayNs := 0
+  let mut records : Nat × Nat × Nat := (0, 0, 0)
   -- (A function of them, not a closure over them: a closure would keep their values as they were.)
-  let wallSplit (now quanta waitA phaseB : Nat) : String := match began with
-    | some b => s!"; {quanta} quanta, {(now - b) / 1000000} ms: phase A {waitA / 1000000} ms, phase B {phaseB / 1000000} ms"
+  let wallSplit (now quanta waitA phaseB replayNs : Nat) (records : Nat × Nat × Nat) : String := match began with
+    | some b => s!"; {quanta} quanta, {(now - b) / 1000000} ms: phase A {waitA / 1000000} ms, phase B {phaseB / 1000000} ms (replay {replayNs / 1000000} ms of {records.1} shared and {records.2.1} other issues, {records.2.2} lanes)"
     | none => ""
   -- Each pass is one quantum; the bound only guards a defect.
   for _ in [0:4000000000] do
     if let some last := noted then
       if let some now := (← pool.clock) then
         if now ≥ last + l.progressMs * 1000000 then
-          pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done{wallSplit now quanta waitA phaseB}"
+          pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done{wallSplit now quanta waitA phaseB replayNs records}"
           noted := some now
     -- Dispatch breadth first: each CTA to the SM with the fewest resident CTAs, among equals the one
     -- whose TPC sibling (SM `i ^^^ 1`) has the fewest, then the lowest index, so a small grid gets an
@@ -2788,7 +2792,19 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     let mem0 := mem
     mem := default
     let b0 ← if began.isSome then pool.clock else pure none
-    match mem0.endQuantumWith msgs logs stop with
+    if began.isSome then
+      records := logs.foldl (fun (sh, gl, ln) e => match e.body with
+        | .issue _ _ _ r => if r.space == .shared || r.space == .sharedCluster then (sh + 1, gl, ln) else (sh, gl + 1, ln)
+        | .perform .. => (sh, gl, ln + 1)
+        | .fence _ => (sh, gl, ln)) records
+    match mem0.replayLogs logs with
+    | .error e => return ← abort ps e
+    | .ok m' => mem := m'
+    if let some b0 := b0 then
+      if let some r1 := (← pool.clock) then replayNs := replayNs + (r1 - b0)
+    let mem0 := mem
+    mem := default
+    match mem0.endQuantumWith msgs stop with
     | .error e => return ← abort ps e
     | .ok (m', answers) =>
       mem := m'
@@ -2815,7 +2831,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
           t := t + (e - t) / quantum * quantum
           mem := { mem with start := t }
   if began.isSome then
-    if let some now := (← pool.clock) then pool.say s!"nvgpu-lean: {k.name}: done at cycle {t}{wallSplit now quanta waitA phaseB}"
+    if let some now := (← pool.clock) then pool.say s!"nvgpu-lean: {k.name}: done at cycle {t}{wallSplit now quanta waitA phaseB replayNs records}"
   -- The workers hand back their SMs.
   let mut sms : Array Sm := Array.replicate nSms default
   let mut runs : Array St := #[]
