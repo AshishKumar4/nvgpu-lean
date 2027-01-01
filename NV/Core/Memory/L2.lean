@@ -883,24 +883,22 @@ def window (s : L2Sys) (stop : Nat) (par : Bool) : L2Sys := Id.run do
   return { s with lps := out }
 
 /-- The processes' messages to each other delivered, and their work for the request machine taken, both in
-(cycle, process, order) order: the work, its performs' names recorded (`order`). -/
+(cycle, process, order) order: the messages pushed process by process in the order each made them (a process's
+events at a cycle go in the order pushed, so this is that order: no sort), the work sorted; its performs' names
+recorded (`order`). -/
 def exchange (s : L2Sys) : L2Sys × Array RmOp := Id.run do
   let (lps, s) := takeField s (·.lps) (fun x => { x with lps := #[] })
   let mut lps := lps
-  let mut msgs : Array (Nat × Nat × Nat × Nat × L2Ev) := #[]
   let mut work : Array (Nat × Nat × Nat × RmOp) := #[]
   for i in [0:lps.size] do
     let (m, rest) := takeAt lps i default
     let (m, out, ops) := m.takeOut
     lps := rest.set! i m
-    for j in [0:out.size] do
-      let (lp, t, e) := out[j]!
-      msgs := msgs.push (t, i, j, lp, e)
+    for (lp, t, e) in out do lps := lps.modify lp (·.deliver t e)
     for (t, k, op) in ops do work := work.push (t, i, k, op)
-  let before (a b : Nat × Nat × Nat) : Bool := a.1 < b.1 || (a.1 == b.1 && (a.2.1 < b.2.1 || (a.2.1 == b.2.1 && a.2.2 < b.2.2)))
-  for (t, _, _, lp, e) in msgs.qsort (fun a b => before (a.1, a.2.1, a.2.2.1) (b.1, b.2.1, b.2.2.1)) do
-    lps := lps.modify lp (·.deliver t e)
-  let sorted := work.qsort (fun a b => before (a.1, a.2.1, a.2.2.1) (b.1, b.2.1, b.2.2.1))
+  let before (a b : Nat × Nat × Nat × RmOp) : Bool :=
+    a.1 < b.1 || (a.1 == b.1 && (a.2.1 < b.2.1 || (a.2.1 == b.2.1 && a.2.2.1 < b.2.2.1)))
+  let sorted := work.qsort before
   return ({ s with lps, order := s.order ++ sorted.map fun (_, i, k, _) => (i, k) }, sorted.map (·.2.2.2))
 
 /-- Phase B's end, the request machine having done the quantum's work: `answers` its answers to the quantum's

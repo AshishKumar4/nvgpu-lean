@@ -792,19 +792,14 @@ struct L2Sys {
     }
   }
 
-  // L2Sys.exchange: the processes' messages to each other, in (cycle, process, order) order.
+  // L2Sys.exchange: the processes' messages to each other, process by process in the order each made them (the
+  // heaps' cycle, then push order, makes that (cycle, process, order) order).
   void exchange() {
-    struct M { u64 t, src, idx, to; L2Ev e; };
-    std::vector<M> all;
     for (u64 i = 0; i < lps.size(); ++i) {
-      auto& out = lps[i].outgoing;
-      for (u64 j = 0; j < out.size(); ++j) all.push_back({std::get<1>(out[j]), i, j, std::get<0>(out[j]), std::move(std::get<2>(out[j]))});
-      out.clear();
+      std::vector<std::tuple<u64, u64, L2Ev>> out;
+      out.swap(lps[i].outgoing);
+      for (auto& [to, t, e] : out) lps[to].push(t, std::move(e));
     }
-    std::sort(all.begin(), all.end(), [](const M& a, const M& b) {
-      return a.t < b.t || (a.t == b.t && (a.src < b.src || (a.src == b.src && a.idx < b.idx)));
-    });
-    for (auto& m : all) lps[m.to].push(m.t, std::move(m.e));
   }
 
   // L2Sys.run: phase B of the quantum [start, stop): the processes a leg at a time. The messages for the SMs.
