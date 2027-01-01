@@ -564,7 +564,8 @@ private def retStage (m : L2Mem) (t id : Nat) : L2Mem := Id.run do
 /-- Channel `ch`'s held requests go on in order while the first would not queue on it full. -/
 private def resume (m : L2Mem) (t ch : Nat) : L2Mem := Id.run do
   let mut m := m
-  for _ in [0:m.held[ch]!.toArray.size] do
+  -- Each held request goes on once (`sliceStage` holds no resumed one again); the bound only guards a defect.
+  for _ in [0:1000000000] do
     let some (id, rest) := m.held[ch]!.dequeue? | break
     if m.blocks m.txns[id]!.x then break
     m := { m with held := m.held.set! ch rest }.sliceStage t id true
