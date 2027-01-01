@@ -25,7 +25,7 @@ samples over the run (`ci/rows/speed.sh`'s kernel; inclusive shares, so nested f
 | of which the shared-memory bank stage (`SmMem.bankStage`) | 22% |
 | of which performing shared accesses on the store (`SmMem.performShared`, `Flat.perform`) | 19% |
 | the L2's quantum (`L2Mem.run`) | 28% |
-| of which replaying the SMs' accesses on the request machine (`L2Mem.replay`, `Flat.deliverAt`) | 16% |
+| of which replaying the SMs' accesses on the request machine (`Rm.replay`, `Flat.deliverAt`) | 16% |
 | of which the L2's own requests (`L2Mem.performLanes`, `Flat.deliverLanes`) | 8% |
 | warpgroup MMAs (`Wgmma.Share.plan`, `Datapath.dot`) | 11% |
 | the async units (`AsyncUnit.progress`, `deliver`, `send`) | 9% |

@@ -76,6 +76,8 @@ structure MemSys where
   cfg : Config
   sms : Array SmMem
   l2 : L2Mem
+  /-- The L2 side's request machine, which holds global memory (`L2Mem`, `Rm`). -/
+  rm : Rm
   dir : Directory := {}
   /-- Cycles per quantum, and the cycle the current quantum began. -/
   quantum : Nat
@@ -91,11 +93,11 @@ namespace MemSys
 /-- A memory system of `sms` SMs over `global`, its L2 holding `l2` from an earlier launch on the
 same machine. L1s start empty: a launch invalidates them. -/
 def init (c : Config) (sms : Nat) (global : Store) (l2 : Array Tags := #[]) : MemSys :=
-  { cfg := c, sms := (Array.range sms).map (SmMem.init c), l2 := L2Mem.init c global l2,
+  { cfg := c, sms := (Array.range sms).map (SmMem.init c), l2 := L2Mem.init c l2, rm := Rm.init global c.checked,
     quantum := max 1 c.lookahead }
 
 /-- Global memory. -/
-def global (m : MemSys) : Store := m.l2.flat.global
+def global (m : MemSys) : Store := m.rm.flat.global
 
 /-- What the L2 holds, for the next launch on the machine. -/
 def l2Tags (m : MemSys) : Array Tags := m.l2.l2
@@ -119,14 +121,14 @@ def counters (m : MemSys) : Counters := m.sms.foldl (fun k s => k.add s.counters
 /-- CTA `cta` starts on `sm` as rank `rank` of cluster `cluster`, with `bytes` of shared memory. -/
 def addCta (m : MemSys) (sm cta cluster rank bytes : Nat) (init : Array (Nat × UInt32) := #[])
     (reserved := 0) : MemSys :=
-  { m with sms := m.sms.modify sm (·.addCta cta bytes init reserved), l2 := m.l2.addCta sm cta bytes init,
+  { m with sms := m.sms.modify sm (·.addCta cta bytes init reserved), rm := m.rm.addCta sm cta bytes init,
            dir := m.dir.add cluster rank sm cta }
 
 /-- The L2 side's and the directory's part of `addCta`, for a CTA an SM placed on its own copy of
 the memory system during a quantum. -/
 def addCtaL2 (m : MemSys) (sm cta cluster rank bytes : Nat) (init : Array (Nat × UInt32) := #[]) :
     MemSys :=
-  { m with l2 := m.l2.addCta sm cta bytes init, dir := m.dir.add cluster rank sm cta }
+  { m with rm := m.rm.addCta sm cta bytes init, dir := m.dir.add cluster rank sm cta }
 
 /-- Warp `slot` of CTA `cta` starts on `sm`, each lane with `bytes` of local memory. -/
 def addWarp (m : MemSys) (sm cta slot bytes : Nat) : MemSys :=
@@ -291,12 +293,12 @@ the quantum begins, the directory and the quantum's start. The L2 side is the ma
 empty one stands in, so the worker shares none of it). -/
 def forWorker (m : MemSys) (ids : Array Nat) : MemSys :=
   { m with sms := ids.foldl (fun a i => a.set! i m.sms[i]!) (Array.replicate m.sms.size default),
-           l2 := { (default : L2Mem) with flat := { (default : Flat) with global := m.global } } }
+           l2 := default, rm := { (default : Rm) with flat := { (default : Flat) with global := m.global } } }
 
 /-- A worker's memory system at a quantum's start: global memory as it begins, the directory, and
 the quantum's start. -/
 def atQuantum (m : MemSys) (global : Store) (dir : Directory) (start : Nat) : MemSys :=
-  { m with l2 := { m.l2 with flat := { m.l2.flat with global } }, dir, start }
+  { m with rm := { m.rm with flat := { m.rm.flat with global } }, dir, start }
 
 /-- SM `si`'s messages and records for the L2 side, taken out of it. -/
 def takeOutSm (m : MemSys) (si : Nat) : MemSys × Array (Stamped Msg) × Array (Stamped Log) :=
@@ -306,21 +308,29 @@ def takeOutSm (m : MemSys) (si : Nat) : MemSys × Array (Stamped Msg) × Array (
 def deliverAnswers (m : MemSys) (answers : Array (Stamped Msg)) : MemSys :=
   answers.foldl (fun m a => { m with sms := m.sms.modify a.sm (·.deliverIn a) }) m
 
-/-- Phase B's first part, on the SMs' records taken out by their workers: replayed on the request machine. -/
-def replayLogs (m : MemSys) (logs : Array (Stamped Log)) : Except String MemSys := do
+/-- The L2 side and its request machine, taken out (`takeField`), so each is updated in place. -/
+def takeL2 (m : MemSys) : L2Mem × Rm × MemSys :=
   let (l2, m) := takeField m (·.l2) (fun x => { x with l2 := default })
-  return { m with l2 := ← l2.replayLogs logs }
+  let (rm, m) := takeField m (·.rm) (fun x => { x with rm := default })
+  (l2, rm, m)
 
-/-- Phase B at the quantum's end `stop`, after `replayLogs`, on the SMs' messages taken out by their
-workers: the L2 side runs to `stop`; its answers, for later quanta. -/
-def endQuantumWith (m : MemSys) (msgs : Array (Stamped Msg)) (stop : Nat) :
+/-- Phase B's end at `stop`: the L2 side and its request machine put back, and their answers for the SMs, which
+reach them at `stop` or later (the SMs have run to `stop`: an answer stamped earlier would change their past, so
+the quantum would not be a valid lookahead). -/
+def endQuantumAt (m : MemSys) (l2 : L2Mem) (rm : Rm) (answers : Array (Stamped Msg)) (stop : Nat) :
     Except String (MemSys × Array (Stamped Msg)) := do
-  let (l2, m) := takeField m (·.l2) (fun x => { x with l2 := default })
-  let (l2, answers) ← l2.runMsgs msgs stop
   for a in answers do
     if a.stamp < stop then
       throw s!"an L2 answer stamped {a.stamp} for SM {a.sm}, before the quantum's end {stop}"
-  return ({ m with l2, start := stop }, answers)
+  return ({ m with l2, rm, start := stop }, answers)
+
+/-- Phase B at the quantum's end `stop`, on the SMs' messages and records taken out by their workers, in one
+thread (`L2Mem.run`): the L2 side runs to `stop`; its answers, for later quanta. -/
+def endQuantumWith (m : MemSys) (msgs : Array (Stamped Msg)) (logs : Array (Stamped Log)) (stop : Nat) :
+    Except String (MemSys × Array (Stamped Msg)) := do
+  let (l2, rm, m) := m.takeL2
+  let (l2, rm, answers) ← l2.run rm logs msgs stop
+  m.endQuantumAt l2 rm answers stop
 
 /-- Phase B at the quantum's end `stop`: the L2 side takes every SM's messages and records in
 stamp order, runs to `stop`, and its answers go to the SMs for later quanta. -/
@@ -333,7 +343,7 @@ def endQuantum (m : MemSys) (stop : Nat) : Except String MemSys := do
     m := m'
     msgs := msgs ++ o
     logs := logs ++ l
-  let (m', answers) ← (← m.replayLogs logs).endQuantumWith msgs stop
+  let (m', answers) ← m.endQuantumWith msgs logs stop
   return m'.deliverAnswers answers
 
 /-- Run to cycle `t`: every quantum that ends by `t` in full (phase A, then phase B), then the SMs
@@ -359,16 +369,8 @@ def advance (m : MemSys) (t : Nat) : Except String (MemSys × Array Delivery) :=
       m := m'
       msgs := msgs ++ o
       logs := logs ++ l
-    let (l2, m0) := takeField m (·.l2) (fun x => { x with l2 := default })
-    m := m0
-    let (l2, answers) ← l2.run logs msgs stop
-    m := { m with l2, start := stop }
-    -- The SMs have run to `stop`; an answer stamped earlier would change their past, so the
-    -- quantum would not be a valid lookahead.
-    for a in answers do
-      if a.stamp < stop then
-        throw s!"an L2 answer stamped {a.stamp} for SM {a.sm}, before the quantum's end {stop}"
-      m := { m with sms := m.sms.modify a.sm (·.deliverIn a) }
+    let (m', answers) ← m.endQuantumWith msgs logs stop
+    m := m'.deliverAnswers answers
   let (m', ds) ← m.runSms t
   return (m', m'.globalIds (out ++ ds))
 
@@ -416,15 +418,15 @@ private def performOne (m : MemSys) (sm cta slot : Nat) (r : Req) : Except Strin
   match r.space with
   | .global =>
     if m.logGlobal && r.op.writes then m := { m with globalLog := m.globalLog.push (cta, r) }
-    let (g0, m0) := takeField m (·.l2.flat.global)
-      (fun m => { m with l2 := { m.l2 with flat := { m.l2.flat with global := default } } })
+    let (g0, m0) := takeField m (·.rm.flat.global)
+      (fun m => { m with rm := { m.rm with flat := { m.rm.flat with global := default } } })
     m := m0
     let mut g := g0
     for lane in lanes do
       let some l := Flat.loc cta r lane | continue
       let (g', ws) ← performLane g r lane l
       g := g'; out := put out lane ws
-    m := { m with l2 := { m.l2 with flat := { m.l2.flat with global := g } } }
+    m := { m with rm := { m.rm with flat := { m.rm.flat with global := g } } }
   | .shared =>
     let (st0, m0) := takeField m (·.sms[sm]!.shared[cta]!)
       (fun m => { m with sms := m.sms.modify sm fun x => { x with shared := x.shared.set! cta default } })
