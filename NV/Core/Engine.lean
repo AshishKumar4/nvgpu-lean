@@ -2265,7 +2265,7 @@ private structure Pool (m : Type → Type) (σ : Type) where
   say : String → m Unit
   /-- Phase B at the quantum's end: the L2 side's timing and its request machine on the SMs' messages and
   records (`MemSys.endQuantumWith`), the one beside the other where there are threads. -/
-  phaseB : MemSys → Array (Stamped Msg) → Array (Stamped Log) → Nat → m (Except String (MemSys × Array (Stamped Msg)))
+  phaseB : MemSys → Array (Memory.Stamped Memory.Msg) → Array (Memory.Stamped Memory.Log) → Nat → m (Except String (MemSys × Array (Memory.Stamped Memory.Msg)))
 
 private def inlinePool : Pool Id (Kit × Array Worker) where
   clock := none
@@ -2320,10 +2320,10 @@ private def workerLoop (kit : Kit) (w0 : Worker) (box : Box) (wake0 : IO.Promise
 
 /-- The request machine's thread for a quantum: the work the timing hands it (`RmOp`), batch by batch in order
 until `none`; the machine after it and the answers of its performs, or the first error. -/
-private def rmLoop (rm0 : Rm) (ops : Std.Channel.Sync (Option (Array RmOp))) :
-    IO (Except String (Rm × Array (Array (Nat × Array UInt32)))) := do
+private def rmLoop (rm0 : Memory.Rm) (ops : Std.Channel.Sync (Option (Array Memory.RmOp))) :
+    IO (Except String (Memory.Rm × Array (Array (Nat × Array UInt32)))) := do
   let mut rm := rm0
-  let mut answers := #[]
+  let mut answers : Array (Array (Nat × Array UInt32)) := #[]
   -- Each pass is one batch; the bound only guards a defect.
   for _ in [0:4000000000] do
     let some batch ← ops.recv | break
@@ -2345,13 +2345,13 @@ the timing hands it the quantum's records, then its performs as it makes them (`
 their answers once it has done them all (`L2Mem.finish`). The same work in the same order, so the same machine,
 answers and error: an error the timing meets (`L2Mem.receive`) yields to the request machine's, which its work
 before came first. -/
-private def phaseBThreaded (mem : MemSys) (msgs : Array (Stamped Msg)) (logs : Array (Stamped Log)) (stop : Nat) :
-    IO (Except String (MemSys × Array (Stamped Msg))) := do
+private def phaseBThreaded (mem : MemSys) (msgs : Array (Memory.Stamped Memory.Msg)) (logs : Array (Memory.Stamped Memory.Log)) (stop : Nat) :
+    IO (Except String (MemSys × Array (Memory.Stamped Memory.Msg))) := do
   let (l2, rm, mem) := mem.takeL2
-  let ops : Std.Channel.Sync (Option (Array RmOp)) ← Std.Channel.Sync.new
+  let ops : Std.Channel.Sync (Option (Array Memory.RmOp)) ← Std.Channel.Sync.new
   let worker ← IO.asTask (rmLoop rm ops) (prio := .dedicated)
   ops.send (some #[.replay logs])
-  let timed : Except String L2Mem ← match l2.receive msgs with
+  let timed : Except String Memory.L2Mem ← match l2.receive msgs with
     | .error e => pure (.error e)
     | .ok l2 => do
       let mut l2 := l2
