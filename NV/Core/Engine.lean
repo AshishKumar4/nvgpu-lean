@@ -2264,13 +2264,15 @@ private structure Pool (m : Type → Type) (σ : Type) where
   /-- A line to standard error. -/
   say : String → m Unit
   /-- Phase B at the quantum's end: the L2 side's timing and its request machine on the SMs' messages and
-  records (`MemSys.endQuantumWith`), the one beside the other where there are threads. -/
-  phaseB : MemSys → Array (Memory.Stamped Memory.Msg) → Array (Memory.Stamped Memory.Log) → Nat → m (Except String (MemSys × Array (Memory.Stamped Memory.Msg)))
+  records (`MemSys.endQuantumWith`), the one beside the other where there are threads; with them, the
+  nanoseconds the timing, done, waited for the request machine. -/
+  phaseB : MemSys → Array (Memory.Stamped Memory.Msg) → Array (Memory.Stamped Memory.Log) → Nat →
+    m (Except String (MemSys × Array (Memory.Stamped Memory.Msg) × Nat))
 
 private def inlinePool : Pool Id (Kit × Array Worker) where
   clock := none
   say _ := ()
-  phaseB mem msgs logs stop := mem.endQuantumWith msgs logs stop
+  phaseB mem msgs logs stop := (mem.endQuantumWith msgs logs stop).map fun (m, a) => (m, a, 0)
   start kit ws := (kit, ws)
   round := fun (kit, ws) cmds => Id.run do
     let mut ws := ws
@@ -2346,7 +2348,7 @@ their answers once it has done them all (`L2Mem.finish`). The same work in the s
 answers and error: an error the timing meets (`L2Mem.receive`) yields to the request machine's, which its work
 before came first. -/
 private def phaseBThreaded (mem : MemSys) (msgs : Array (Memory.Stamped Memory.Msg)) (logs : Array (Memory.Stamped Memory.Log)) (stop : Nat) :
-    IO (Except String (MemSys × Array (Memory.Stamped Memory.Msg))) := do
+    IO (Except String (MemSys × Array (Memory.Stamped Memory.Msg) × Nat)) := do
   let (l2, rm, mem) := mem.takeL2
   let ops : Std.Channel.Sync (Option (Array Memory.RmOp)) ← Std.Channel.Sync.new
   let worker ← IO.asTask (rmLoop rm ops) (prio := .dedicated)
@@ -2364,7 +2366,10 @@ private def phaseBThreaded (mem : MemSys) (msgs : Array (Memory.Stamped Memory.M
         if done then break
       pure (.ok l2)
   ops.send none
-  match ← IO.wait worker with
+  let w0 ← IO.monoNanosNow
+  let done ← IO.wait worker
+  let waited := (← IO.monoNanosNow) - w0
+  match done with
   | .error e => return .error s!"the request machine's thread failed: {e}"
   | .ok (.error e) => return .error e
   | .ok (.ok (rm, answers)) =>
@@ -2372,7 +2377,7 @@ private def phaseBThreaded (mem : MemSys) (msgs : Array (Memory.Stamped Memory.M
     | .error e => return .error e
     | .ok l2 =>
       let (l2, out) := l2.finish answers
-      return mem.endQuantumAt l2 rm out stop
+      return (mem.endQuantumAt l2 rm out stop).map fun (m, a) => (m, a, waited)
 
 private def threadPool : Pool IO (Array Handle) where
   clock := do return some (← IO.monoNanosNow)
@@ -2406,7 +2411,7 @@ handed to another thread, so nothing is marked shared and every reference count 
 private def ioInlinePool : Pool IO (Kit × Array Worker) where
   clock := do return some (← IO.monoNanosNow)
   say s := IO.eprintln s
-  phaseB mem msgs logs stop := pure (mem.endQuantumWith msgs logs stop)
+  phaseB mem msgs logs stop := pure ((mem.endQuantumWith msgs logs stop).map fun (m, a) => (m, a, 0))
   start kit ws := pure (kit, ws)
   round st cmds := pure (inlinePool.round st cmds)
 
@@ -2609,16 +2614,17 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let mut quanta := 0
   let mut waitA := 0
   let mut phaseB := 0
+  let mut waitRm := 0
   -- (A function of them, not a closure over them: a closure would keep their values as they were.)
-  let wallSplit (now quanta waitA phaseB : Nat) : String := match began with
-    | some b => s!"; {quanta} quanta, {(now - b) / 1000000} ms: phase A {waitA / 1000000} ms, phase B {phaseB / 1000000} ms"
+  let wallSplit (now quanta waitA phaseB waitRm : Nat) : String := match began with
+    | some b => s!"; {quanta} quanta, {(now - b) / 1000000} ms: phase A {waitA / 1000000} ms, phase B {phaseB / 1000000} ms (its timing then waiting on the request machine {waitRm / 1000000} ms)"
     | none => ""
   -- Each pass is one quantum; the bound only guards a defect.
   for _ in [0:4000000000] do
     if let some last := noted then
       if let some now := (← pool.clock) then
         if now ≥ last + l.progressMs * 1000000 then
-          pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done{wallSplit now quanta waitA phaseB}"
+          pool.say s!"nvgpu-lean: {k.name}: cycle {t}, {doneCtas} of {ctaCount} CTAs done{wallSplit now quanta waitA phaseB waitRm}"
           noted := some now
     -- Dispatch breadth first: each CTA to the SM with the fewest resident CTAs, among equals the one
     -- whose TPC sibling (SM `i ^^^ 1`) has the fewest, then the lowest index, so a small grid gets an
@@ -2818,8 +2824,9 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
     let b0 ← if began.isSome then pool.clock else pure none
     match ← pool.phaseB mem0 msgs logs stop with
     | .error e => return ← abort ps e
-    | .ok (m', answers) =>
+    | .ok (m', answers, waited) =>
       mem := m'
+      waitRm := waitRm + waited
       if let some b0 := b0 then
         if let some b1 := (← pool.clock) then phaseB := phaseB + (b1 - b0)
       for a in answers do
@@ -2843,7 +2850,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
           t := t + (e - t) / quantum * quantum
           mem := { mem with start := t }
   if began.isSome then
-    if let some now := (← pool.clock) then pool.say s!"nvgpu-lean: {k.name}: done at cycle {t}{wallSplit now quanta waitA phaseB}"
+    if let some now := (← pool.clock) then pool.say s!"nvgpu-lean: {k.name}: done at cycle {t}{wallSplit now quanta waitA phaseB waitRm}"
   -- The workers hand back their SMs.
   let mut sms : Array Sm := Array.replicate nSms default
   let mut runs : Array St := #[]
