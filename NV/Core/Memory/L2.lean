@@ -940,8 +940,8 @@ def run (s : L2Sys) (rm : Rm) (logs : Array (Stamped Log)) (msgs : Array (Stampe
     let (rm', answers') ← rm.run ops answers
     rm := rm'
     answers := answers'
-  let (sys, out) := sys.finish answers
-  return (sys, rm, out)
+  let (done, out) := sys.finish answers
+  return (done, rm, out)
 
 end L2Sys
 
