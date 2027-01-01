@@ -249,6 +249,52 @@ without the request when it was its last. -/
 def retire (qs : List InFlight) (id lane : Nat) : List InFlight :=
   qs.filterMap (retireOne id lane)
 
+/-- `qs.filterMap f` for an `f` that keeps every request but `id`'s as it is (`shareFrom_eq`), the queue past
+`id`'s first request kept whole where it holds no other of `id`'s: only the requests up to it rebuilt, not
+the whole queue for each lane a request retires. -/
+def shareFrom (id : Nat) (f : InFlight → Option InFlight) : List InFlight → List InFlight
+  | [] => []
+  | p :: ps =>
+    if p.id == id then
+      let rest := if ps.all (·.id != id) then ps else ps.filterMap f
+      match f p with
+      | some p' => p' :: rest
+      | none => rest
+    else p :: shareFrom id f ps
+
+theorem shareFrom_eq {id : Nat} {f : InFlight → Option InFlight} (hf : ∀ p : InFlight, p.id ≠ id → f p = some p) :
+    ∀ qs, shareFrom id f qs = qs.filterMap f
+  | [] => rfl
+  | p :: ps => by
+    have hrest : (if ps.all (·.id != id) then ps else ps.filterMap f) = ps.filterMap f := by
+      split
+      · next hall =>
+        have hkeep : ∀ x ∈ ps, f x = some x := fun x hx =>
+          hf x (by simpa using List.all_eq_true.1 hall x hx)
+        have hc : ps.filterMap f = ps.filterMap some := by
+          clear hall
+          induction ps with
+          | nil => rfl
+          | cons y ys ih =>
+            rw [List.filterMap_cons, List.filterMap_cons, hkeep y (by simp),
+              ih fun x hx => hkeep x (by simp [hx])]
+        rw [hc, List.filterMap_some]
+      · rfl
+    by_cases h : p.id = id
+    · rw [shareFrom, if_pos (by simp [h])]
+      try dsimp only
+      rw [hrest, List.filterMap_cons]
+      cases f p <;> rfl
+    · simp only [shareFrom, beq_iff_eq, h, ↓reduceIte, if_false, List.filterMap_cons, hf p h, shareFrom_eq hf ps]
+
+/-- `retire` sharing the queue past the request (`shareFrom`). -/
+def retireFast (qs : List InFlight) (id lane : Nat) : List InFlight :=
+  shareFrom id (retireOne id lane) qs
+
+@[csimp] theorem retire_eq_retireFast : @retire = @retireFast := by
+  funext qs id lane
+  simp only [retire, retireFast, shareFrom_eq (id := id) (f := retireOne id lane) (fun p h => by simp [retireOne, h]) qs]
+
 /-- Lane `lane` of `q` performs, with `q` at index `i` of the queue it belongs to. -/
 def deliverAt (m : Flat) (slot i : Nat) (q : InFlight) (lane : Nat) :
     Except String (Flat × List UInt8) :=
@@ -371,6 +417,15 @@ def performLane (m : Flat) (cand : List InFlight) (q : InFlight) (lane : Nat) :
 /-- `m` once lanes `done` of request `id` of slot `slot`, whose queue was `qs`, have performed. -/
 def withRetired (m : Flat) (slot id : Nat) (qs : List InFlight) (done : List Nat) : Flat :=
   if done.isEmpty then m else { m with queues := m.queues.set! slot (qs.filterMap (retireLanes id done)) }
+
+/-- `withRetired` sharing the queue past the request (`shareFrom`). -/
+def withRetiredFast (m : Flat) (slot id : Nat) (qs : List InFlight) (done : List Nat) : Flat :=
+  if done.isEmpty then m else { m with queues := m.queues.set! slot (shareFrom id (retireLanes id done) qs) }
+
+@[csimp] theorem withRetired_eq_withRetiredFast : @withRetired = @withRetiredFast := by
+  funext m slot id qs done
+  simp only [withRetired, withRetiredFast,
+    shareFrom_eq (id := id) (f := retireLanes id done) (fun p h => by simp [retireLanes, h]) qs]
 
 /-- `deliverLanes`' loop: `m` the machine with the stores the lanes `done` wrote and slot `slot`'s
 queue still `qs`, `q` the request without those lanes, `acc` their bytes, latest first. -/
