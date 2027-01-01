@@ -198,7 +198,6 @@ structure L2Mem where
 
 namespace L2Mem
 
-/-- The request machine, taken out so that it (and the stores in it) update in place. -/
 /-- The L2 side, its tags holding `l2` from an earlier launch on the same machine (empty tags if they do
 not fit this configuration). -/
 def init (c : Config) (l2 : Array Tags := #[]) : L2Mem :=
@@ -218,7 +217,6 @@ def next (m : L2Mem) : Option Nat := m.events.minKey?
 /-- The last cycle any of the L2 side's resources (slices, their atomic units, the DRAM channels,
 the link between partitions) is busy with work already taken. -/
 def busyUntil (m : L2Mem) : Nat := Id.run do
-  let c := m.cfg
   let mut last := 0
   for i in [0:m.ports.size] do
     let r := m.rates[i]!
