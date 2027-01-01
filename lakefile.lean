@@ -3,6 +3,7 @@ open Lake DSL
 
 package nvgpu where
   leanOptions := #[⟨`autoImplicit, false⟩]
+  moreLeancArgs := #["-fno-omit-frame-pointer"]
 
 @[default_target]
 lean_lib NV
