@@ -2,7 +2,8 @@
 // finds finished (tools/tsim's replay of it, ci/rows/tsim.sh). Warp 0 places its barrier's address after two dependent
 // global loads (zeros), so in time its try_wait issues after warp 1's arrival; warp 1 arrives after a chain of
 // dependent arithmetic, so in the functional mode, where the warps take an instruction each in turn, warp 0's try_wait
-// comes first and fails, and its test_wait loop (SYNCS.PHASECHK.TRANS64, no .TRYWAIT) later succeeds.
+// comes first and fails, and its test_wait loop (SYNCS.PHASECHK.TRANS64, no .TRYWAIT) later succeeds. The arrival
+// waits for the chain's result (lane 32's x is not the constant it is tested against), so it is not hoisted.
 // out[t] = 1 for warp 0's lanes; for warp 1's, x = t, then 24 times x = x * x + t (mod 2^32).
 .version 8.6
 .target sm_100a
@@ -89,7 +90,8 @@ arrive:
   add.u32 x, x, t;
   mul.lo.u32 x, x, x;
   add.u32 x, x, t;
-  setp.eq.u32 p, t, 32;
+  setp.ne.u32 p, x, 2622555169;
+  setp.eq.and.u32 p, t, 32, p;
   @p mbarrier.arrive.shared::cta.b64 _, [a];
 store:
   mul.wide.u32 e, t, 4;
