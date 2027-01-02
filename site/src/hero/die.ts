@@ -21,13 +21,14 @@ import {
 	prefersReducedMotion,
 	runLoop,
 	sampling,
-	type Finish,
 	type Program,
 	type Target,
 } from './gl';
 import { Chip, POINT_FLOATS } from './chip';
 import { DIE_HALF_HEIGHT, DIE_WIDTH, GPC, HBM, L2_HALF, LINK_HALF, SM, SMS_PER_GPC, WORD_HOME, WORD_LANES, smAt } from './floorplan';
+import { PALETTES } from './palette';
 import { placementFor } from './placement';
+import { GLSL_SILICON, setSilicon } from './silicon';
 import type { Field, Theme } from './hero';
 
 const MAX_RATIO = 1.5;
@@ -55,22 +56,11 @@ uniform sampler2D uState;
 uniform sampler2D uWord;
 uniform vec4 uWordBox; // center and half size, in lanes
 uniform float uPixel; // lanes a pixel covers at unit distance
-uniform float uTime;
 uniform float uTraffic;
 uniform vec2 uLight;
-uniform vec3 uBase;
-uniform vec3 uSubstrate;
-uniform vec3 uPlate;
-uniform vec3 uMetal;
-uniform vec3 uSram;
-uniform vec3 uLane;
-uniform vec3 uHot;
-uniform vec3 uBank;
-uniform vec3 uRead;
-uniform vec4 uShine; // ambient, diffuse, sheen, rainbow
-uniform float uOver;
 out vec4 outColor;
 ${GLSL_HASH}
+${GLSL_SILICON}
 
 const vec2 SM = vec2(${SM.width}.0, ${SM.height}.0);
 const vec2 GPC = vec2(${GPC.columns * SM.width}.0, ${GPC.rows * SM.height}.0);
@@ -80,44 +70,9 @@ const float LINK = ${LINK_HALF}.0;
 const float DIE = ${DIE_WIDTH}.0;
 const float EDGE = ${DIE_HALF_HEIGHT}.0;
 
-// What the view meets at a point of the chip.
-vec3 albedo;
-vec3 light; // what the point gives off
-vec2 bevel; // the lean of its surface
-vec2 grating; // direction and pitch of its finest lines, which split light into color
-float px;
-
-// A raised block: its color over what lies under it, its rim leaning outward.
-float block(vec2 p, vec2 size, float corner, vec3 color, vec2 lines) {
-	vec2 d = abs(p) - size + corner;
-	float sd = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - corner;
-	float cover = clamp(0.5 - sd / px, 0.0, 1.0);
-	float rim = smoothstep(-0.16 - px, -0.02, sd) * cover;
-	albedo = mix(albedo, color, cover);
-	grating = mix(grating, lines, cover);
-	bevel = mix(bevel * (1.0 - cover), sign(p) * (d.x > d.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0)), rim);
-	return cover;
-}
-
-float wires(float x, float pitch) {
-	float line = abs(fract(x / pitch) - 0.5) * pitch;
-	return mix(clamp(0.5 - (line - pitch * 0.2) / px, 0.0, 1.0), 0.4, smoothstep(0.35, 0.9, px / pitch));
-}
-
 float masked(vec2 p) {
 	vec2 uv = (p - uWordBox.xy) / uWordBox.zw * 0.5 + 0.5;
 	return max(uv.x, max(uv.y, 1.0 - min(uv.x, uv.y))) > 1.0 ? 0.0 : smoothstep(0.32, 0.6, texture(uWord, vec2(uv.x, 1.0 - uv.y)).a);
-}
-
-void add(vec3 color, float amount) {
-	light = mix(light + color * amount, mix(light, color, min(amount, 1.0)), uOver);
-	if (uOver > 0.5) albedo *= 1.0 - min(amount, 1.0);
-}
-
-// A moment's issue: bright when a warp issues, fading until the next one does.
-float issue(int unit, int stream, float rate) {
-	float beat = uTime * rate + hash(ivec3(unit, stream, 1)) * 16.0;
-	return step(0.42, hash(ivec3(unit, stream, int(beat)))) * exp(-fract(beat) * 2.2);
 }
 
 void sm(vec2 p, vec2 v, int slot) {
@@ -243,17 +198,7 @@ void main() {
 
 	vec3 at = vec3(p, 0.0);
 	vec3 toEye = normalize(uEye - at);
-	vec3 toLight = normalize(vec3(uLight, ${LAMP}.0) - at);
-	vec3 halfway = normalize(toEye + toLight);
-	vec3 n = normalize(vec3(bevel * 0.7, 1.0));
-	vec3 col = albedo * (uShine.x + uShine.y * max(dot(n, toLight), 0.0));
-	float sheen = pow(max(dot(n, halfway), 0.0), 18.0);
-	col += uShine.z * sheen * (0.25 + 0.75 * albedo);
-	// Lines as fine as a wavelength split the sheen into colors that slide as the light or the view moves.
-	float phase = dot(halfway.xy, vec2(grating.x, 1.0 - grating.x)) * grating.y + grating.x * 0.35;
-	vec3 rainbow = cos(6.2831853 * (phase + vec3(0.0, 0.33, 0.67)));
-	col += uShine.w * min(grating.y, 1.0) * (0.35 + 0.65 * sheen) * mix(0.5 + 0.5 * rainbow, 0.5 * rainbow, uOver);
-	col += light;
+	vec3 col = surface(toEye, normalize(vec3(uLight, ${LAMP}.0) - at));
 	// The far side of the chip sinks into the dark.
 	float far = smoothstep(1.15, 2.1, reach * length(ray) / length(uEye));
 	outColor = vec4(mix(col, uBase, far), 1.0);
@@ -284,58 +229,7 @@ void main() {
 	outColor = vec4(uRead * a, a * uOver);
 }`;
 
-type Color = [number, number, number];
 type Vector = [number, number, number];
-
-interface Palette {
-	/** The dark past the chip, the package, the plates blocks sit on, the logic and the memories. */
-	base: Color;
-	substrate: Color;
-	plate: Color;
-	metal: Color;
-	sram: Color;
-	/** Light: a running lane, a warp's issue, a bank of shared memory, a read. */
-	lane: Color;
-	hot: Color;
-	bank: Color;
-	read: Color;
-	/** Ambient light, diffuse light, sheen, and how strongly fine lines split it into color. */
-	shine: [number, number, number, number];
-	/** 0 where lit cells add light to the chip, 1 where they are painted over a bright one. */
-	over: 0 | 1;
-	finish: Finish;
-}
-
-const PALETTES: Record<Theme, Palette> = {
-	dark: {
-		base: [0.02, 0.045, 0.036],
-		substrate: [0.013, 0.034, 0.027],
-		plate: [0.034, 0.072, 0.062],
-		metal: [0.088, 0.16, 0.14],
-		sram: [0.075, 0.12, 0.15],
-		lane: [0.07, 0.95, 0.58],
-		hot: [0.6, 0.8, 0.6],
-		bank: [0.05, 0.68, 0.72],
-		read: [1.7, 0.86, 0.22],
-		shine: [0.6, 0.85, 0.26, 0.2],
-		over: 0,
-		finish: { threshold: 0.45, glow: [0.6, 0.75], vignette: 0.45, knee: 0.8 },
-	},
-	light: {
-		base: [0.98, 0.99, 0.983],
-		substrate: [0.925, 0.965, 0.945],
-		plate: [0.875, 0.93, 0.905],
-		metal: [0.77, 0.86, 0.82],
-		sram: [0.76, 0.84, 0.89],
-		lane: [0.02, 0.58, 0.39],
-		hot: [0, 0, 0],
-		bank: [0.06, 0.52, 0.62],
-		read: [0.93, 0.5, 0.08],
-		shine: [0.86, 0.2, 0.05, 0.17],
-		over: 1,
-		finish: { threshold: 1.2, glow: [0.1, 0.1], vignette: 0.06, knee: 1 },
-	},
-};
 
 interface View {
 	eye: Vector;
@@ -498,25 +392,16 @@ export function startDie(hero: HTMLElement, canvas: HTMLCanvasElement, text: str
 		gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, chip.state.length / 4, 1, gl.RGBA, gl.FLOAT, chip.state);
 		gl.useProgram(render.program);
 		useCamera(render);
+		setSilicon(gl, render, palette, seconds % 3600);
 		bindTexture(gl, 0, state, render.uniform('uState'));
 		bindTexture(gl, 1, word, render.uniform('uWord'));
 		gl.uniform4fv(render.uniform('uWordBox'), wordBox);
 		gl.uniform1f(render.uniform('uPixel'), (2 * TAN) / image.height);
-		gl.uniform1f(render.uniform('uTime'), seconds % 3600);
 		gl.uniform1f(render.uniform('uTraffic'), chip.traffic);
 		// The light hangs where the chip mirrors it at `glare`, which follows the pointer and drifts.
 		const glare = under(0.2 + 0.6 * lean[0] + 0.3 * drift * Math.sin(seconds * 0.09), 0.2 + 0.6 * lean[1]);
 		const past = 1 + LAMP / view.eye[2];
 		gl.uniform2f(render.uniform('uLight'), view.eye[0] + (glare[0] - view.eye[0]) * past, view.eye[1] + (glare[1] - view.eye[1]) * past);
-		gl.uniform3fv(render.uniform('uBase'), palette.base);
-		gl.uniform3fv(render.uniform('uSubstrate'), palette.substrate);
-		gl.uniform3fv(render.uniform('uPlate'), palette.plate);
-		gl.uniform3fv(render.uniform('uMetal'), palette.metal);
-		gl.uniform3fv(render.uniform('uSram'), palette.sram);
-		gl.uniform3fv(render.uniform('uLane'), palette.lane);
-		gl.uniform3fv(render.uniform('uHot'), palette.hot);
-		gl.uniform3fv(render.uniform('uBank'), palette.bank);
-		gl.uniform4fv(render.uniform('uShine'), palette.shine);
 		drawFullscreen(gl, vao, image);
 
 		gl.bindVertexArray(points);

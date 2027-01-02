@@ -1,0 +1,19 @@
+---
+// A pipeline, read along its rail: what each step does and what it is called with.
+interface Props {
+	steps: { name: string; what: string; parts: string[] }[];
+}
+const { steps } = Astro.props;
+---
+
+<ol class="steps" style={`--count: ${steps.length}`}>
+	{
+		steps.map(({ name, what, parts }) => (
+			<li class="step">
+				<h3>{name}</h3>
+				<p>{what}</p>
+				<p class="step-parts">{parts.map((part) => <code>{part}</code>)}</p>
+			</li>
+		))
+	}
+</ol>

@@ -5,19 +5,25 @@
 
 export type Theme = 'dark' | 'light';
 
-/** A running hero, which follows the page's color theme. */
+/** A running drawing, which follows the page's color theme. */
 export interface Field {
 	setTheme(theme: Theme): void;
 }
 
-const theme = (): Theme => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
+export const theme = (): Theme => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark');
 
-function afterFirstPaint(): Promise<void> {
+/** Keep `field` in the page's theme as a reader switches it. */
+export function followTheme(field: Field): void {
+	new MutationObserver(() => field.setTheme(theme())).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+}
+
+/** Resolves once the browser has painted again. */
+export function nextPaint(): Promise<void> {
 	return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 }
 
 export async function startHero(hero: HTMLElement): Promise<void> {
-	await afterFirstPaint();
+	await nextPaint();
 	const canvas = hero.querySelector<HTMLCanvasElement>('canvas')!;
 	const gpcSMs = hero.dataset.gpcSms!.split(',').map(Number);
 	const family = getComputedStyle(document.documentElement).getPropertyValue('--nvgpu-font-display').trim() || 'sans-serif';
@@ -31,7 +37,7 @@ export async function startHero(hero: HTMLElement): Promise<void> {
 		const field = startDie(hero, canvas, 'nvgpu', family, theme(), gpcSMs);
 		if (field) {
 			hero.dataset.mode = 'live';
-			new MutationObserver(() => field.setTheme(theme())).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+			followTheme(field);
 			return;
 		}
 	} catch (error) {

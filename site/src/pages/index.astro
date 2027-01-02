@@ -1,7 +1,10 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import { Code } from '@astrojs/starlight/components';
+import Capabilities from '../components/landing/Capabilities.astro';
 import Floorplan from '../components/landing/Floorplan.astro';
+import Guarantees from '../components/landing/Guarantees.astro';
+import Steps from '../components/landing/Steps.astro';
 import { parts } from '../data/parts';
 import '../styles/landing.css';
 
@@ -21,49 +24,106 @@ LD_LIBRARY_PATH=.lake/build/cudadev NVGPU_LEAN_GPU=b200x8 \\
 
 const capabilities = [
 	{
+		scene: 'simulate',
+		shows: 'warps issue, loads reach DRAM, two writes race',
+		tools: ['lake exe sim', 'tsim'],
 		name: 'Cycle-accurate CPU sim and race checks',
-		tag: 'lake exe sim + tsim',
-		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux with warp scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05 timing, plus --races, --unwritten, and fast C++ tsim replay (~15x faster).',
-		specs: ['sm_80 -> sm_120a', '--races & --unwritten', 'C++ tsim replay'],
+		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux, timing warp scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05. C++ replay is ~15x faster.',
+		specs: ['sm_80 → sm_120a', '--races & --unwritten', 'C++ tsim replay'],
 	},
 	{
+		scene: 'lift',
+		shows: 'one tcgen05 tile, run as 16-row strips on four older SMs',
+		tools: ['tools/lift'],
 		name: 'Lift Blackwell onto cheaper GPUs',
-		tag: 'tools/lift',
-		what: 'Translates Hopper (sm_90a) and Blackwell (sm_100a/sm_103a) SASS to portable CUDA C, splitting tcgen05 and TMA ops across helper CTAs on older host SMs bit for bit equal to the simulator.',
+		what: 'Translates Hopper (sm_90a) and Blackwell (sm_100a/sm_103a) SASS to portable CUDA C, splitting tcgen05 and TMA ops across helper CTAs on older host SMs.',
 		specs: ['Bit-exact A100/GH200 lift', '16-row tiles + 4 KB chunks', '33/33 example launches'],
 	},
 	{
+		scene: 'mesh',
+		shows: 'an all-gather round an emulated b200x8',
+		tools: ['tools/cudadev'],
 		name: 'Drop-in emulated CUDA driver',
-		tag: 'tools/cudadev',
-		what: 'Replaces libcuda.so.1, NVML, nvidia-smi, CUPTI, and NCCL so unmodified CUDA, JAX, and PyTorch programs run on single chips or multi-GPU meshes up to 16 devices.',
+		what: 'Replaces libcuda.so.1, NVML, nvidia-smi, CUPTI, and NCCL so unmodified CUDA, JAX, and PyTorch programs run on one chip or a multi-GPU mesh.',
 		specs: ['Up to 16-GPU mesh (b200x8)', 'Resident 64 KB page sync', 'JAX & PyTorch bit-exact'],
 	},
 	{
+		scene: 'prove',
+		shows: 'a TMA ring, and the order its releases and acquires force',
+		tools: ['NV/Formal', 'Examples'],
 		name: 'Machine-checked concurrency proofs',
-		tag: 'NV/Formal + Examples',
-		what: 'Proves PTX 9.4 DRF-SC across async proxies, TMA ring safety for arbitrary stage counts, and split-KV atomic merge exactness for any K >= 1 directly over the simulator semantics.',
+		what: 'Proves PTX 9.4 DRF-SC across async proxies, TMA ring safety for any stage count, and split-KV atomic merges for any K ≥ 1, on the simulator’s semantics.',
 		specs: ['PTX 9.4 DRF-SC', 'wgmma & tcgen05 K-loops', 'Zero sorry, standard axioms'],
 	},
 ];
 
-const evidenceLevels = [
+const run = [
+	{ name: 'Launch spec', what: 'Names the kernel source, grid, buffers, and expected outputs.', parts: ['.cu', '.ptx', '.cubin'] },
+	{ name: 'Execution', what: 'Runs every warp of the PTX or SASS with bit-exact numerics.', parts: ['--races', '--unwritten'] },
+	{ name: 'Timing', what: 'Warp scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05.', parts: ['--gpu b200'] },
+	{ name: 'Report', what: 'Active, launch, and drain cycles, instruction and memory counters, and warp stalls.', parts: ['sim'] },
+	{ name: 'C++ replay', what: 'The same cycle model, with per-instruction stall profiles.', parts: ['tsim'] },
+];
+
+const guarantees = [
 	{
-		level: 'Level 1: Executable Lean 4',
-		guarantees: 'PTX 9.4 DRF-SC across generic/async proxy and scope reorderings (NV/PTX/Memory/DRF.lean); blocking request-machine soundness (Flat.sound, Sim.done_outcome) and SM shared retirement (deliverShared_spec); bit-exact integer-only IEEE 754 rounding (NV/Num/Theorems.lean); arbitrary-stage TMA ring safety (RingSafety.lean, RingProgram.lean); split-KV atomic merge exactness for any K >= 1 (SplitMergeProgram.lean).',
-		evidence: 'Checked by the Lean 4 kernel with zero sorry and only Lean\'s standard three axioms (propext, Classical.choice, Quot.sound).',
+		level: 1 as const,
+		kind: 'Executable Lean 4',
+		groups: [
+			{
+				title: 'The semantics the simulator runs',
+				evidence: 'Mechanically proved on the executable specification itself and checked by the Lean 4 kernel.',
+				checks: ['Zero sorry', 'propext, Classical.choice, Quot.sound only'],
+				claims: [
+					{ name: 'Memory model', what: 'PTX 9.4 DRF-SC across generic/async proxy and scope reorderings.', refs: ['NV/PTX/Memory/DRF.lean'] },
+					{ name: 'Request machine', what: 'Soundness of the blocking request machine.', refs: ['Flat.sound', 'Sim.done_outcome'] },
+					{ name: 'Shared retirement', what: 'Shared-memory retirement by an SM matches the request machine.', refs: ['deliverShared_spec'] },
+					{ name: 'Floating point', what: 'Bit-exact, integer-only IEEE 754 rounding.', refs: ['NV/Num/Theorems.lean'] },
+					{ name: 'TMA rings', what: 'Safe for an arbitrary number of stages.', refs: ['RingSafety.lean', 'RingProgram.lean'] },
+					{ name: 'Split-KV merges', what: 'Atomic merges are exact for any K ≥ 1.', refs: ['SplitMergeProgram.lean'] },
+				],
+			},
+		],
 	},
 	{
-		level: 'Level 2: Formal Model / Kernel',
-		guarantees: 'Hopper wgmma and Blackwell tcgen05.mma 128B-swizzled TMA K-loops plus tcgen05.commit (UTCBAR) ordering (WgmmaShare.kloop, Tcgen05Share.kloop); concrete ptxas-compiled sm_90a PTX-to-SASS refinement (Examples/ElemAdd.lean); per-run non-blocking warp trace refinement (Trace.kernel_run, lake exe trace-check); warp-specialization barrier bug models (JoinBugs.lean).',
-		evidence: 'Zero sorry in Lean 4; scoped to stated K-loop preconditions (register-level wgmma.fence rules checked statically by sass-ctrl), individual recorded traces, or the concrete compiled binary.',
+		level: 2 as const,
+		kind: 'Formal Model / Kernel',
+		groups: [
+			{
+				title: 'A model, or one real binary',
+				evidence: 'Scoped to stated K-loop preconditions (register-level wgmma.fence rules are checked statically by sass-ctrl), individual recorded traces, or the concrete compiled binary.',
+				checks: ['Zero sorry'],
+				claims: [
+					{ name: 'Tensor-core K-loops', what: 'Hopper wgmma and Blackwell tcgen05.mma over 128B-swizzled TMA, and tcgen05.commit (UTCBAR) ordering.', refs: ['WgmmaShare.kloop', 'Tcgen05Share.kloop'] },
+					{ name: 'PTX to SASS', what: 'Refinement of one concrete ptxas-compiled sm_90a kernel.', refs: ['Examples/ElemAdd.lean'] },
+					{ name: 'Warp traces', what: 'Per-run refinement of non-blocking warp traces.', refs: ['Trace.kernel_run', 'lake exe trace-check'] },
+					{ name: 'Barrier bugs', what: 'Models of warp-specialization barrier bugs.', refs: ['JoinBugs.lean'] },
+				],
+			},
+		],
 	},
 	{
-		level: 'Level 3: Empirical / Silicon',
-		guarantees: 'Dynamic --races and --unwritten checks, writeback hazard checks, static sass-ctrl, PTX-vs-SASS differential tests (sass-diff), ROCetta ALU oracle, mixedproxy Alloy litmus suite, lifted host-GPU runs, tsim timing parity, and silicon calibration.',
-		evidence: 'Not formally proved: 33/33 bit-exact lifted launches on A100/GH200; 11/11 JAX and 12/12 PyTorch outputs matching physical GPUs bit for bit; line-for-line tsim parity; ~7.8% held-out cycle error.',
+		level: 3 as const,
+		kind: 'Empirical / Silicon',
+		groups: [
+			{
+				title: 'Checks, oracles, and real GPUs',
+				evidence: 'Not formally proved. Checked against independent oracles, recorded launches, and physical hardware.',
+				checks: ['A100', 'GH200', 'Silicon calibration'],
+				claims: [
+					{ name: 'Races and hazards', what: 'Dynamic race, unwritten-byte, and writeback hazard checks, and static control-code checks.', refs: ['--races', '--unwritten', 'sass-ctrl'] },
+					{ name: 'PTX against SASS', what: 'Differential tests of both forms of a kernel.', refs: ['sass-diff'] },
+					{ name: 'Independent oracles', what: 'ROCetta for the ALU, and the mixedproxy Alloy litmus suite for memory.' },
+					{ name: 'Lifted launches', what: '33/33 bit-exact on A100/GH200.' },
+					{ name: 'JAX and PyTorch', what: '11/11 JAX and 12/12 PyTorch outputs match physical GPUs bit for bit.' },
+					{ name: 'Timing', what: 'Line-for-line tsim parity, and ~7.8% held-out cycle error.' },
+				],
+			},
+		],
 	},
 ];
 
+// `has` is how much of a live driver, and of formal guarantees, a tool has.
 const comparison = [
 	{
 		tool: 'GPGPU-Sim / Accel-Sim',
@@ -71,6 +131,7 @@ const comparison = [
 		driver: 'No (replays traces)',
 		proofs: 'None',
 		targets: 'Through Hopper',
+		has: { driver: 'none', proofs: 'none' },
 	},
 	{
 		tool: '0x666c6f/cuda-emulator',
@@ -78,6 +139,7 @@ const comparison = [
 		driver: 'Partial',
 		proofs: 'None',
 		targets: 'GB10-focused',
+		has: { driver: 'some', proofs: 'none' },
 	},
 	{
 		tool: 'ZLUDA',
@@ -85,6 +147,7 @@ const comparison = [
 		driver: 'On AMD GPUs',
 		proofs: 'None',
 		targets: 'AMD GPUs',
+		has: { driver: 'some', proofs: 'none' },
 	},
 	{
 		tool: 'Faial / GPUVerify / GKLEE',
@@ -92,6 +155,7 @@ const comparison = [
 		driver: 'No',
 		proofs: 'Static/symbolic race freedom',
 		targets: 'CUDA/OpenCL source',
+		has: { driver: 'none', proofs: 'some' },
 	},
 	{
 		tool: 'Nsight Compute',
@@ -99,6 +163,7 @@ const comparison = [
 		driver: 'Needs target GPU',
 		proofs: 'None',
 		targets: 'Physical host GPU',
+		has: { driver: 'some', proofs: 'none' },
 	},
 	{
 		tool: 'nvgpu-lean',
@@ -106,6 +171,7 @@ const comparison = [
 		driver: 'Drop-in libcuda, NVML, CUPTI, NCCL',
 		proofs: 'PTX 9.4 DRF-SC, wgmma/tcgen05 K-loops, trace refinement',
 		targets: 'Ampere, Hopper, Blackwell',
+		has: { driver: 'full', proofs: 'full' },
 	},
 ];
 
@@ -158,27 +224,15 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 				One executable Lean 4 specification of PTX 9.4, compiled SASS, bit-exact numerics, and the
 				PTX Chapter 8 memory model drives simulation, lifting, driver emulation, and proofs.
 			</p>
-			<ul class="try-list">
-				{
-					capabilities.map((item) => (
-						<li class="stage-card">
-							<code>{item.tag}</code>
-							<span class="try-name">{item.name}</span>
-							<span class="try-what">{item.what}</span>
-							<span class="framework-note">{item.specs.join(' · ')}</span>
-						</li>
-					))
-				}
-			</ul>
+			<Capabilities items={capabilities} />
 		</section>
 
 		<section class="band" data-reveal>
 			<h2 class="band-title">Run a kernel on CPU</h2>
 			<p class="band-lede">
-				A launch spec names the kernel source, grid, buffers, and expected outputs. <code>sim</code>
-				reports active, launch, and drain cycles, instruction and memory counters, and warp stalls,
-				and <code>tsim</code> replays the same cycle model in C++ with per-instruction stall profiles.
+				A launch spec goes in and a cycle report comes out, with no GPU or driver required.
 			</p>
+			<Steps steps={run} />
 			<Code code={simSnippet} lang="bash" title="shell" />
 			<p class="framework-note">
 				<a href="/tutorials/running-kernels/">Read the CPU simulation tutorial</a> ·{' '}
@@ -232,28 +286,7 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 				separated by whether it is mechanically proved on executable semantics, proved on a bounded
 				model or concrete binary, or verified empirically against silicon.
 			</p>
-			<div class="table-wrap">
-				<table class="clean-table">
-					<thead>
-						<tr>
-							<th>Proof / evidence level</th>
-							<th>Concrete guarantees</th>
-							<th>Evidence and trust boundary</th>
-						</tr>
-					</thead>
-					<tbody>
-						{
-							evidenceLevels.map((row) => (
-								<tr>
-									<td><strong>{row.level}</strong></td>
-									<td>{row.guarantees}</td>
-									<td>{row.evidence}</td>
-								</tr>
-							))
-						}
-					</tbody>
-				</table>
-			</div>
+			<Guarantees levels={guarantees} />
 			<p class="framework-note">
 				<a href="/guides/formal-proofs/">Full proof stack and explicit limits</a> ·{' '}
 				<a href="/tutorials/proving-a-kernel/">Proving a GPU kernel in Lean 4</a>
@@ -269,32 +302,30 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 				or <code>NVGPU_LEAN_ACCEL</code> on a host GPU for throughput), and loud faults on
 				unmodelled exotic instructions.
 			</p>
-			<div class="table-wrap">
-				<table class="clean-table">
-					<thead>
-						<tr>
-							<th>Tool</th>
-							<th>Execution model</th>
-							<th>Live driver</th>
-							<th>Formal guarantees</th>
-							<th>Targets</th>
-						</tr>
-					</thead>
-					<tbody>
-						{
-							comparison.map((row) => (
-								<tr>
-									<td><strong>{row.tool}</strong></td>
-									<td>{row.model}</td>
-									<td>{row.driver}</td>
-									<td>{row.proofs}</td>
-									<td>{row.targets}</td>
-								</tr>
-							))
-						}
-					</tbody>
-				</table>
-			</div>
+			<table class="compare">
+				<thead>
+					<tr>
+						<th scope="col">Tool</th>
+						<th scope="col">Execution model</th>
+						<th scope="col">Live driver</th>
+						<th scope="col">Formal guarantees</th>
+						<th scope="col">Targets</th>
+					</tr>
+				</thead>
+				<tbody>
+					{
+						comparison.map((row) => (
+							<tr class:list={[{ 'is-ours': row.tool === 'nvgpu-lean' }]}>
+								<th scope="row">{row.tool}</th>
+								<td data-label="Execution model">{row.model}</td>
+								<td data-label="Live driver"><span class="has" data-has={row.has.driver}>{row.driver}</span></td>
+								<td data-label="Formal guarantees"><span class="has" data-has={row.has.proofs}>{row.proofs}</span></td>
+								<td data-label="Targets">{row.targets}</td>
+							</tr>
+						))
+					}
+				</tbody>
+			</table>
 			<p class="framework-note">
 				<a href="/guides/calibration/">Calibration methodology and timing speed</a> ·{' '}
 				<a href="/reference/architecture/">Supported GPUs and repository map</a>
