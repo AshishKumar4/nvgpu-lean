@@ -1,0 +1,1 @@
+Feature '.kind::i8' not supported on .target 'sm_103a'

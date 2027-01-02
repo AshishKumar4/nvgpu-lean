@@ -1,0 +1,1 @@
+{"code": "tc5mx", "function": "tc5mx", "grid": [1], "block": [128], "buffers": [{"name": "out", "bytes": 196608}, {"name": "in", "bytes": 202752, "init": {"gen": "uniform", "dtype": "e4m3", "lo": -64, "hi": 64, "scale": -4, "seed": 11}}], "params": [{"ordinal": 0, "ptr": "out"}, {"ordinal": 1, "ptr": "in"}], "expect": [{"buffer": "out", "file": "../tc5mx.expected.bin"}]}

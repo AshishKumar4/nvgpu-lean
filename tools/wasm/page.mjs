@@ -40,7 +40,8 @@ for (const name of browsers) {
 		if (look.bits === 32) await page.addInitScript(() => { WebAssembly.validate = () => false; });
 		const loaded = [];
 		page.on('request', (request) => request.url().includes('/demo/nvgpu') && loaded.push(request.url()));
-		const shot = (part) => page.screenshot({ path: join(shots, `${name}-${look.colorScheme}-${look.width}-${part}.png`), fullPage: false });
+		// Once what was dimmed for the run has come back.
+		const shot = async (part) => await page.waitForTimeout(400) || page.screenshot({ path: join(shots, `${name}-${look.colorScheme}-${look.width}-${part}.png`), fullPage: false });
 		const wrong = [];
 		page.on('pageerror', (error) => wrong.push(String(error)));
 		page.on('console', (message) => message.type() === 'error' && wrong.push(message.text()));
@@ -102,7 +103,7 @@ for (const name of browsers) {
 				await page.waitForFunction(() => document.querySelector('#tensor').classList.contains('is-running'));
 				await page.waitForFunction(() => !document.querySelector('#tensor').classList.contains('is-running'), undefined, { timeout: 180_000 });
 				const id = await tab.getAttribute('data-value');
-				check((await text('#tensor [data-part=exact]')).startsWith('Largest error 0.000000'), `${id}: ${await text('#tensor [data-part=exact]')}`);
+				check((await text('#tensor [data-part=exact]')).startsWith('All '), `${id}: ${await text('#tensor [data-part=exact]')}`);
 				console.log(`  ${(await text('#tensor [data-part=stats]')).replace(/\n/g, ' ')}`);
 				check((await page.isVisible('#tensor [data-part=caught]')) === (id === 'restage'), `${id}: the race shown where there is one`);
 				await page.locator('#tensor').evaluate((section) => section.scrollIntoView());

@@ -687,7 +687,7 @@ html:has(.demo-page) .content-panel {
 }
 
 .demo-tensor-panels {
-	grid-template-columns: max-content minmax(0, 1fr);
+	grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr);
 	margin-top: 0.5rem;
 	transition: opacity 200ms ease;
 }
@@ -705,14 +705,6 @@ html:has(.demo-page) .content-panel {
 
 .demo-product:not(.has-operands) :is(.demo-a, .demo-b) {
 	display: none;
-}
-
-.demo-product:not(.has-operands) .demo-c {
-	grid-column: 1;
-}
-
-.demo-product.has-operands {
-	grid-template-columns: max-content max-content max-content;
 }
 
 .demo-b {

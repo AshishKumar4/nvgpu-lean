@@ -80,7 +80,7 @@ jobs:
           name: kernels
           path: site/public/demo
           retention-days: 7
-      - run: git status --short site/public/demo
+      - run: changed=$(git status --short site/public/demo); echo "$changed"; test -z "$changed"
 
   # What the native simulator says of each.
   native:

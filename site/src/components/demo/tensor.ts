@@ -39,11 +39,12 @@ export function startTensor(root: HTMLElement): void {
 	let current: Run<SimAnswer> | undefined;
 	let redraw = () => {};
 
-	function drawProduct({ product, a, b, c, error }: Drawn): void {
+	function drawProduct({ product, a, b, c }: Drawn): void {
 		const { rows, cols, operands } = product;
 		const scale = largest(c) || 1;
-		// A cell's side on the page: as large as the tallest product leaves room for.
-		const cell = rows > 128 ? 2 : rows > 16 ? 3 : 20;
+		// A cell's side on the page: as large as the panel and a tall product leave room for.
+		const across = $('product').clientWidth - 12;
+		const cell = Math.max(2, Math.min(rows > 128 ? 3 : 24, Math.floor(480 / rows), Math.floor(across / (cols + (operands?.k ?? 0)))));
 		const draw = (name: string, values: Float64Array, height: number, width: number, top: number) => {
 			heat(canvas(name), values, height, width, top);
 			canvas(name).style.width = `${width * cell}px`;
@@ -55,7 +56,6 @@ export function startTensor(root: HTMLElement): void {
 			draw('b', b, operands.k, cols, largest(b));
 		}
 		draw('c', c, rows, cols, scale);
-		draw('error', error, rows, cols, 1e-6);
 		const marks = ['row', 'column', 'cell'].map((name) => $(name));
 		const hide = () => {
 			for (const mark of marks) mark.hidden = true;
@@ -108,11 +108,14 @@ export function startTensor(root: HTMLElement): void {
 		const show = (label: string) => {
 			shown = drawn.find(({ product }) => product.label === label)!;
 			const { product, error } = shown;
+			const wrong = error.reduce((sum, off) => sum + Number(off !== 0), 0);
+			const against = product.operands ? 'A × B multiplied out by this page'
+				: tensor.id === 'nvfp4' ? 'the PTX interpreter, a second model of the chip' : 'the product worked out separately';
 			$('kind').textContent = product.kind;
 			$('c-name').textContent = product.label.length > 2 ? 'C' : product.label;
-			$('exact').textContent = `Largest error ${Math.max(...error).toFixed(6)}, against ${product.operands
-				? 'A × B multiplied out by this page'
-				: tensor.id === 'nvfp4' ? 'the PTX interpreter, a second model of the chip' : 'the product worked out separately'}.`;
+			$('exact').textContent = wrong === 0
+				? `All ${count(error.length)} values are exactly those of ${against}.`
+				: `${count(wrong)} of ${count(error.length)} values differ from ${against}, by up to ${Math.max(...error)}.`;
 			drawProduct(shown);
 		};
 		$('products').hidden = drawn.length < 2;

@@ -164,6 +164,17 @@ export function timeline(canvas: HTMLCanvasElement, trace: Trace, cycles: number
 			context.fillRect(x(issue.cycle), top + 3, issue.class === 'compute' ? 1 : 2, ROW - 6);
 		}
 	});
+	// Before the first instruction, the launch on its way to the cores.
+	const first = trace.issues.reduce((least, { cycle }) => Math.min(least, cycle), cycles);
+	const launching = 'The launch reaching the cores';
+	if (x(first) - LABEL > context.measureText(launching).width + 12) {
+		context.fillStyle = color('--nvgpu-rule');
+		context.fillRect(LABEL, 3, x(first) - LABEL - 6, trace.warps * ROW - 6);
+		context.fillStyle = color('--sl-color-gray-2');
+		context.textAlign = 'center';
+		context.fillText(launching, (LABEL + x(first) - 6) / 2, (trace.warps * ROW) / 2);
+		context.textAlign = 'left';
+	}
 	trace.operations.forEach(({ name, from, to }, i) => {
 		const top = (trace.warps + i) * ROW;
 		context.fillStyle = color('--sl-color-gray-3');

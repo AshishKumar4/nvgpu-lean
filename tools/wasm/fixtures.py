@@ -4,8 +4,9 @@
 For each kernel and each target it is offered on, `<target>/<code>.sass` and `.elf` (what `cuobjdump` prints of the
 pinned `nvcc`'s or `ptxas`'s cubin) and `<target>/<kernel>.json`, its launch spec from examples/ naming that listing:
 `lake exe sim site/public/demo/kernels/sm_103a/rotate.json --gpu b300` runs what the page runs, with no CUDA tools.
-`index.json` lists them. `<target>/<code>.refused.txt` is the compiler's error for a target it will not build one for. The files the specs read lie beside the target directories. Also the inputs and expected
-outputs of the PTX kernels in site/public/demo/ptx, from their definitions; each of those must pass `ptxas`.
+`<target>/<code>.refused.txt` is the compiler's error for a target it will not build one for. The files the specs read
+lie beside the target directories. Also the inputs and expected outputs of the PTX kernels in site/public/demo/ptx,
+from their definitions; each of those must pass `ptxas`.
 
 Needs the CUDA tools on PATH (tools/cuda/install.sh).
 """
@@ -86,7 +87,6 @@ def ptx_data():
 
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
-    index = {}
     with tempfile.TemporaryDirectory() as work:
         for path, targets in SPECS.items():
             path = ROOT / path
@@ -106,9 +106,6 @@ def main():
                     shutil.copy(path.parent / entry[key], OUT / entry[key])
                     entry[key] = f"../{entry[key]}"
                 (folder / path.name).write_text(json.dumps(here) + "\n")
-            index[path.stem] = {"code": source.stem, "targets": targets, "source": str(source.relative_to(ROOT)),
-                                "files": sorted(entry[key][3:] for entry, key in
-                                                [(i, "path") for i in named] + [(e, "file") for e in here.get("expect", [])])}
         for path, targets in CODE.items():
             for target in targets:
                 source = ROOT / path
@@ -122,7 +119,6 @@ def main():
         if done.returncode == 0 or not said:
             raise SystemExit(f"{source} compiles for {target}: {done.stdout}")
         (OUT / target / f"{source.stem}.refused.txt").write_text(said[1] + "\n")
-    (OUT / "index.json").write_text(json.dumps(index, indent=1) + "\n")
     ptx_data()
 
 
