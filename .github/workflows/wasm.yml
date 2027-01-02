@@ -83,6 +83,13 @@ jobs:
           retention-days: 7
       - name: Kernels as committed
         run: git status --short site/public/demo
+      - name: Probe
+        run: |
+          for g in b300:sm_103a h100:sm_90a a100-80:sm_80; do for b in 16 64; do for f in --functional "" --races; do
+            s=$(date +%s%N); echo "== $g $b $f"
+            timeout 60 .lake/build/bin/sim site/public/demo/kernels/${g#*:}/mnist$b.json --gpu ${g%:*} $f 2>&1 | grep "^launch\|  cycles\|instructions\|stalls\|race\|simulator\|hazard" | cut -c1-220 | head -24
+            echo "$((($(date +%s%N) - s) / 1000000)) ms"
+          done; done; done
       - name: The native simulator on each
         run: tools/wasm/native.sh native
       - uses: actions/upload-artifact@v4

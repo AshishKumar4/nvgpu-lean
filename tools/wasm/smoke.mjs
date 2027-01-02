@@ -39,39 +39,37 @@ const put = (path, data) => {
 	module.FS.writeFile(path, data);
 };
 
-const index = JSON.parse(file('kernels/index.json'));
 for (const entry of readdirSync(new URL('kernels/', demo), { recursive: true, withFileTypes: true })) {
 	if (!entry.isFile()) continue;
 	const path = `${entry.parentPath}/${entry.name}`.slice(new URL('kernels/', demo).pathname.length).replace(/^\//, '');
 	put(`/kernels/${path}`, file(`kernels/${path}`));
 }
 
-for (const [name, { targets }] of Object.entries(index)) {
-	for (const [gpu, target] of Object.entries(gpus)) {
-		if (!targets.includes(target)) continue;
+for (const [gpu, target] of Object.entries(gpus)) {
+	for (const name of readdirSync(new URL(`kernels/${target}/`, demo)).filter((entry) => entry.endsWith('.json')).map((entry) => entry.slice(0, -5))) {
 		const what = `${name} on the ${gpu}`;
 		const spec = `/kernels/${target}/${name}.json`;
-		const answer = ask({ run: 'sim', spec, gpu, races: true });
+		const answer = ask({ run: 'sim', spec, gpu, races: !name.startsWith('mnist') });
 		if (answer.error) {
 			fail(`${what}: ${answer.error}`);
 			continue;
 		}
 		const expected = readFileSync(`${native}/${gpu}-${name}.txt`, 'utf8');
-		const [launch] = answer.launches;
-		if (!expected.startsWith(launch.report)) fail(`${what}: not the native report\n${launch.report}\n${expected}`);
-		for (const race of launch.races) if (!expected.includes(race)) fail(`${what}: the native run has no race ${race}`);
-		const races = expected.split('\n').filter((line) => line.startsWith('  race ')).length;
-		if (races !== launch.races.length) fail(`${what}: ${launch.races.length} races, the native run ${races}`);
-		if (name.endsWith('_race') !== races > 0) fail(`${what}: ${races} races`);
+		const races = answer.launches.flatMap((launch) => launch.races);
+		for (const { report } of answer.launches) if (!expected.includes(report)) fail(`${what}: not the native report\n${report}\n${expected}`);
+		for (const race of races) if (!expected.includes(race)) fail(`${what}: the native run has no race ${race}`);
+		const found = expected.split('\n').filter((line) => line.startsWith('  race ')).length;
+		if (found !== races.length) fail(`${what}: ${races.length} races, the native run ${found}`);
+		if (name.endsWith('_race') !== found > 0) fail(`${what}: ${found} races`);
 		if (name !== 'rotate_race' && answer.mismatches.length > 0) fail(`${what}: ${answer.mismatches}`);
 		if (name === 'rotate_race' && answer.mismatches.length === 0) fail(`${what}: the picture came out right`);
-		const { counters } = launch;
-		console.log(`${what}: ${counters.cycles} active cycles, ${counters.instExecuted} instructions, ${races} races, ${answer.ms.toFixed(0)} ms`);
-		if (gpu !== (targets.includes('sm_103a') ? 'b300' : 'b200')) continue;
+		const sum = (key) => answer.launches.reduce((total, { counters }) => total + counters[key], 0);
+		console.log(`${what}: ${sum('cycles')} active cycles, ${sum('instExecuted')} instructions, ${found} races, ${answer.ms.toFixed(0)} ms`);
+		if (gpu !== 'b300' || name.startsWith('mnist')) continue;
 		const traced = ask({ run: 'sim', spec, gpu, races: true, unwritten: true, trace: true });
-		if (traced.launches[0].report !== launch.report) fail(`${what}: the trace changes the run`);
+		if (traced.launches[0].report !== answer.launches[0].report) fail(`${what}: the trace changes the run`);
 		console.log(`  with the trace and the unwritten check: ${said.length} lines, unwritten ${JSON.stringify(traced.unwritten)}, ${traced.ms.toFixed(0)} ms`);
-		if (races > 0) console.log(`  ${launch.races[0]}\n  ${JSON.stringify(launch.raceRecords[0])}`);
+		if (found > 0) console.log(`  ${races[0]}\n  ${JSON.stringify(answer.launches[0].raceRecords[0])}`);
 	}
 }
 
@@ -80,6 +78,89 @@ for (const gpu of ['a100-80', 'h100']) {
 	const expected = readFileSync(`${native}/${gpu}-refused.txt`, 'utf8').trim();
 	if (error !== expected) fail(`tcgen05_gemm on the ${gpu}: ${error}, natively ${expected}`);
 	console.log(`tcgen05_gemm on the ${gpu}: ${error}`);
+}
+
+// The perceptron trained by its kernels against the same training in double precision here: the losses agree to what
+// TF32's ten bits of an operand leave.
+const pixels = file('mnist/images.bin');
+const labels = new Int32Array(new Uint8Array(file('kernels/mnist.labels.bin')).buffer);
+const weights = (name) => Float64Array.from(new Float32Array(new Uint8Array(file(`kernels/mnist.${name}.bin`)).buffer));
+const images = Float32Array.from({ length: 1408 * 256 }, (_, i) => (pixels[i] ?? 0) / 255);
+const [TRAIN, TEST] = [1024, 256];
+
+function reference(batch, rate, steps) {
+	const [w1, w2] = [weights('w1'), weights('w2')];
+	const forward = (row) => {
+		const h = Float64Array.from({ length: 64 }, (_, n) => {
+			let sum = 0;
+			for (let i = 0; i < 256; i += 1) sum += images[row * 256 + i] * w1[n * 256 + i];
+			return Math.max(sum, 0);
+		});
+		const z = Array.from({ length: 10 }, (_, c) => h.reduce((sum, v, n) => sum + v * w2[c * 64 + n], 0));
+		const top = Math.max(...z);
+		const e = z.map((v) => Math.exp(v - top));
+		const total = e.reduce((sum, v) => sum + v, 0);
+		return { h, z, top, p: e.map((v) => v / total) };
+	};
+	const losses = [];
+	for (let step = 0; step < steps; step += 1) {
+		const [g1, g2] = [new Float64Array(64 * 256), new Float64Array(10 * 64)];
+		let loss = 0;
+		for (let b = 0; b < batch; b += 1) {
+			const row = ((step * batch) % TRAIN) + b;
+			const { h, p } = forward(row);
+			loss -= Math.log(p[labels[row]]) / batch;
+			const dl = p.map((v, c) => (v - (c === labels[row] ? 1 : 0)) / batch);
+			for (let n = 0; n < 64; n += 1) {
+				let dh = 0;
+				for (let c = 0; c < 10; c += 1) {
+					g2[c * 64 + n] += dl[c] * h[n];
+					dh += dl[c] * w2[c * 64 + n];
+				}
+				if (h[n] > 0) for (let i = 0; i < 256; i += 1) g1[n * 256 + i] += dh * images[row * 256 + i];
+			}
+		}
+		losses.push(loss);
+		g1.forEach((g, i) => (w1[i] -= rate * g));
+		g2.forEach((g, i) => (w2[i] -= rate * g));
+	}
+	let hits = 0;
+	for (let row = TRAIN; row < TRAIN + TEST; row += 1) {
+		const { z, top } = forward(row);
+		hits += z.indexOf(top) === labels[row];
+	}
+	return { losses, hits };
+}
+
+put('/kernels/mnist.x.bin', new Uint8Array(images.buffer));
+for (const [gpu, batch, steps] of [['b300', 64, 96], ['b300', 16, 24], ['b300', 128, 48], ['b200', 64, 4], ['h100', 128, 4], ['a100-80', 64, 4]]) {
+	const folder = `/kernels/${gpus[gpu]}`;
+	const rate = JSON.parse(file(`kernels/${gpus[gpu]}/mnist${batch}.json`)).buffers.find(({ name }) => name === 'now').writes[2].f32;
+	const launch = (launches, first, read) => {
+		const now = new DataView(new ArrayBuffer(12));
+		now.setInt32(0, batch, true);
+		now.setInt32(4, first, true);
+		now.setFloat32(8, rate, true);
+		put(`${folder}/now.bin`, new Uint8Array(now.buffer));
+		const answer = ask({ run: 'step', writes: [{ buffer: 'now', file: 'now.bin' }], launches, functional: true, read });
+		if (answer.error) throw new Error(`mnist on the ${gpu}: ${answer.error}`);
+		return { ms: answer.ms, score: new Float32Array(new Uint8Array(Buffer.from(answer.buffers.score, 'hex')).buffer) };
+	};
+	const opened = ask({ run: 'open', spec: `${folder}/mnist${batch}.json`, gpu });
+	if (opened.error) throw new Error(opened.error);
+	const { losses, hits } = reference(batch, rate, steps);
+	let ms = 0;
+	let worst = 0;
+	const got = losses.map((loss, step) => {
+		const ran = launch([0, 1, 2, 3, 4], (step * batch) % TRAIN, ['score']);
+		ms += ran.ms;
+		worst = Math.max(worst, Math.abs(ran.score[0] - loss) / loss);
+		return ran.score[0];
+	});
+	let right = 0;
+	for (let first = TRAIN; first < TRAIN + TEST; first += batch) right += launch([0, 1], first, ['score']).score[1];
+	console.log(`mnist on the ${gpu}, ${batch} a step at ${rate}: opened in ${opened.ms.toFixed(0)} ms, ${steps} steps, ${(ms / steps).toFixed(0)} ms each; loss ${got[0].toFixed(3)} to ${got.at(-1).toFixed(3)}, within ${(100 * worst).toFixed(2)}% of the reference; ${right} of ${TEST} right, the reference ${hits}`);
+	if (!(worst < 0.03) || Math.abs(right - hits) > 6) fail(`mnist on the ${gpu}, ${batch} a step: ${got} against ${losses}`);
 }
 
 for (const name of readdirSync(new URL('ptx/', demo))) put(`/ptx/${name}`, file(`ptx/${name}`));
