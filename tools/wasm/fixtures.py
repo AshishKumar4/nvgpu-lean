@@ -107,6 +107,7 @@ def main():
         for path, targets in CODE.items():
             for target in targets:
                 source = ROOT / path
+                (OUT / target).mkdir(parents=True, exist_ok=True)
                 for text, suffix in zip(listing(source, target, Path(work)), ("sass", "elf")):
                     (OUT / target / f"{source.stem}.{suffix}").write_text(text)
     for source, target in REFUSED:
