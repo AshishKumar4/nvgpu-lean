@@ -41,8 +41,8 @@ SOURCES = {
     "libuv": ("https://github.com/libuv/libuv/archive/refs/tags/v1.48.0.tar.gz", "libuv-1.48.0",
               "8c253adb0f800926a6cbd1c6576abae0bc8eb86a4f891049b72f9e5b7dc58f33"),
 }
-# The runtime's files for what a browser has none of: .olean files, sockets and TLS.
-RUNTIME_WITHOUT = {"compact.cpp", "libuv.cpp", "openssl.cpp"}
+# The runtime's files for what a browser has none of: .olean files and TLS.
+RUNTIME_WITHOUT = {"compact.cpp", "openssl.cpp"}
 
 
 def run(cmd, **kw):

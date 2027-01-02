@@ -19,9 +19,11 @@ const STEP = [0, 1, 2, 3, 4];
 interface Ran {
 	launches: { name: string; counters: Counters }[];
 	buffers: Record<string, string>;
+	error?: undefined;
 }
 interface Opened {
 	gpu: { key: string; name: string; sms: number; clockMHz: number; tf32PerCycle: number };
+	error?: undefined;
 }
 
 const floatsOf = (hex: string) => new Float32Array(bytesOf(hex).buffer);
