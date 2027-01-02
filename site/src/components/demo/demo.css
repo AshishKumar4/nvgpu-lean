@@ -40,10 +40,6 @@ html:has(.demo-page) .content-panel {
 	padding-top: 0;
 }
 
-#live-demo {
-	scroll-margin-top: var(--sl-nav-height);
-}
-
 /* The hero's button to the demo below it. */
 @media (prefers-reduced-motion: no-preference) {
 	html:has([data-hero]) {
@@ -953,6 +949,10 @@ html:has(.demo-page) .content-panel {
 	}
 	.demo-results {
 		position: static;
+	}
+	/* The training before the code it stands for. */
+	.demo-source-panel {
+		order: 1;
 	}
 }
 

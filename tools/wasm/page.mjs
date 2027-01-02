@@ -62,7 +62,7 @@ for (const name of browsers) {
 			check(loaded.every((url) => url.includes(`nvgpu${look.bits ?? 64}.`)), `the ${look.bits ?? 64}-bit module`);
 			check(!(await page.evaluate(() => crossOriginIsolated)), 'no cross-origin isolation');
 			const top = await page.locator('#live-demo').evaluate((section) => section.getBoundingClientRect().top);
-			check(top >= 0 && top < 200, `the demo at the top of the screen (${Math.round(top)})`);
+			check(top >= 0 && top < 110, `the demo at the top of the screen (${Math.round(top)})`);
 			check((await page.locator('.demo-parts [role=tab]').allInnerTexts()).join() === 'Train MNIST,Tensor cores,Edit PTX', 'three parts');
 			const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 			check(over <= 0, `no part of the landing page wider than it (${over})`);
