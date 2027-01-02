@@ -180,7 +180,7 @@ export const listings: Listing[] = [
 	{
 		id: 'tensor_core',
 		title: 'Drive the tensor core',
-		lede: 'The matrix multiply from above, written by hand. The threads wait for the tensor core, then store the product.',
+		lede: 'The matrix multiply of the tensor-core demo, written by hand. The threads wait for the tensor core, then store the product.',
 		wait: ['  mbarrier.try_wait.parity.acquire.cta.shared::cta.b64 %ready, [%finished], 0;', '  @!%ready bra wait;'],
 		integer: false,
 		command: 'lake exe ptx-audit site/public/demo/ptx/tensor_core.ptx tensor_core 1 128 1 6144 32768',

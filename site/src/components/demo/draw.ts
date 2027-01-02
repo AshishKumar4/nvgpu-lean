@@ -166,8 +166,8 @@ export function timeline(canvas: HTMLCanvasElement, trace: Trace, cycles: number
 	});
 	// Before the first instruction, the launch on its way to the cores.
 	const first = trace.issues.reduce((least, { cycle }) => Math.min(least, cycle), cycles);
-	const launching = 'The launch reaching the cores';
-	if (x(first) - LABEL > context.measureText(launching).width + 12) {
+	const launching = ['The launch reaching the cores', 'Launch'].find((text) => context.measureText(text).width + 18 < x(first) - LABEL);
+	if (launching) {
 		context.fillStyle = color('--nvgpu-rule');
 		context.fillRect(LABEL, 3, x(first) - LABEL - 6, trace.warps * ROW - 6);
 		context.fillStyle = color('--sl-color-gray-2');

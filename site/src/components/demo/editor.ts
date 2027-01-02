@@ -130,6 +130,17 @@ export function startEditor(root: HTMLElement): void {
 		area.setRangeText('  ', area.selectionStart, area.selectionEnd, 'end');
 		area.dispatchEvent(new Event('input'));
 	});
+	/** Scrolls the source to its wait. */
+	function reveal(): void {
+		const lines = area.value.split('\n');
+		const at = lines.findIndex((line) => listing.wait.some((one) => line === one || line === out(one)));
+		const text = area.closest('.demo-text')!;
+		text.scrollTo({
+			top: (at / lines.length) * text.scrollHeight - text.clientHeight / 2,
+			behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+		});
+	}
+
 	bug.addEventListener('click', () => {
 		const cut = bug.getAttribute('aria-pressed') === 'true';
 		area.value = area.value.split('\n').map((line) => {
@@ -137,6 +148,7 @@ export function startEditor(root: HTMLElement): void {
 			return wait === undefined ? line : cut ? wait : out(wait);
 		}).join('\n');
 		color();
+		reveal();
 		clearTimeout(later);
 		void check();
 	});

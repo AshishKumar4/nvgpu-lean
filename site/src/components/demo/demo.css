@@ -78,6 +78,10 @@ html:has(.demo-page) .content-panel {
 	margin-top: 0;
 }
 
+.demo-results [data-part='output']:not(:empty) {
+	margin-top: 1.4rem;
+}
+
 /* The parts */
 
 .demo-parts {

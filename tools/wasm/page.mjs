@@ -132,7 +132,10 @@ for (const name of browsers) {
 				await page.click('#editor [data-part=bug]');
 				await settled('#editor [data-part=verdict]', /No race/);
 			}
-			await page.fill('#editor [data-part=source]', (await page.inputValue('#editor [data-part=source]')).replace('add.u32', 'add.f16'));
+			await page.locator('#editor [data-part=source]').evaluate((area) => {
+				area.value = area.value.replace('add.u32', 'add.f16');
+				area.dispatchEvent(new Event('input'));
+			});
 			await settled('#editor [data-part=verdict]', /Type error/);
 			check(true, `a type error: ${(await text('#editor [data-part=verdict]')).replace(/\n/g, ' ')}`);
 			const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
