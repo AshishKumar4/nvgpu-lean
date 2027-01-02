@@ -1,0 +1,5 @@
+{ "code": "../../tests/diff/tc5collect.ptx", "function": "tc5collect", "grid": [1], "block": [128],
+  "buffers": [
+    { "name": "out", "bytes": 65536 },
+    { "name": "in", "bytes": 6144, "init": { "gen": "uniform", "dtype": "f16", "lo": -8, "hi": 8, "scale": -2, "seed": 29 } } ],
+  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ] }
