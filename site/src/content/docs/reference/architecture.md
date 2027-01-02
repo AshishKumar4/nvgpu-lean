@@ -1,7 +1,51 @@
 ---
 title: Supported GPUs & repository map
-description: Modeled Ampere, Hopper, and Blackwell GPUs, Lake executables, prior-art comparison, and repository directory layout.
+description: Microarchitectural pipeline of nvgpu-lean (SASS decode, warp scoreboards, register banks, Flat request machine, L2/DRAM, and C++ tsim replay), modeled GPUs, and Lake executables.
 ---
+
+## Execution architecture: from SASS decode to C++ `tsim`
+
+Every mode in `nvgpu-lean` (functional PTX/SASS execution, cycle-level microarchitectural timing, dynamic race checking, C++ `tsim` replay, and formal proofs) executes from one shared ISA semantics (`NV/PTX/` and `NV/SASS/`) that yields typed `Effect` steps (`Effect.reg`, `Effect.mem`, `Effect.sync`, `Effect.collect`, `Effect.async`).
+
+### 1. Decode once (`NV/SASS/Read`, `NV/SASS/Fast`)
+
+When a cubin loads, `Read.kernels` parses `cuobjdump -sass` (or `nvdisasm -hex -c`) alongside `cuobjdump -elf` into `Kernel`:
+
+- **Control words (`Ctrl.ofHi`):** extracted from bits 41..61 of each instruction's high 64-bit word (fixed stall count, yield hint, read/write scoreboard barrier IDs `SB0..SB5`, waited barrier mask, and `.reuse` flags).
+- **Module and constant banks (`Elf.moduleData`):** places `.nv.global` / `.nv.global.init`, relocates `.rela.nv.constantN` (`R_CUDA_64`), reserves the 1 KB per-CTA system shared-memory window, and decodes 255 uniform registers (`UR0..UR254`, `URZ = UR255`, supporting `sm_100+` kernels that allocate past `UR63`).
+- **Pre-decoded hot forms (`Fast`):** resolves every instruction once at load time into lane-mask loops differential-tested against the specification definitions in `Sem`.
+
+### 2. SM warp schedulers, scoreboards, and non-blocking writebacks (`NV/Core/`)
+
+Each modeled SM holds four sub-partitions (`smsps = 4`), executing warps in lockstep across 32 lanes with per-lane PCs and convergence barriers (`BSSY`/`BSYNC`/`BREAK`/`BMOV`/`WARPSYNC`):
+
+1. **Issue selection:** each sub-partition chooses an eligible warp using the modeled `greedy then least recently issued` policy after checking:
+   - the warp's fixed-latency stall countdown;
+   - variable-latency scoreboard wait masks (`SB0..SB5`, `DEPBAR`, `WARPGROUP.DEPBAR gsb0`);
+   - execution pipe intervals (`Port.take`, e.g., FMA, ALU, LSU, MUFU, GMMA/TCGEN05, TMA issue port);
+   - register-file bank conflicts (2 banks per sub-core, one 1024-bit read port per bank, plus a 1-entry × 3-slot register-file reuse cache per bank per Huerta et al. 2025).
+2. **Non-blocking writeback hazards:** unlike a blocking functional interpreter, `NV/Core/` holds fixed-latency results (`Effect.reg`) pending until their writeback cycle lands. Because NVIDIA hardware does not hardware-interlock fixed-latency dependencies, an instruction whose control word sets too small a stall count reads the **stale** register value, reproducing real silicon hazards (and flagged explicitly by `--races`).
+3. **Trace-checked refinement:** `Launch.recordTrace` logs every issue and writeback landing (`NV.TraceEv`), and `lake exe trace-check` replays every warp against the blocking semantics via `Trace.kernel_run`.
+
+### 3. Operational request machine (`Flat`), SM shared retirement, and L2/DRAM
+
+Memory operations enter the operational request machine (`NV/Memory/Flat.lean`), which enforces three ISA ordering invariants on every lane delivery (refusing any timing schedule that violates PTX §8.10):
+
+1. **Same-thread overlap order:** a thread's accesses to overlapping bytes deliver strictly in issue order.
+2. **Release drain:** a `.release` lane delivers only once every earlier in-flight request of its thread has delivered.
+3. **Acquire fence:** no later access of a thread delivers while an earlier `.acquire` request of that thread remains in flight; fences and barrier arrivals require a drained issuer queue.
+
+To scale across worker threads (`NVGPU_LEAN_WORKERS`), SMs execute one TPC at a time and retire SM-local shared-memory bank accesses directly on their own SM (`Flat.deliverShared`, proved identical to centralized replay by `NV.Flat.deliverShared_spec`). Global loads/stores, TMA requests, and peer-cluster traffic cross into the L2 quantum (`L2Mem.run`), traversing L2 slices, crossbar/GPC links, and per-channel DRAM queues (with channel-queue admission backpressure and refresh overhead).
+
+### 4. Fast C++ timing replay (`tools/tsim`)
+
+Pure Lean timing executes 3,200 to 6,300 warp instructions/s because per-byte list allocations dominate wall time. `tools/tsim` keeps Lean as the sole owner of ISA semantics and `NV/Arch/` facts while moving the cycle stepper into multi-threaded C++:
+
+- `lake exe sim SPEC --tsim DIR` runs the Lean functional semantics once and writes a `.tsim` recording containing `Memory.Config`, engine `Params`, static per-opcode timing facts, and every warp's issued requests and expanded async ops.
+- `tsim` replays the exact SM/L2/DRAM cycle engine across `TSIM_THREADS` worker threads roughly 15x faster (for example, 42 s on 8 threads vs 661 s in Lean on a 270k-cycle H100 kernel), matching `NV.Core.Engine` line for line in CI across A100, H100, B200, and B300 kernels.
+- For `mbarrier.try_wait` spin loops whose trip count changes under timing, `tsim` synthesizes spin iterations dynamically until the timed barrier completes and rejoins the recorded control-flow stream.
+
+<!-- ILLUSTRATION: Single Lean 4 Specification Driving Warp Scoreboards, Memory Hierarchy, and C++ tsim Replay - End-to-end architecture diagram from PTX/SASS decode through greedy-then-LRI warp issue, fixed/variable scoreboards, register-file banks and reuse cache, SM shared memory (deliverShared), L2 slices, DRAM channels, and recorded functional traces replayed line-for-line in C++ tsim. -->
 
 ## Supported NVIDIA GPUs
 
