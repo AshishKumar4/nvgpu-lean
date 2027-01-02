@@ -146,6 +146,11 @@ jobs:
           name: module${{ matrix.bits }}
           path: site/public/demo/nvgpu*
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symbols${{ matrix.bits }}
+          path: .lake/build/wasm/symbols${{ matrix.bits }}
+          retention-days: 7
 
   # The module's answers against the native simulator's.
   answers:
@@ -198,7 +203,7 @@ jobs:
         with:
           node-version: 24
       - run: pnpm --dir site install --no-frozen-lockfile
-      - run: pnpm --dir site add -D @astrojs/check typescript && pnpm --dir site check
+      - run: pnpm --dir site add -D @astrojs/check typescript@6 && pnpm --dir site check
       - run: pnpm --dir site build
       - run: |
           mkdir "$RUNNER_TEMP/browsers" && cd "$RUNNER_TEMP/browsers"

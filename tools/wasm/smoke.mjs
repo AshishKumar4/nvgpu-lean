@@ -15,11 +15,20 @@ const fail = (what) => {
 	console.log(`FAIL ${what}`);
 };
 
+// The module's file is one line, which Node would print before the error.
+process.on('uncaughtException', (error) => {
+	console.log(`FAIL ${error?.stack?.slice(0, 4000) ?? error}\n${said.join('\n').slice(-4000)}`);
+	process.exit(1);
+});
+
 let said = [];
 const { default: load } = await import(new URL(`nvgpu${bits}.mjs`, demo));
 let began = performance.now();
 const module = await load({
-	wasmBinary: gunzipSync(file(`nvgpu${bits}.wasm.gz`)),
+	instantiateWasm(imports, done) {
+		WebAssembly.instantiate(gunzipSync(file(`nvgpu${bits}.wasm.gz`)), imports).then(({ instance, module: compiled }) => done(instance, compiled));
+		return {};
+	},
 	printErr: (line) => said.push(line),
 	print: (line) => said.push(line),
 });

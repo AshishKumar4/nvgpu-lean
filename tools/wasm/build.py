@@ -187,7 +187,10 @@ def link(bits, out):
         "-sMODULARIZE", "-sEXPORT_ES6", "-sENVIRONMENT=worker,node", "-sMALLOC=emmalloc",
         "-sALLOW_MEMORY_GROWTH", "-sINITIAL_MEMORY=128MB", "-sMAXIMUM_MEMORY=4GB", "-sSTACK_SIZE=16MB",
         "-sEXPORTED_FUNCTIONS=_nvgpu_start,_nvgpu_answer", "-sEXPORTED_RUNTIME_METHODS=ccall,FS", "-sFORCE_FILESYSTEM",
-        "-sMIN_SAFARI_VERSION=150400", "-Wl,--fatal-warnings"]))
+        "-sINCOMING_MODULE_JS_API=instantiateWasm,print,printErr",
+        "-sMIN_SAFARI_VERSION=150400", "-Wl,--fatal-warnings", "--emit-symbol-map"]))
+    # The functions' names, which the module itself goes without.
+    Path(f"{loader}.symbols").rename(BUILD / f"symbols{bits}")
     module = loader.with_suffix(".wasm")
     raw = module.read_bytes()
     packed = module.with_suffix(".wasm.gz")
