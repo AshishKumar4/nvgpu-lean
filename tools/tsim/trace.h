@@ -63,13 +63,16 @@ struct Static {
   // A read of the SM clock (1) or the global timer (2), 0 none (TSIM0003 on).
   uint8_t clockRead = 0;
   // Derived once (`derive`), for the engine's hot paths: what the opcode and modifiers say.
-  bool isDepbar = false, isExit = false, isBar = false, isWarpgroup = false, isTryWait = false, isShfl = false, isLdsLike = false,
+  bool isDepbar = false, isExit = false, isBar = false, isWarpgroup = false, isTryWait = false, isPhaseChk = false,
+       isShfl = false, isLdsLike = false,
        isUtcbar = false, isArrives = false, isSleep = false, sleepSyncs = false, isIndirect = false, isTransfer = false,
        isErrbar = false, isBra = false, braPlain = false, bothQueues = false, sharedQueue = false;
   std::string form;  // opcode.mod.mod…, a fence's name in the parameters
   void derive() {
     isDepbar = opcode == "DEPBAR"; isExit = opcode == "EXIT"; isBar = opcode == "BAR"; isWarpgroup = opcode == "WARPGROUP";
-    isTryWait = opcode == "SYNCS" && hasMod("TRYWAIT"); isShfl = opcode == "SHFL";
+    // A barrier's phase test: a try_wait (`.TRYWAIT`, held while the barrier is in the phase it waits past) or a test_wait.
+    isPhaseChk = opcode == "SYNCS" && hasMod("PHASECHK"); isTryWait = isPhaseChk && hasMod("TRYWAIT");
+    isShfl = opcode == "SHFL";
     isLdsLike = opcode == "LDS" || opcode == "LDSM"; isUtcbar = opcode == "UTCBAR"; isArrives = opcode == "ARRIVES";
     isSleep = opcode == "NANOSLEEP"; sleepSyncs = hasMod("SYNCS"); isIndirect = opcode == "BRX" || opcode == "JMX";
     isTransfer = opcode == "BRA" || opcode == "BRX" || opcode == "JMP" || opcode == "JMX" || opcode == "CALL" || opcode == "RET";
@@ -169,7 +172,8 @@ struct Event {
   bool arrive = false, waitRead = false;
   uint32_t constLine = 0;  // an indexed constant operand's line (Static.constIndexedBank >= 0)
   uint32_t sleepNs = 0;    // NANOSLEEP's operand
-  // A `try_wait`'s answer in the functional run (it returned true), for the replay of spins.
+  // A barrier phase test's answer in the functional run (a try_wait's or test_wait's: it returned true), for the replay
+  // of spins.
   bool tryWaitTrue = false;
   std::shared_ptr<AsyncRec> async;  // async
 };

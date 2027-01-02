@@ -1588,11 +1588,12 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
             match (perform r).run m0 with
             | .ok (resp, m') =>
               mem := m'
-              -- A try_wait's answer: its first lane's barrier past the phase of the parity it waits for.
-              if ins.opcode == "SYNCS" && ins.hasMod "TRYWAIT" then
-                let want := ((r.hint.ops.find? (·.startsWith "want")).bind fun o => (o.drop 4).toNat?).getD 0
-                if let some l := (List.range 32).find? (fun l => (r.addrs[l]?).join.isSome) then
-                  tryWaitTrue := ((resp[2 * l + 1]?.getD 0) >>> 31).toNat != want
+              -- A barrier phase test's answer (a try_wait's or test_wait's, `SASS.phaseChk`): its first lane's barrier
+              -- past the phase its lanes wait past.
+              if ins.opcode == "SYNCS" && ins.hasMod "PHASECHK" then
+                if let some want := (r.hint.ops.find? (·.startsWith "want")).bind fun o => (o.drop 4).toNat? then
+                  if let some l := (List.range 32).find? (fun l => (r.addrs[l]?).join.isSome) then
+                    tryWaitTrue := ((resp[2 * l + 1]?.getD 0) >>> 31).toNat != want
               ex := .next (wb resp w)
             | .error e => return .error s!"{ins.opcode} at pc {ins.pc}: {e}"
         | .async op w wb =>

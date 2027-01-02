@@ -283,13 +283,16 @@ def phaseChk (env : Env) (w : View) (on : UInt32) (i : Instr) (s : Warp) :
     { space, op := .ld, bytes := 8, sem := .acquire, scope := if space == .shared then .cta else .cluster,
       addrs }
   let want (l : Nat) : UInt32 := ((Exec.src env w l pr).getD 0) >>> 31
-  -- `.TRYWAIT`: the timing core holds the request while the barrier is still in the phase all its
-  -- lanes wait past (`SmMem`'s `tryWait`), marked by the hint "TRYWAIT" and that phase.
+  -- The phase all its lanes wait past, where they agree, marked on the request (hint "want"): the test's answer, which
+  -- `tools/tsim`'s replay of a spin follows (`Engine`'s record of it). `.TRYWAIT`: the timing core holds the request
+  -- while the barrier is still in that phase (`SmMem`'s `tryWait`), marked by the hint "TRYWAIT".
   let req (w : View) : Req :=
     let r := req w
     let wants := lanes.map want
     match wants with
-    | p :: ps => if i.hasMod "TRYWAIT" && ps.all (· == p) then { r with hint := { ops := #["TRYWAIT", s!"want{p}"] } } else r
+    | p :: ps =>
+      if !ps.all (· == p) then r
+      else { r with hint := { ops := (if i.hasMod "TRYWAIT" then #["TRYWAIT"] else #[]).push s!"want{p}" } }
     | [] => r
   let wb (resp : Resp) : List Write :=
     lanes.flatMap fun l =>

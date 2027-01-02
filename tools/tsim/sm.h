@@ -994,8 +994,9 @@ struct SmMem {
       }
     }
     countBank(w, conflicts);
-    // A try_wait answers here: its first lane's barrier past the phase of the parity it waits on.
-    if (r.hasHint("TRYWAIT")) {
+    // A barrier phase test (a try_wait or test_wait, its request marked with the phase its lanes wait past, `want`)
+    // answers here: its first lane's barrier past that phase.
+    {
       uint32_t lm = lanes & r.mask;
       long want = -1;
       if (r.hint)

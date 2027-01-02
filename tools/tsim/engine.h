@@ -193,6 +193,7 @@ struct Slot {
   std::deque<Event> synth, synthIssued;  // synthIssued: those issued, kept (their requests point into them)
   Event lastTry;
   bool lastTrySynth = false;
+  u64 lastTryIssued = 0;  // the cycle it issued
   size_t rejoinFrom = 0;
 
   const Event* current() const {
@@ -700,21 +701,43 @@ class Engine {
     st.au->start(t, Origin{si, s.smsp, s.cta, slot}, ev.op, ev.pc, st.outs);
   }
 
-  // splice: warp s's try_wait answered `ans`. Where the recording's answer was the other, the warp's path is
-  // made here through the spin loop (its branches on the wait's predicate, its sleeps, its retries) until it
-  // meets the recording's again just after a completed wait: a wait the timing holds until its barrier
-  // completes is one wait where the recording, its warps interleaved without time, may have spun.
+  // tryAt: another test of the barrier `tw` tests, by the instruction at `pc`: its request as that instruction makes
+  // it, a try_wait's held while the barrier is in the phase it waits past (hint "TRYWAIT"), a test_wait's not
+  // (`NV.SASS.phaseChk`).
+  Event tryAt(const Event& tw, u64 pc) const {
+    Event ev = tw;
+    ev.pc = (uint32_t)pc;
+    if (tw.req) {
+      auto r = std::make_shared<Req>(*tw.req);
+      r->hint.erase(std::remove(r->hint.begin(), r->hint.end(), std::string("TRYWAIT")), r->hint.end());
+      if (ins(pc).isTryWait) r->hint.insert(r->hint.begin(), "TRYWAIT");
+      ev.req = std::move(r);
+    }
+    return ev;
+  }
+
+  // splice: warp s's barrier phase test (a try_wait or test_wait) answered `ans`. Where the recording's answer was the
+  // other, the warp's path is made here through the spin loop (its branches on the wait's predicate, its sleeps, its
+  // retries) until it meets the recording's again just after a completed test: a wait the timing holds until its
+  // barrier completes is one wait where the recording, its warps interleaved without time, may have spun, its last
+  // test a test_wait's (ptxas's own wait in `tcgen05.alloc.cta_group::2`: a try_wait, then `NANOSLEEP` and a
+  // test_wait in a loop).
   void splice(Slot& s, bool ans) {
     const Event tw = s.lastTry;
     const auto& evs = s.trace->events;
     auto barrier = [](const Event& e) { return !e.req || e.req->lanes.empty() ? ~u64(0) : e.req->lanes[0].addr; };
+    if (!s.lastTrySynth && ans == tw.tryWaitTrue) return;
+    // A test_wait's answer reaches a warp that may have issued on past it (a try_wait holds its warp): the path is
+    // made from the test, so only where the warp has not.
+    if (!ins(tw.pc).isTryWait && s.lastIssue && *s.lastIssue != s.lastTryIssued)
+      throw std::runtime_error("tsim: a test_wait at code index " + std::to_string(tw.pc) +
+                               " answers otherwise than recorded after its warp issued past it");
     if (!s.lastTrySynth) {
-      if (ans == tw.tryWaitTrue) return;
       if (ans) {
-        // The recording spun: it goes on after its wait's first completed try.
+        // The recording spun: it goes on after its wait's first completed test.
         size_t k = s.cur;
         while (k < evs.size() && !(evs[k].kind == Kind::mem && evs[k].tryWaitTrue && barrier(evs[k]) == barrier(tw) &&
-                                   ins(evs[k].pc).isTryWait))
+                                   ins(evs[k].pc).isPhaseChk))
           ++k;
         if (k == evs.size()) throw std::runtime_error("tsim: a try_wait's spin the recording never completes");
         s.rejoinFrom = k + 1;
@@ -742,15 +765,6 @@ class Engine {
       const Static& in = ins(pc);
       Event ev;
       ev.pc = (uint32_t)pc; ev.m = tw.m; ev.on = tw.m; ev.kind = Kind::next;
-      if (in.isTryWait) {
-        if (ans) break;
-        ev = tw;
-        ev.pc = (uint32_t)pc;
-        out.push_back(std::move(ev));
-        s.cur = s.rejoinFrom;
-        s.synth = std::move(out);
-        return;
-      }
       if (in.braPlain && !in.predOperands && in.target != 0xFFFFFFFFu) {
         bool taken = true;
         if (in.guard >= 0) {
@@ -790,13 +804,11 @@ class Engine {
         pc += 1;
         continue;
       }
-      // A second test of the barrier the wait's predicate lets run (`@!P0 SYNCS.PHASECHK.TRANS64` after a failed
-      // wait): another try, as the wait itself.
-      if (in.guard >= 0 && (Loc)in.guard == pred && in.opcode == "SYNCS" && in.hasMod("PHASECHK")) {
+      // Another test of the barrier, unguarded or one the wait's predicate lets run (`@!P0 SYNCS.PHASECHK.TRANS64` after
+      // a failed wait): a wait that failed tries again there.
+      if (in.isPhaseChk && (in.guard < 0 || (Loc)in.guard == pred)) {
         if (ans) break;
-        ev = tw;
-        ev.pc = (uint32_t)pc;
-        out.push_back(std::move(ev));
+        out.push_back(tryAt(tw, pc));
         s.cur = s.rejoinFrom;
         s.synth = std::move(out);
         return;
@@ -938,9 +950,12 @@ class Engine {
         MemWb mw = mi->second;
         st.memWbs.erase(mi);
         const Static& in = ins(mw.pc);
-        if (s.atTryWait && in.isTryWait) {
-          s.atTryWait = false;
-          s.readyAt = std::max(s.readyAt, d.at);
+        // A barrier phase test's answer: a try_wait's resumes the warp it held; either takes the path the answer does.
+        if (in.isPhaseChk && (s.atTryWait || !in.isTryWait)) {
+          if (in.isTryWait) {
+            s.atTryWait = false;
+            s.readyAt = std::max(s.readyAt, d.at);
+          }
           if (d.answer >= 0) splice(s, d.answer == 1);
         }
         if (s.pw) s.pw->remove(in.writes);
@@ -1412,9 +1427,10 @@ class Engine {
       v.erase(std::remove_if(v.begin(), v.end(), [t](u64 x) { return x <= t; }), v.end());
       v.push_back(release);
     }
-    if (e.kind == Kind::mem && in.isTryWait) {
+    if (e.kind == Kind::mem && in.isPhaseChk) {
       s.lastTry = e;
       s.lastTrySynth = synthetic;
+      s.lastTryIssued = t;
     }
     bool indirect = in.isIndirect;
     u64 redirect = 0;
