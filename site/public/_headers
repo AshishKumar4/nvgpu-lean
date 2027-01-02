@@ -1,0 +1,5 @@
+# Listings are text, which the edge compresses.
+/demo/kernels/*.sass
+  Content-Type: text/plain; charset=utf-8
+/demo/kernels/*.elf
+  Content-Type: text/plain; charset=utf-8

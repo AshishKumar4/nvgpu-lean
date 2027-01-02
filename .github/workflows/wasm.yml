@@ -17,8 +17,8 @@ concurrency:
 env:
   EMSCRIPTEN: 7.0.5
 jobs:
-  # The C of the simulator and of Lean's library, and what the native simulator says of each kernel.
-  native:
+  # The C of the simulator and of Lean's library, and the native simulator.
+  c:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
@@ -39,7 +39,7 @@ jobs:
           restore-keys: |
             lake-wasm-${{ hashFiles('lean-toolchain') }}-
             lake-${{ hashFiles('lean-toolchain') }}-
-      - run: lake build WasmDemo sim ptx-audit ptx spec-ptx
+      - run: lake build WasmDemo sim
       - uses: actions/cache/restore@v4
         id: c
         with:
@@ -59,50 +59,56 @@ jobs:
         with:
           path: .lake/build/wasm/c
           key: wasm-c-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('tools/wasm/build.py') }}
-      - run: cd .lake/build && find ir wasm/c -name "*.c" | tar cf "$GITHUB_WORKSPACE/c.tar" -T -
+      - run: cd .lake/build && { find ir wasm/c -name "*.c"; echo bin/sim; } | tar cf "$GITHUB_WORKSPACE/c.tar" -T -
       - uses: actions/upload-artifact@v4
         with:
           name: c
           path: c.tar
           retention-days: 3
+
+  # The demo's kernels from their sources, which must be those committed.
+  kernels:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
       - name: CUDA compiler tools
         run: sh tools/cuda/install.sh "$HOME/cuda" && echo "$HOME/cuda/bin" >> "$GITHUB_PATH"
-      - name: The reference of tc5mx, from the PTX interpreter
-        run: |
-          python3 -c "import json; d=json.load(open('examples/specs/tc5mx.json')); del d['expect']; json.dump(d, open('examples/specs/tc5mx_ref.json','w'))"
-          lake exe spec-ptx examples/specs/tc5mx_ref.json --gpu b200 --schedules 1 --save ref
-          rm examples/specs/tc5mx_ref.json
-          cp ref/0-out.bin examples/specs/tc5mx.expected.bin
-          mkdir -p site/public/demo/bootstrap && cp ref/0-out.bin site/public/demo/bootstrap/tc5mx.expected.bin
-      - name: Kernels
-        run: tools/wasm/fixtures.py && tools/wasm/mnist.py
+      - run: tools/wasm/fixtures.py && tools/wasm/mnist.py
       - uses: actions/upload-artifact@v4
         with:
           name: kernels
           path: site/public/demo
           retention-days: 7
-      - name: Kernels as committed
-        run: git status --short site/public/demo
-      - name: Probe
-        run: |
-          for g in b300:sm_103a h100:sm_90a a100-80:sm_80; do for b in 16 64; do for f in --functional "" --races; do
-            s=$(date +%s%N); echo "== $g $b $f"
-            timeout 60 .lake/build/bin/sim site/public/demo/kernels/${g#*:}/mnist$b.json --gpu ${g%:*} $f 2>&1 | grep "^launch\|  cycles\|instructions\|stalls\|race\|simulator\|hazard" | cut -c1-220 | head -24
-            echo "$((($(date +%s%N) - s) / 1000000)) ms"
-          done; done; done
-      - name: The native simulator on each
-        run: tools/wasm/native.sh native
+      - run: git status --short site/public/demo
+
+  # What the native simulator says of each.
+  native:
+    needs: [c, kernels]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: c
+      - run: mkdir -p .lake/build && tar xf c.tar -C .lake/build
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernels
+          path: site/public/demo
+      - run: tools/wasm/native.sh native
       - uses: actions/upload-artifact@v4
         with:
           name: native
           path: native
           retention-days: 7
 
-  # The module, for 64-bit memory and for browsers without it, and its answers against the native simulator's.
+  # The module, for 64-bit memory and for browsers without it.
   module:
-    needs: native
+    needs: c
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -113,9 +119,6 @@ jobs:
         with:
           version: ${{ env.EMSCRIPTEN }}
           actions-cache-folder: emsdk-cache
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
       - name: Lean toolchain
         run: |
           curl -fsSL -o "$RUNNER_TEMP/elan.tgz" https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
@@ -143,6 +146,25 @@ jobs:
           name: module${{ matrix.bits }}
           path: site/public/demo/nvgpu*
           retention-days: 7
+
+  # The module's answers against the native simulator's.
+  answers:
+    needs: [module, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        bits: [64, 32]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: module${{ matrix.bits }}
+          path: site/public/demo
       - uses: actions/download-artifact@v4
         with:
           name: kernels
@@ -151,12 +173,11 @@ jobs:
         with:
           name: native
           path: native
-      - name: The module's answers against the native simulator's
-        run: node tools/wasm/smoke.mjs ${{ matrix.bits }} native
+      - run: node tools/wasm/smoke.mjs ${{ matrix.bits }} native
 
-  # The page in browsers; what passes is kept for the site.
+  # The page in browsers.
   page:
-    needs: module
+    needs: [module, kernels]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -189,6 +210,19 @@ jobs:
           name: shots
           path: shots
           retention-days: 7
+
+  # What passed is kept for the site.
+  keep:
+    needs: [answers, page]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: module*
+          merge-multiple: true
+          path: site/public/demo
       - uses: actions/cache/save@v4
         with:
           path: site/public/demo/nvgpu*

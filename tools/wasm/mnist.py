@@ -71,13 +71,13 @@ def tensor_map(name, buffer, dims, lines, along):
 
 
 def shared(target, n, k, a_along, b_along):
-    """The shared memory a product of N columns over at most K takes (mnist.cu, `product`): on Blackwell its operands'
-    boxes, on Hopper its operands and 64 rows of D, on Ampere those rows."""
-    if target in ("sm_100a", "sm_103a"):
-        boxes = (k + 31) // 32
-        return (128 * boxes * 128 if a_along else 64 * k * 4) + (n * boxes * 128 if b_along else (n + 31) // 32 * 128 * k)
-    columns = max(n, 64)
-    return 64 * columns * 4 + ((64 + columns) * k * 4 if target == "sm_90a" else 0)
+    """The shared memory a product of N columns over at most K takes (mnist.cu, `product`): 64 rows of D but on
+    Blackwell, and but on Ampere the operands, a K-major one (and on Blackwell either) in whole boxes of 32 floats."""
+    blackwell = target in ("sm_100a", "sm_103a")
+    boxes = (k + 31) // 32
+    a = 128 * boxes * 128 if a_along else 64 * k * 4
+    b = n * boxes * 128 if b_along else (n + 31) // 32 * 128 * k if blackwell else n * k * 4
+    return (0 if blackwell else 64 * n * 4) + (0 if target == "sm_80" else a + b)
 
 
 def spec(batch, target):
@@ -89,6 +89,7 @@ def spec(batch, target):
     def stored(name, path):
         return {"gen": "file", "path": path}
 
+    rows = max(batch, 64)  # of D, and so of its first operand where that is K-major: tcgen05.mma takes no fewer
     return {
         "buffers": [
             {"name": "x", "bytes": ROWS * 1024, "init": stored("x", "../mnist.x.bin")},
@@ -99,11 +100,11 @@ def spec(batch, target):
             {"name": "dh", "bytes": 128 * 256}, {"name": "score", "bytes": 8},
             {"name": "now", "bytes": 12, "writes": [{"offset": 0, "s32": batch}, {"offset": 4, "s32": 0}, {"offset": 8, "f32": RATE[batch]}]}],
         "tensorMaps": [
-            tensor_map("x_by_k", "x", [256, ROWS], batch, True), tensor_map("x_by_n", "x", [256, ROWS], batch, False),
+            tensor_map("x_by_k", "x", [256, ROWS], rows, True), tensor_map("x_by_n", "x", [256, ROWS], batch, False),
             tensor_map("w1_by_k", "w1", [256, 64], 64, True),
-            tensor_map("h_by_k", "h", [64, 128], batch, True), tensor_map("h_by_m", "h", [64, 128], batch, False),
+            tensor_map("h_by_k", "h", [64, 128], rows, True), tensor_map("h_by_m", "h", [64, 128], batch, False),
             tensor_map("w2_by_k", "w2", [64, 16], 16, True), tensor_map("w2_by_n", "w2", [64, 16], 16, False),
-            tensor_map("dl_by_k", "dl", [32, 128], batch, True), tensor_map("dl_by_n", "dl", [32, 128], batch, False),
+            tensor_map("dl_by_k", "dl", [32, 128], rows, True), tensor_map("dl_by_n", "dl", [32, 128], batch, False),
             tensor_map("dh_by_m", "dh", [64, 128], batch, False)],
         "steps": [
             launch("forward1", (64, 256, True, True), "x_by_k", "w1_by_k", "x", "w1", "h", "now"),
