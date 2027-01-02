@@ -5,9 +5,8 @@ import GpuChoice from './GpuChoice.astro';
 import { tensors } from './presets';
 ---
 
-<section class="band demo-tensor" id="tensor">
-	<h2 class="band-title">Watch a tensor core multiply</h2>
-	<p class="band-lede">
+<section class="demo-tensor" id="tensor" role="tabpanel" aria-labelledby="tensor-tab" hidden>
+	<p class="demo-lede">
 		AI training is mostly matrix multiplication, and this is the B300 unit that does it. Each kernel
 		below is real machine code from NVIDIA’s compiler, running here instruction by instruction.
 	</p>

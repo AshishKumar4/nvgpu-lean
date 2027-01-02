@@ -1,0 +1,58 @@
+---
+// The live demo, whole: its four parts a tab each. The simulator loads when the first of them comes near the screen.
+import './demo.css';
+import Editor from './Editor.astro';
+import Picture from './Picture.astro';
+import Tensor from './Tensor.astro';
+import Train from './Train.astro';
+
+interface Props {
+	/** The page's own title, where the demo is the page. */
+	title?: boolean;
+}
+const Title = Astro.props.title ? 'h1' : 'h2';
+const tabs = [
+	['picture', 'Break a kernel'],
+	['train', 'Train on MNIST'],
+	['tensor', 'Tensor core'],
+	['editor', 'Write PTX'],
+];
+---
+
+<div class="demo">
+	<Title class="band-title" id={Astro.props.title ? '_top' : undefined}>A B300, live in this tab</Title>
+	<p class="band-lede">
+		Everything below runs on a simulated NVIDIA B300, cycle by cycle, on your own processor. There is no
+		GPU and no server.
+	</p>
+	<div class="demo-parts" role="tablist" aria-label="Live demos">
+		{tabs.map(([id, name], i) => (
+			<button type="button" role="tab" id={`${id}-tab`} aria-controls={id} aria-selected={i === 0 ? 'true' : 'false'}>{name}</button>
+		))}
+	</div>
+	<Picture />
+	<Train />
+	<Tensor />
+	<Editor />
+</div>
+
+<script>
+	const parts = [...document.querySelectorAll<HTMLButtonElement>('.demo-parts [role=tab]')];
+	const show = (chosen: HTMLButtonElement) => {
+		for (const tab of parts) {
+			tab.setAttribute('aria-selected', String(tab === chosen));
+			document.getElementById(tab.getAttribute('aria-controls')!)!.hidden = tab !== chosen;
+		}
+	};
+	for (const tab of parts) tab.addEventListener('click', () => show(tab));
+	// A link to one part opens it: /demo/#train.
+	const linked = () => {
+		const tab = parts.find((entry) => `#${entry.getAttribute('aria-controls')}` === location.hash);
+		if (tab) {
+			show(tab);
+			tab.scrollIntoView();
+		}
+	};
+	addEventListener('hashchange', linked);
+	linked();
+</script>

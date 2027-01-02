@@ -1,0 +1,121 @@
+---
+// A perceptron trained on MNIST digits, every multiply a tensor-core instruction on the simulated GPU.
+import { Code } from '@astrojs/starlight/components';
+import Command from './Command.astro';
+import GpuChoice from './GpuChoice.astro';
+
+const torch = `import torch
+import torch.nn.functional as F
+
+w1 = torch.randn(64, 256, device="cuda") * (2 / 256) ** 0.5
+w2 = torch.randn(10, 64, device="cuda") * (2 / 64) ** 0.5
+w1.requires_grad_(), w2.requires_grad_()
+
+for x, label in batches:          # 16 x 16 digits
+    h = F.relu(x @ w1.T)
+    loss = F.cross_entropy(h @ w2.T, label)
+    loss.backward()
+    with torch.no_grad():
+        for w in (w1, w2):
+            w -= rate * w.grad
+            w.grad = None`;
+
+const jax = `import jax
+import jax.numpy as jnp
+
+k1, k2 = jax.random.split(jax.random.key(0))
+w = (jax.random.normal(k1, (64, 256)) * (2 / 256) ** 0.5,
+     jax.random.normal(k2, (10, 64)) * (2 / 64) ** 0.5)
+
+def loss(w, x, label):            # 16 x 16 digits
+    h = jax.nn.relu(x @ w[0].T)
+    p = jax.nn.log_softmax(h @ w[1].T)
+    return -p[jnp.arange(len(label)), label].mean()
+
+@jax.jit
+def step(w, x, label):
+    g = jax.grad(loss)(w, x, label)
+    return jax.tree.map(lambda w, g: w - rate * g, w, g)
+
+for x, label in batches:
+    w = step(w, x, label)`;
+---
+
+<section class="demo-train" id="train" role="tabpanel" aria-labelledby="train-tab" hidden>
+	<p class="demo-lede">
+		A small neural network learns to read digits, on real MNIST images. Each training step is five GPU
+		kernels. Press Train, then draw a digit of your own.
+	</p>
+	<div class="demo-train-grid">
+		<div class="demo-panel demo-source-panel">
+			<div class="demo-choice" data-part="language" role="group" aria-label="Framework">
+				<button type="button" data-value="torch" aria-pressed="true">PyTorch</button>
+				<button type="button" data-value="jax" aria-pressed="false">JAX</button>
+			</div>
+			<div data-part="torch"><Code code={torch} lang="python" /></div>
+			<div data-part="jax" hidden><Code code={jax} lang="python" /></div>
+			<p class="demo-note">
+				What runs here is this step written in CUDA and compiled ahead of time to B300 machine code: five
+				kernels, their multiplies <code>tcgen05.mma</code>.
+			</p>
+			<a class="button" href="https://colab.research.google.com/github/AshishKumar4/nvgpu-lean/blob/main/examples/colab_b300_mnist.ipynb">
+				Run the PyTorch and JAX code itself in Colab
+			</a>
+			<p class="demo-note">Unmodified PyTorch and JAX on the same simulated B300. A free CPU runtime is enough.</p>
+		</div>
+
+		<div class="demo-panel">
+			<div class="demo-row">
+				<div class="demo-toolbar">
+					<button type="button" class="demo-go" data-part="go" disabled>Train</button>
+					<button type="button" class="button" data-part="reset" disabled>Start over</button>
+				</div>
+				<div class="demo-choice" data-part="batch" role="group" aria-label="Images per step">
+					<button type="button" data-value="16" aria-pressed="false">16 images</button>
+					<button type="button" data-value="64" aria-pressed="true">64</button>
+					<button type="button" data-value="128" aria-pressed="false">128</button>
+				</div>
+			</div>
+			<dl class="demo-stats">
+				<div><dt>Step</dt><dd data-part="step">0</dd></div>
+				<div><dt>Loss</dt><dd data-part="loss">–</dd></div>
+				<div><dt>Right on 256 unseen digits</dt><dd data-part="accuracy">–</dd></div>
+			</dl>
+			<canvas class="demo-curve" data-part="curve"></canvas>
+			<p class="demo-status" data-part="status" aria-live="polite"></p>
+			<div class="demo-draw">
+				<div>
+					<h3>Draw a digit</h3>
+					<canvas data-part="pad" width="280" height="280" aria-label="Draw a digit here"></canvas>
+					<button type="button" class="button" data-part="clear">Clear</button>
+				</div>
+				<div>
+					<h3 data-part="guess">The network’s guess</h3>
+					<ol data-part="confidence"></ol>
+				</div>
+			</div>
+		</div>
+	</div>
+
+	<div class="demo-panel demo-step">
+		<div class="demo-row">
+			<h2>One training step, timed</h2>
+			<GpuChoice />
+		</div>
+		<dl class="demo-stats">
+			<div><dt>MFU</dt><dd data-part="mfu">–</dd></div>
+			<div><dt>A step takes</dt><dd data-part="time">–</dd></div>
+			<div><dt>Floating-point operations</dt><dd data-part="flops">–</dd></div>
+		</dl>
+		<p class="demo-note" data-part="mfu-note"></p>
+		<ul class="demo-kernels" data-part="kernels"></ul>
+		<h3>Where the threads spent it</h3>
+		<div data-part="breakdown"></div>
+	</div>
+	<Command />
+</section>
+
+<script>
+	import { startTrain } from './train';
+	startTrain(document.querySelector<HTMLElement>('#train')!);
+</script>

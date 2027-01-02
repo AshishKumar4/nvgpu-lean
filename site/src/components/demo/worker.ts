@@ -62,14 +62,18 @@ async function start({ bits, compiled: given }: ToWorker & { type: 'start' }): P
 
 async function stage(path: string): Promise<void> {
 	if (staged.has(path)) return;
-	const data = new Uint8Array(await (await fetched(path)).arrayBuffer());
+	write(path, new Uint8Array(await (await fetched(path)).arrayBuffer()));
+}
+
+function write(path: string, data: Uint8Array): void {
 	simulator.FS.mkdirTree(`/${path.slice(0, path.lastIndexOf('/'))}`);
 	simulator.FS.writeFile(`/${path}`, data);
 	staged.add(path);
 }
 
-async function answer({ request, files }: ToWorker & { type: 'run' }): Promise<void> {
+async function answer({ request, files, data }: ToWorker & { type: 'run' }): Promise<void> {
 	await Promise.all(files.map(stage));
+	for (const [path, bytes] of Object.entries(data ?? {})) write(path, bytes);
 	lines = [];
 	const began = performance.now();
 	const said = simulator.ccall('nvgpu_answer', 'string', ['string'], [JSON.stringify(request)]) as string;

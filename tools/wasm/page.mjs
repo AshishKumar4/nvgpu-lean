@@ -46,7 +46,12 @@ for (const name of browsers) {
 			([at, wanted]) => new RegExp(wanted).test(document.querySelector(at)?.innerText ?? ''), [selector, pattern.source], { timeout: 180_000 });
 		try {
 			let began = Date.now();
-			await page.goto(`${site}/demo/`);
+			await page.goto(`${site}/`);
+			const asked = [];
+			page.on('request', (request) => request.url().includes('/demo/nvgpu') && asked.push(request.url()));
+			await page.waitForTimeout(1500);
+			check(asked.length === 0, 'the landing page loads no simulator before its demo is near');
+			await page.locator('#live-demo').scrollIntoViewIfNeeded();
 			await settled('#picture [data-part=verdict]', /every pixel right/);
 			console.log(`  loaded and ran the picture in ${Date.now() - began} ms; ${(await text('#picture [data-part=stats]')).replace(/\n/g, ' ')}`);
 			check(!page.url().includes('isolated') && !(await page.evaluate(() => crossOriginIsolated)), 'no cross-origin isolation');
@@ -66,7 +71,28 @@ for (const name of browsers) {
 			await page.locator('#picture .demo-compare').scrollIntoViewIfNeeded();
 			await shot('compare');
 
-			await page.locator('#tensor').scrollIntoViewIfNeeded();
+			await page.goto(`${site}/demo/#train`);
+			await settled('#train [data-part=status]', /Ready/);
+			console.log(`  timed a training step: ${(await text('#train .demo-step .demo-stats')).replace(/\n/g, ' ')}; ${(await text('#train [data-part=kernels]')).replace(/\n/g, ' ')}`);
+			await shot('train-timed');
+			const pad = await page.locator('#train [data-part=pad]').boundingBox();
+			await page.mouse.move(pad.x + pad.width * 0.55, pad.y + pad.height * 0.15);
+			await page.mouse.down();
+			await page.mouse.move(pad.x + pad.width * 0.5, pad.y + pad.height * 0.85, { steps: 12 });
+			await page.mouse.up();
+			await page.click('#train [data-part=go]');
+			began = Date.now();
+			await page.waitForFunction(() => Number(document.querySelector('#train [data-part=step]').innerText) >= 49, undefined, { timeout: 300_000 });
+			await page.click('#train [data-part=go]');
+			await settled('#train [data-part=go]', /Train/);
+			console.log(`  48 steps in ${Date.now() - began} ms: loss ${await text('#train [data-part=loss]')}, ${await text('#train [data-part=accuracy]')} right; ${await text('#train [data-part=status]')}`);
+			check(Number.parseInt(await text('#train [data-part=accuracy]'), 10) >= 70, 'the network learned');
+			await settled('#train [data-part=guess]', /It reads 1/);
+			check(true, `a drawn one: ${await text('#train [data-part=guess]')}`);
+			await page.locator('#train').scrollIntoViewIfNeeded();
+			await shot('train');
+
+			await page.click('#tensor-tab');
 			for (const tab of await page.locator('#tensor [data-part=tabs] button').all()) {
 				await tab.click();
 				await page.waitForFunction(() => document.querySelector('#tensor').classList.contains('is-running'));
@@ -88,7 +114,7 @@ for (const name of browsers) {
 			check((await text('#tensor [data-part=refused]')).startsWith('The H100 refuses'), `H100: ${await text('#tensor [data-part=refused] code')}`);
 			await shot('refused');
 
-			await page.locator('#editor').scrollIntoViewIfNeeded();
+			await page.click('#editor-tab');
 			for (const tab of await page.locator('#editor [data-part=tabs] button').all()) {
 				await tab.click();
 				await settled('#editor [data-part=verdict]', /No race/);

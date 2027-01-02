@@ -64,11 +64,11 @@ __device__ unsigned long long desc(const Operand& o, const unsigned char* at, in
 
 // D = A B' of `m` (64 or 128) by N over `k`, at most K; `store(row, column, values)` for each thread's row, 64 columns
 // at a time. A is K-major, or MN-major with 64 rows; an operand takes whole boxes of 32 floats.
-template <int N, int K, bool A_ALONG, bool B_ALONG, class Store>
+template <int N, int K, bool A_ALONG, class Store>
 __device__ void product(const Operand& a, const Operand& b, int m, int rows, int k, Store store) {
-  constexpr int BOXES = (K + 31) / 32;
-  __shared__ alignas(1024) unsigned char sa[A_ALONG ? 128 * BOXES * 128 : 64 * K * 4];
-  __shared__ alignas(1024) unsigned char sb[B_ALONG ? N * BOXES * 128 : (N + 31) / 32 * 128 * K];
+  extern __shared__ __align__(1024) unsigned char dynamic[];  // A, then B
+  unsigned char* const sa = dynamic;
+  unsigned char* const sb = sa + (A_ALONG ? 128 * ((K + 31) / 32) * 128 : 64 * K * 4);
   __shared__ alignas(8) unsigned long long loaded, done;
   __shared__ unsigned columns;
   constexpr int COLUMNS = N < 32 ? 32 : N;
@@ -132,12 +132,14 @@ __device__ void product(const Operand& a, const Operand& b, int m, int rows, int
 #else
 
 // D to shared memory, 64 rows of it at a time; then each thread its row, as on Blackwell.
-template <int N, int K, bool, bool, class Store>
+template <int N, int K, bool, class Store>
 __device__ void product(const Operand& a, const Operand& b, int m, int rows, int k, Store store) {
   constexpr int COLUMNS = N < 64 ? 64 : N;
-  __shared__ float sd[64 * COLUMNS];
+  extern __shared__ __align__(1024) unsigned char dynamic[];  // D; on Hopper A and B after it
+  float* const sd = (float*)dynamic;
 #if defined(__CUDA_ARCH_FEAT_SM90_ALL)
-  __shared__ alignas(16) unsigned char sa[64 * K * 4], sb[COLUMNS * K * 4];
+  unsigned char* const sa = dynamic + 64 * COLUMNS * 4;
+  unsigned char* const sb = sa + 64 * K * 4;
 #endif
   const int t = threadIdx.x, w = t / 32, l = t % 32;
   for (int half = 0; half < m; half += 64) {
@@ -204,7 +206,7 @@ extern "C" __global__ void __launch_bounds__(128) forward1(const __grid_constant
                                    const float* x, const float* w1, float* h, const Batch* now) {
   const Batch batch = *now;
   const Operand a{&x_map, x, 256, batch.first, true}, b{&w1_map, w1, 256, 0, true};
-  product<64, 256, true, true>(a, b, rounded(batch.size), batch.size, 256, [&](int row, int, const float* d) {
+  product<64, 256, true>(a, b, rounded(batch.size), batch.size, 256, [&](int row, int, const float* d) {
     for (int c = 0; c < 64; c += 4)
       *(float4*)(h + row * 64 + c) = make_float4(fmaxf(d[c], 0), fmaxf(d[c + 1], 0), fmaxf(d[c + 2], 0), fmaxf(d[c + 3], 0));
   });
@@ -216,7 +218,7 @@ extern "C" __global__ void __launch_bounds__(128) forward2(const __grid_constant
   const Batch batch = *now;
   const Operand a{&h_map, h, 64, 0, true}, b{&w2_map, w2, 64, 0, true};
   float loss = 0, hit = 0;
-  product<16, 64, true, true>(a, b, rounded(batch.size), batch.size, 64, [&](int row, int, const float* d) {
+  product<16, 64, true>(a, b, rounded(batch.size), batch.size, 64, [&](int row, int, const float* d) {
     const int label = labels[batch.first + row];
     float top = d[0], sum = 0, e[10];
     for (int c = 1; c < 10; ++c) top = fmaxf(top, d[c]);
@@ -253,7 +255,7 @@ extern "C" __global__ void __launch_bounds__(128) backward(const __grid_constant
                                    const float* dl, const float* w2, const float* h, float* dh, const Batch* now) {
   const Batch batch = *now;
   const Operand a{&dl_map, dl, 32, 0, true}, b{&w2_map, w2, 64, 0, false};
-  product<64, 16, true, false>(a, b, rounded(batch.size), batch.size, 16, [&](int row, int, const float* d) {
+  product<64, 16, true>(a, b, rounded(batch.size), batch.size, 16, [&](int row, int, const float* d) {
     for (int c = 0; c < 64; c += 4) {
       const float4 on = *(const float4*)(h + row * 64 + c);
       *(float4*)(dh + row * 64 + c) = make_float4(on.x > 0 ? d[c] : 0, on.y > 0 ? d[c + 1] : 0, on.z > 0 ? d[c + 2] : 0, on.w > 0 ? d[c + 3] : 0);
@@ -265,7 +267,7 @@ extern "C" __global__ void __launch_bounds__(128) update2(const __grid_constant_
                                   const float* h, const float* dl, float* w2, const Batch* now) {
   const Batch batch = *now;
   const Operand a{&h_map, h, 64, 0, false}, b{&dl_map, dl, 32, 0, false};
-  product<16, 128, false, false>(a, b, 64, 64, batch.size, [&](int row, int, const float* d) {
+  product<16, 128, false>(a, b, 64, 64, batch.size, [&](int row, int, const float* d) {
     for (int c = 0; c < 10; ++c) w2[c * 64 + row] -= batch.rate * d[c];
   });
 }
@@ -274,7 +276,7 @@ extern "C" __global__ void __launch_bounds__(128) update1(const __grid_constant_
                                   const float* dh, const float* x, float* w1, const Batch* now) {
   const Batch batch = *now;
   const Operand a{&dh_map, dh, 64, 0, false}, b{&x_map, x, 256, batch.first, false};
-  product<256, 128, false, false>(a, b, 64, 64, batch.size, [&](int row, int c, const float* d) {
+  product<256, 128, false>(a, b, 64, 64, batch.size, [&](int row, int c, const float* d) {
     for (int i = 0; i < 64; i += 4) {
       float4* w = (float4*)(w1 + row * 256 + c + i);
       const float4 v = *w;

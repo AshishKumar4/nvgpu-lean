@@ -26,14 +26,15 @@ export function startPicture(root: HTMLElement): void {
 	let current: Run<SimAnswer> | undefined;
 	let redraw = () => {};
 	let expected: Uint8Array;
+	let loaded: Promise<void> | undefined;
 
-	const images = Promise.all([pixels('rotate.in.bin'), pixels('rotate.expected.bin')]).then(([input, right]) => {
+	const images = () => (loaded ??= Promise.all([pixels('rotate.in.bin'), pixels('rotate.expected.bin')]).then(([input, right]) => {
 		expected = right;
 		paint(canvas('input'), input, size);
 		const blank = new Uint8Array(input.length);
 		paint(canvas('output'), blank, size);
 		paintWrong(canvas('wrong'), right, [], size);
-	});
+	}));
 
 	const status = $('status');
 	const progress = $('progress');
@@ -116,6 +117,7 @@ export function startPicture(root: HTMLElement): void {
 		const [on, race] = [gpu, broken];
 		let ran = answers.get(`${on.key} ${race}`);
 		root.classList.toggle('is-running', ran === undefined);
+		void images();
 		if (!ran) {
 			current = ask(on, race, true, heard);
 			try {
@@ -129,7 +131,7 @@ export function startPicture(root: HTMLElement): void {
 				if (on === gpu && race === broken) root.classList.remove('is-running');
 			}
 		}
-		await images;
+		await images();
 		if (on === gpu && race === broken) draw(ran);
 	}
 
@@ -182,5 +184,12 @@ export function startPicture(root: HTMLElement): void {
 
 	onTheme(() => redraw());
 	addEventListener('resize', () => redraw());
-	void show();
+
+	// The simulator loads and the first run starts as the demo nears the screen.
+	const near = new IntersectionObserver((entries) => {
+		if (!entries.some((entry) => entry.isIntersecting)) return;
+		near.disconnect();
+		void show();
+	}, { rootMargin: '300px' });
+	near.observe(root);
 }

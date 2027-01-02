@@ -70,10 +70,21 @@ def tensor_map(name, buffer, dims, lines, along):
             "swizzle": "128B" if along else "128B_atom_32B"}
 
 
-def spec(batch):
-    def launch(function, *params):
+def shared(target, n, k, a_along, b_along):
+    """The shared memory a product of N columns over at most K takes (mnist.cu, `product`): on Blackwell its operands'
+    boxes, on Hopper its operands and 64 rows of D, on Ampere those rows."""
+    if target in ("sm_100a", "sm_103a"):
+        boxes = (k + 31) // 32
+        return (128 * boxes * 128 if a_along else 64 * k * 4) + (n * boxes * 128 if b_along else (n + 31) // 32 * 128 * k)
+    columns = max(n, 64)
+    return 64 * columns * 4 + ((64 + columns) * k * 4 if target == "sm_90a" else 0)
+
+
+def spec(batch, target):
+    def launch(function, product, *params):
         given = [{"ordinal": i, **({"tensorMap": p} if "_by_" in p else {"ptr": p})} for i, p in enumerate(params)]
-        return {"launch": {"code": "mnist", "function": function, "grid": [1], "block": [128], "params": given}}
+        return {"launch": {"code": "mnist", "function": function, "grid": [1], "block": [128],
+                           "dynamicShared": shared(target, *product), "params": given}}
 
     def stored(name, path):
         return {"gen": "file", "path": path}
@@ -95,11 +106,11 @@ def spec(batch):
             tensor_map("dl_by_k", "dl", [32, 128], batch, True), tensor_map("dl_by_n", "dl", [32, 128], batch, False),
             tensor_map("dh_by_m", "dh", [64, 128], batch, False)],
         "steps": [
-            launch("forward1", "x_by_k", "w1_by_k", "x", "w1", "h", "now"),
-            launch("forward2", "h_by_k", "w2_by_k", "h", "w2", "labels", "p", "dl", "score", "now"),
-            launch("backward", "dl_by_k", "w2_by_n", "dl", "w2", "h", "dh", "now"),
-            launch("update2", "h_by_m", "dl_by_n", "h", "dl", "w2", "now"),
-            launch("update1", "dh_by_m", "x_by_n", "dh", "x", "w1", "now")],
+            launch("forward1", (64, 256, True, True), "x_by_k", "w1_by_k", "x", "w1", "h", "now"),
+            launch("forward2", (16, 64, True, True), "h_by_k", "w2_by_k", "h", "w2", "labels", "p", "dl", "score", "now"),
+            launch("backward", (64, 16, True, False), "dl_by_k", "w2_by_n", "dl", "w2", "h", "dh", "now"),
+            launch("update2", (16, 128, False, False), "h_by_m", "dl_by_n", "h", "dl", "w2", "now"),
+            launch("update1", (256, 128, False, False), "dh_by_m", "x_by_n", "dh", "x", "w1", "now")],
     }
 
 
@@ -117,7 +128,7 @@ def main():
     (kernels / "mnist.w2.bin").write_bytes(floats(draw.gauss(0, (2 / 64) ** 0.5) if c < 10 else 0.0 for c in range(16) for _ in range(64)))
     for batch in RATE:
         for target in TARGETS:
-            (kernels / target / f"mnist{batch}.json").write_text(json.dumps(spec(batch)) + "\n")
+            (kernels / target / f"mnist{batch}.json").write_text(json.dumps(spec(batch, target)) + "\n")
 
 
 if __name__ == "__main__":

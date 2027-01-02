@@ -99,7 +99,7 @@ export interface PtxRequest {
 
 export type ToWorker =
 	| { type: 'start'; bits: 64 | 32; compiled?: WebAssembly.Module }
-	| { type: 'run'; request: SimRequest | PtxRequest; files: string[] };
+	| { type: 'run'; request: object; files: string[]; data?: Record<string, Uint8Array<ArrayBuffer>> };
 
 export type FromWorker =
 	| { type: 'loading'; loaded: number; total: number }
@@ -141,26 +141,35 @@ export function onLoading(listener: (loaded: number, total: number) => void): vo
 	loading.add(listener);
 }
 
-function start(): Promise<void> {
-	workers += 1;
+/** A worker with its simulator started. */
+function born(): Promise<Worker> {
 	const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 	return new Promise((resolve, reject) => {
+		const failed = (message: string) => {
+			worker.terminate();
+			reject(new Error(message));
+		};
 		worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
 			if (data.type === 'loading') for (const listener of loading) listener(data.loaded, data.total);
-			if (data.type === 'failed') {
-				workers -= 1;
-				worker.terminate();
-				reject(new Error(data.message));
-			}
+			if (data.type === 'failed') failed(data.message);
 			if (data.type === 'ready') {
 				compiled = data.compiled;
-				idle.push(worker);
-				resolve();
+				resolve(worker);
 			}
 		};
-		worker.onerror = (event) => reject(new Error(event.message));
+		worker.onerror = (event) => failed(event.message);
 		worker.postMessage({ type: 'start', bits: memory64 ? 64 : 32, compiled } satisfies ToWorker);
 	});
+}
+
+async function start(): Promise<void> {
+	workers += 1;
+	try {
+		idle.push(await born());
+	} catch (error) {
+		workers -= 1;
+		throw error;
+	}
 }
 
 /** The first worker's start, which fetches and compiles the module. */
@@ -197,6 +206,34 @@ function hand(worker: Worker, job: Job): void {
 	};
 	worker.onerror = (event) => broken(event.message);
 	worker.postMessage(job.message);
+}
+
+/** A simulator of one's own, for requests that go on from each other (`open`, then `step`), answered in turn. */
+export interface Seat {
+	/** `data`: files written under /demo's paths before the request, each time. */
+	ask<A>(request: object, files: string[], data?: Record<string, Uint8Array<ArrayBuffer>>, heard?: (line: string) => void): Promise<Answered<A>>;
+}
+
+export async function claim(): Promise<Seat> {
+	await ready();
+	const worker = await born();
+	let last: Promise<unknown> = Promise.resolve();
+	const one = (message: ToWorker, heard?: (line: string) => void) => new Promise<Answered<never>>((resolve, reject) => {
+		worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+			if (data.type === 'line') heard?.(data.line);
+			if (data.type === 'answer') resolve(data as unknown as Answered<never>);
+			if (data.type === 'failed') reject(new Error(data.message));
+		};
+		worker.onerror = (event) => reject(new Error(event.message));
+		worker.postMessage(message);
+	});
+	return {
+		ask: (request, files, data, heard) => {
+			const answer = last.then(() => one({ type: 'run', request, files, data }, heard));
+			last = answer.catch(() => {});
+			return answer;
+		},
+	};
 }
 
 export interface Run<A> {

@@ -1,25 +1,20 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
-import Editor from '../components/demo/Editor.astro';
-import Picture from '../components/demo/Picture.astro';
-import Tensor from '../components/demo/Tensor.astro';
+import B300LiveDemos from '../components/demo/B300LiveDemos.astro';
 import '../styles/landing.css';
-import '../components/demo/demo.css';
 ---
 
 <StarlightPage
 	frontmatter={{
 		title: 'Live demo',
-		description: 'An NVIDIA B300 simulated cycle by cycle in your browser: break a kernel, watch a tensor core multiply, edit PTX.',
+		description: 'An NVIDIA B300 simulated cycle by cycle in your browser: break a kernel, train a network on MNIST, watch a tensor core multiply, edit PTX.',
 		template: 'splash',
 		pagefind: false,
 	}}
 	hasSidebar={false}
 >
-	<div class="landing demo not-content">
-		<Picture />
-		<Tensor />
-		<Editor />
+	<div class="landing demo-page not-content">
+		<section id="live-demo"><B300LiveDemos title /></section>
 		<section class="band">
 			<h2 class="band-title">What is running</h2>
 			<ul class="try-list">

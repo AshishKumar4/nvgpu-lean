@@ -1,6 +1,7 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 import { Code } from '@astrojs/starlight/components';
+import B300LiveDemos from '../components/demo/B300LiveDemos.astro';
 import Floorplan from '../components/landing/Floorplan.astro';
 import Capabilities from '../components/landing/Capabilities.astro';
 import Guarantees from '../components/landing/Guarantees.astro';
@@ -217,7 +218,8 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 	hasSidebar={false}
 >
 	<div class="landing not-content">
-		<!-- LIVE_DEMO_MOUNT -->
+		<section id="live-demo" class="band"><B300LiveDemos /></section>
+
 		<section class="band" data-reveal>
 			<h2 class="band-title">What it does</h2>
 			<p class="band-lede">

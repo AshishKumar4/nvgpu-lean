@@ -4,15 +4,11 @@ import Command from './Command.astro';
 import GpuChoice from './GpuChoice.astro';
 ---
 
-<section class="demo-picture" id="picture">
-	<header>
-		<h1 id="_top">Break a GPU kernel</h1>
-		<p class="band-lede">
-			This tab is simulating an NVIDIA B300, cycle by cycle, on your own processor. The kernel turns a
-			picture upright with 16,384 threads. Delete the one line that makes them wait for each other.
-		</p>
-	</header>
-
+<section class="demo-picture" id="picture" role="tabpanel" aria-labelledby="picture-tab">
+	<p class="demo-lede">
+		This kernel turns a picture upright with 16,384 threads. Delete the one line that makes them wait for
+		each other, and see what the GPU does.
+	</p>
 	<div class="demo-stage">
 		<figure>
 			<canvas data-part="input" width="128" height="128"></canvas>
