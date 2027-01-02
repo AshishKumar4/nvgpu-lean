@@ -71,8 +71,7 @@ for (const [gpu, target] of Object.entries(gpus)) {
 		const found = expected.split('\n').filter((line) => line.startsWith('  race ')).length;
 		if (found !== races.length) fail(`${what}: ${races.length} races, the native run ${found}`);
 		if (name.endsWith('_race') !== found > 0) fail(`${what}: ${found} races`);
-		if (name !== 'rotate_race' && answer.mismatches.length > 0) fail(`${what}: ${answer.mismatches}`);
-		if (name === 'rotate_race' && answer.mismatches.length === 0) fail(`${what}: the picture came out right`);
+		if (answer.mismatches.length > 0) fail(`${what}: ${answer.mismatches}`);
 		const sum = (key) => answer.launches.reduce((total, { counters }) => total + counters[key], 0);
 		console.log(`${what}: ${sum('cycles')} active cycles, ${sum('instExecuted')} instructions, ${found} races, ${answer.ms.toFixed(0)} ms`);
 		if (gpu !== 'b300' || name.startsWith('mnist')) continue;

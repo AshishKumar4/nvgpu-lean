@@ -39,8 +39,6 @@ GPU=b200 expect tc_restage_ordered --races clean
 GPU=b200 expect tc_restage_race --races "write after read on shared"
 GPU=b300 expect tc_restage_ordered --races clean
 GPU=b300 expect tc_restage_race --races "write after read on shared"
-GPU=b300 expect rotate --races clean
-GPU=b300 expect rotate_race --races "write after read on shared"
 expect half_written --unwritten "unwritten: out, 1024 bytes, at \[(1024, 2048)\]"
 expect shared_ordered --unwritten "unwritten: none" pass
 exit $fail

@@ -33,14 +33,6 @@ export function specOf(kernel: Kernel, gpu: Gpu): { spec: string; files: string[
 	};
 }
 
-const rotate = { code: 'rotate', files: ['rotate.in.bin', 'rotate.expected.bin'], source: 'examples/checks/rotate.cu' };
-export const picture = {
-	size: 128,
-	tile: 16,
-	fixed: { name: 'rotate', ...rotate } as Kernel,
-	broken: { name: 'rotate_race', ...rotate } as Kernel,
-};
-
 /** A product in a kernel's output: `rows` by `cols` values from column `at` of rows `stride` apart. */
 export interface Product {
 	label: string;

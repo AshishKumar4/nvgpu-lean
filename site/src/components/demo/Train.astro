@@ -41,7 +41,7 @@ for x, label in batches:
     w = step(w, x, label)`;
 ---
 
-<section class="demo-train" id="train" role="tabpanel" aria-labelledby="train-tab" hidden>
+<section class="demo-train" id="train" role="tabpanel" aria-labelledby="train-tab">
 	<p class="demo-lede">
 		A small neural network learns to read digits, on real MNIST images. Each training step is five GPU
 		kernels. Press Train, then draw a digit of your own.
@@ -83,6 +83,7 @@ for x, label in batches:
 			</dl>
 			<canvas class="demo-curve" data-part="curve"></canvas>
 			<p class="demo-status" data-part="status" aria-live="polite"></p>
+			<div class="demo-progress" data-part="progress" hidden><span></span></div>
 			<div class="demo-draw">
 				<div>
 					<h3>Draw a digit</h3>

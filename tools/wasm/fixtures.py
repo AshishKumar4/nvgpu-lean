@@ -3,7 +3,7 @@
 
 For each kernel and each target it is offered on, `<target>/<code>.sass` and `.elf` (what `cuobjdump` prints of the
 pinned `nvcc`'s or `ptxas`'s cubin) and `<target>/<kernel>.json`, its launch spec from examples/ naming that listing:
-`lake exe sim site/public/demo/kernels/sm_103a/rotate.json --gpu b300` runs what the page runs, with no CUDA tools.
+`lake exe sim site/public/demo/kernels/sm_103a/tcgen05_gemm.json --gpu b300` runs what the page runs, with no CUDA tools.
 `<target>/<code>.refused.txt` is the compiler's error for a target it will not build one for. The files the specs read
 lie beside the target directories. Also the inputs and expected outputs of the PTX kernels in site/public/demo/ptx,
 from their definitions; each of those must pass `ptxas`.
@@ -25,8 +25,6 @@ OUT = DEMO / "kernels"
 ALL = ["sm_80", "sm_90a", "sm_100a", "sm_103a"]
 BLACKWELL = ["sm_100a", "sm_103a"]
 SPECS = {
-    "examples/checks/rotate.json": ALL,
-    "examples/checks/rotate_race.json": ALL,
     "examples/specs/tcgen05_gemm.json": BLACKWELL,
     "examples/specs/tcgen05_pair.json": BLACKWELL,
     "examples/specs/tcgen05_kinds.json": ["sm_100a"],

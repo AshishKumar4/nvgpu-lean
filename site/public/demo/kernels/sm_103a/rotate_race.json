@@ -1,1 +1,0 @@
-{"code": "rotate", "function": "rotate_race", "grid": [8, 8], "block": [256], "buffers": [{"name": "in", "bytes": 65536, "init": {"gen": "file", "path": "../rotate.in.bin"}}, {"name": "out", "bytes": 65536}], "params": [{"ordinal": 0, "ptr": "in"}, {"ordinal": 1, "ptr": "out"}], "expect": [{"buffer": "out", "file": "../rotate.expected.bin"}]}

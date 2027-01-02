@@ -1,8 +1,7 @@
 ---
-// The live demo, whole: its four parts a tab each. The simulator loads when the first of them comes near the screen.
+// The live demo, whole: its three parts a tab each. The simulator loads when the first of them is on the screen.
 import './demo.css';
 import Editor from './Editor.astro';
-import Picture from './Picture.astro';
 import Tensor from './Tensor.astro';
 import Train from './Train.astro';
 
@@ -12,10 +11,9 @@ interface Props {
 }
 const Title = Astro.props.title ? 'h1' : 'h2';
 const tabs = [
-	['picture', 'Break a kernel'],
-	['train', 'Train on MNIST'],
-	['tensor', 'Tensor core'],
-	['editor', 'Write PTX'],
+	['train', 'Train MNIST'],
+	['tensor', 'Tensor cores'],
+	['editor', 'Edit PTX'],
 ];
 ---
 
@@ -30,7 +28,6 @@ const tabs = [
 			<button type="button" role="tab" id={`${id}-tab`} aria-controls={id} aria-selected={i === 0 ? 'true' : 'false'}>{name}</button>
 		))}
 	</div>
-	<Picture />
 	<Train />
 	<Tensor />
 	<Editor />

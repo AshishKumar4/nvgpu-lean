@@ -118,32 +118,20 @@ export interface Answered<A> {
 
 export class Stopped extends Error {}
 
-interface Job {
-	message: ToWorker & { type: 'run' };
-	progress?: (line: string) => void;
-	resolve: (value: Answered<never>) => void;
-	reject: (reason: Error) => void;
-}
-
 // 64-bit memory: a module whose one memory is addressed by i64. Without it, the slower 32-bit build runs.
 const memory64 = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 4, 1]));
 
 let compiled: WebAssembly.Module | undefined;
-let first: Promise<void> | undefined;
+let first: Promise<Worker> | undefined;
 const loading = new Set<(loaded: number, total: number) => void>();
 const idle: Worker[] = [];
-const queue: Job[] = [];
-const running = new Map<Job, Worker>();
-let workers = 0;
-// A GPU to a worker when four are compared; each holds a simulator of its own in memory.
-const most = Math.min(4, Math.max(1, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
 
+/** Hears the module's download, bytes so far and in all. */
 export function onLoading(listener: (loaded: number, total: number) => void): void {
 	loading.add(listener);
 }
 
-/** A worker with its simulator started. */
-function born(): Promise<Worker> {
+function spawn(): Promise<Worker> {
 	const worker = new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
 	return new Promise((resolve, reject) => {
 		const failed = (message: string) => {
@@ -163,74 +151,46 @@ function born(): Promise<Worker> {
 	});
 }
 
-async function start(): Promise<void> {
-	workers += 1;
-	try {
-		idle.push(await born());
-	} catch (error) {
-		workers -= 1;
-		throw error;
+/** A worker with its simulator started. The first fetches and compiles the module, and the rest wait for it. */
+async function born(): Promise<Worker> {
+	if (first) {
+		await first;
+		return spawn();
 	}
-}
-
-/** The first worker's start, which fetches and compiles the module. */
-export function ready(): Promise<void> {
-	first ??= start();
+	first = spawn();
+	first.catch(() => (first = undefined));
 	return first;
 }
 
-function next(): void {
-	while (queue.length > 0 && idle.length > 0) hand(idle.pop()!, queue.shift()!);
-	for (let wanted = Math.min(queue.length, most - workers); wanted > 0; wanted -= 1) {
-		start().then(next, (error) => queue.shift()?.reject(error));
-	}
-}
-
-function hand(worker: Worker, job: Job): void {
-	running.set(job, worker);
-	// A module that failed is not asked again.
-	const broken = (message: string) => {
-		running.delete(job);
-		worker.terminate();
-		workers -= 1;
-		job.reject(new Error(message));
-		next();
-	};
-	worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
-		if (data.type === 'line') job.progress?.(data.line);
-		if (data.type === 'failed') broken(data.message);
-		if (data.type !== 'answer') return;
-		running.delete(job);
-		idle.push(worker);
-		job.resolve(data as unknown as Answered<never>);
-		next();
-	};
-	worker.onerror = (event) => broken(event.message);
-	worker.postMessage(job.message);
+/** What a worker answers a request. One that failed has ended: a module that failed is not asked again. */
+function asked(worker: Worker, message: ToWorker & { type: 'run' }, heard?: (line: string) => void): Promise<Answered<never>> {
+	return new Promise((resolve, reject) => {
+		const failed = (why: string) => {
+			worker.terminate();
+			reject(new Error(why));
+		};
+		worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+			if (data.type === 'line') heard?.(data.line);
+			if (data.type === 'failed') failed(data.message);
+			if (data.type === 'answer') resolve(data as unknown as Answered<never>);
+		};
+		worker.onerror = (event) => failed(event.message);
+		worker.postMessage(message);
+	});
 }
 
 /** A simulator of one's own, for requests that go on from each other (`open`, then `step`), answered in turn. */
 export interface Seat {
-	/** `data`: files written under /demo's paths before the request, each time. */
+	/** `data`: files written under /demo's paths before the request, each time. `heard`: the run's progress. */
 	ask<A>(request: object, files: string[], data?: Record<string, Uint8Array<ArrayBuffer>>, heard?: (line: string) => void): Promise<Answered<A>>;
 }
 
 export async function claim(): Promise<Seat> {
-	await ready();
 	const worker = await born();
 	let last: Promise<unknown> = Promise.resolve();
-	const one = (message: ToWorker, heard?: (line: string) => void) => new Promise<Answered<never>>((resolve, reject) => {
-		worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
-			if (data.type === 'line') heard?.(data.line);
-			if (data.type === 'answer') resolve(data as unknown as Answered<never>);
-			if (data.type === 'failed') reject(new Error(data.message));
-		};
-		worker.onerror = (event) => reject(new Error(event.message));
-		worker.postMessage(message);
-	});
 	return {
 		ask: (request, files, data, heard) => {
-			const answer = last.then(() => one({ type: 'run', request, files, data }, heard));
+			const answer = last.then(() => asked(worker, { type: 'run', request, files, data }, heard));
 			last = answer.catch(() => {});
 			return answer;
 		},
@@ -244,28 +204,31 @@ export interface Run<A> {
 }
 
 /** Ask the simulator. `files` are the paths under /demo/ the request reads. */
-export function run(request: SimRequest, files: string[], progress?: (line: string) => void): Run<SimAnswer>;
-export function run(request: PtxRequest, files: string[], progress?: (line: string) => void): Run<PtxAnswer>;
-export function run(request: SimRequest | PtxRequest, files: string[], progress?: (line: string) => void): Run<never> {
-	let job: Job;
-	const done = new Promise<Answered<never>>((resolve, reject) => {
-		job = { message: { type: 'run', request, files }, progress, resolve, reject };
-		queue.push(job);
-	});
-	ready().then(next, (error) => job.reject(error));
+export function run(request: SimRequest, files: string[]): Run<SimAnswer>;
+export function run(request: PtxRequest, files: string[]): Run<PtxAnswer>;
+export function run(request: SimRequest | PtxRequest, files: string[]): Run<never> {
+	let worker: Worker | undefined;
+	let stopped = false;
+	let end!: (reason: Stopped) => void;
+	const cut = new Promise<never>((_, reject) => (end = reject));
+	const answer = async (): Promise<Answered<never>> => {
+		const given = idle.pop() ?? (await born());
+		if (stopped) {
+			idle.push(given);
+			return cut;
+		}
+		worker = given;
+		const got = await asked(given, { type: 'run', request, files });
+		worker = undefined;
+		idle.push(given);
+		return got;
+	};
 	return {
-		done,
+		done: Promise.race([answer(), cut]),
 		stop: () => {
-			const waiting = queue.indexOf(job);
-			if (waiting >= 0) queue.splice(waiting, 1);
-			const worker = running.get(job);
-			if (worker) {
-				worker.terminate();
-				running.delete(job);
-				workers -= 1;
-			}
-			job.reject(new Stopped());
-			next();
+			stopped = true;
+			worker?.terminate();
+			end(new Stopped());
 		},
 	};
 }

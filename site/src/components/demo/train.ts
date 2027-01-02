@@ -3,7 +3,7 @@
 // number of the network's is the kernels'.
 import { choice, count, h, onceSeen, onTheme, part } from './dom';
 import { bytesOf } from './draw';
-import { claim, type Counters, type Seat } from './engine';
+import { claim, type Counters, onLoading, type Seat } from './engine';
 import { type Gpu, gpuOf, gpus } from './presets';
 import { breakdown, clocks } from './report';
 import { command, seconds } from './shared';
@@ -90,6 +90,7 @@ export function startTrain(root: HTMLElement): void {
 	let gpu: Gpu = gpus[0];
 	let batch = 64;
 	let seat: Seat | undefined;
+	let claimed: Promise<Seat> | undefined;
 	let images: Promise<Uint8Array<ArrayBuffer>> | undefined;
 	// What is running belongs to one opened spec; a change of GPU or batch opens another.
 	let opened = 0;
@@ -216,9 +217,14 @@ export function startTrain(root: HTMLElement): void {
 		const counted: Counters[] = [];
 		let score: Ran | undefined;
 		for (const i of STEP) {
-			$('status').textContent = `Timing the first step on the ${on.name}: kernel ${i + 1} of 5`;
+			const timing = `Timing the first step on the ${on.name}: kernel ${i + 1} of 5`;
+			$('status').textContent = timing;
 			rows[i]!.figure.textContent = 'running';
-			const ran = await launch([i], 0, false, ['score']);
+			const ran = await launch([i], 0, false, ['score'], undefined, (line) => {
+				// The engine's own progress line.
+				const cycle = /cycle (\d+)/.exec(line);
+				if (cycle && mine === opened) $('status').textContent = `${timing}, cycle ${count(Number(cycle[1]))}`;
+			});
 			if (mine !== opened) return;
 			if (i === 1) score = ran;
 			counted.push(ran.launches[0]!.counters);
@@ -242,6 +248,13 @@ export function startTrain(root: HTMLElement): void {
 		learned(score!);
 	}
 
+	onLoading((loaded, total) => {
+		const mb = (bytes: number) => (bytes / 1e6).toFixed(1);
+		$('status').textContent = `Loading the simulator, ${mb(loaded)}${total ? ` of ${mb(total)}` : ''} MB`;
+		$('progress').hidden = total === 0;
+		($('progress').firstElementChild as HTMLElement).style.width = `${(100 * loaded) / total}%`;
+	});
+
 	async function open(): Promise<void> {
 		opened += 1;
 		const mine = opened;
@@ -264,10 +277,11 @@ export function startTrain(root: HTMLElement): void {
 			const bytes = await images;
 			const x = new Float32Array(ROWS * 256);
 			for (let i = 0; i < bytes.length; i += 1) x[i] = bytes[i]! / 255;
-			seat ??= await claim();
+			seat = await (claimed ??= claim());
 			const at = folder();
 			const files = [`${at}/mnist${batch}.json`, `${at}/mnist.sass`, `${at}/mnist.elf`, ...['labels', 'w1', 'w2'].map((name) => `kernels/mnist.${name}.bin`)];
 			const { answer } = await seat.ask<Opened>({ run: 'open', spec: `/${at}/mnist${batch}.json`, gpu: gpu.key }, files, { 'kernels/mnist.x.bin': new Uint8Array(x.buffer) });
+			$('progress').hidden = true;
 			if (mine !== opened) return;
 			if (answer.error !== undefined) throw new Error(answer.error);
 			await timed(answer, mine);
@@ -280,6 +294,7 @@ export function startTrain(root: HTMLElement): void {
 			reset.disabled = false;
 			void guess();
 		} catch (error) {
+			claimed = undefined;
 			if (mine === opened) $('status').textContent = `The simulator stopped: ${(error as Error).message}`;
 		}
 	}

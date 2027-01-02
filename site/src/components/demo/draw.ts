@@ -1,38 +1,9 @@
-// Canvases: the picture, its wrong pixels, matrices as heatmaps, and one SM's issue timeline.
+// Canvases: matrices as heatmaps, and one SM's issue timeline.
 
 export function bytesOf(hex: string): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(hex.length / 2);
 	for (let i = 0; i < out.length; i += 1) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
 	return out;
-}
-
-export function paint(canvas: HTMLCanvasElement, rgba: Uint8Array, size: number): void {
-	canvas.width = size;
-	canvas.height = size;
-	const image = new ImageData(size, size);
-	image.data.set(rgba);
-	canvas.getContext('2d')!.putImageData(image, 0, 0);
-}
-
-export function wrongPixels(got: Uint8Array, expected: Uint8Array): number[] {
-	const wrong: number[] = [];
-	for (let i = 0; i < got.length; i += 4) {
-		if (got[i] !== expected[i] || got[i + 1] !== expected[i + 1] || got[i + 2] !== expected[i + 2] || got[i + 3] !== expected[i + 3]) wrong.push(i / 4);
-	}
-	return wrong;
-}
-
-/** The expected picture faded, with each wrong pixel lit. */
-export function paintWrong(canvas: HTMLCanvasElement, expected: Uint8Array, wrong: number[], size: number): void {
-	const light = document.documentElement.dataset.theme === 'light';
-	const faded = new Uint8Array(expected.length);
-	for (let i = 0; i < expected.length; i += 4) {
-		const gray = 0.3 * expected[i]! + 0.55 * expected[i + 1]! + 0.15 * expected[i + 2]!;
-		const level = light ? 226 + gray * 0.08 : 14 + gray * 0.16;
-		faded.set([level, level + 3, level + 1, 255], i);
-	}
-	for (const pixel of wrong) faded.set([255, 74, 74, 255], 4 * pixel);
-	paint(canvas, faded, size);
 }
 
 const color = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

@@ -218,8 +218,6 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 	hasSidebar={false}
 >
 	<div class="landing not-content">
-		<section id="live-demo" class="band"><B300LiveDemos /></section>
-
 		<section class="band" data-reveal>
 			<h2 class="band-title">What it does</h2>
 			<p class="band-lede">
@@ -228,6 +226,8 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 			</p>
 			<Capabilities items={capabilities} />
 		</section>
+
+		<section id="live-demo" class="band"><B300LiveDemos /></section>
 
 		<section class="band" data-reveal>
 			<h2 class="band-title">Run a kernel on CPU</h2>

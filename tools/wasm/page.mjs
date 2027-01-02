@@ -54,32 +54,20 @@ for (const name of browsers) {
 			await page.goto(`${site}/`);
 			await page.waitForTimeout(1500);
 			check(loaded.length === 0, 'the landing page loads no simulator before its demo is near');
-			await page.locator('#live-demo').evaluate((section) => section.scrollIntoView());
-			await settled('#picture [data-part=verdict]', /every pixel right/);
-			console.log(`  loaded and ran the picture in ${Date.now() - began} ms; ${(await text('#picture [data-part=stats]')).replace(/\n/g, ' ')}`);
+			// The hero's button scrolls to the demo, where the training is the part shown.
+			began = Date.now();
+			await page.click('[data-hero] a.primary');
+			await settled('#train [data-part=status]', /Ready/);
+			console.log(`  loaded and timed a training step in ${Date.now() - began} ms: ${(await text('#train .demo-step .demo-stats')).replace(/\n/g, ' ')}; ${(await text('#train [data-part=kernels]')).replace(/\n/g, ' ')}`);
 			check(loaded.every((url) => url.includes(`nvgpu${look.bits ?? 64}.`)), `the ${look.bits ?? 64}-bit module`);
 			check(!(await page.evaluate(() => crossOriginIsolated)), 'no cross-origin isolation');
-			check((await text('#picture [data-part=wrong-count]')) === '0 of 16,384', 'every pixel right');
-			await shot('picture');
-			began = Date.now();
-			await page.click('#picture [data-part=toggle]');
-			await page.waitForSelector('#picture [data-part=caught]:not([hidden])', { timeout: 180_000 });
-			console.log(`  ran the race in ${Date.now() - began} ms; ${await text('#picture [data-part=caught]')}`);
-			check(/^Warp \d+ .*shared memory at 0x/.test(await text('#picture .demo-what-happened')), 'the race in words');
-			check(!(await text('#picture [data-part=wrong-count]')).startsWith('0 '), `wrong pixels: ${await text('#picture [data-part=wrong-count]')}`);
-			await shot('race');
-			await page.click('#picture [data-part=compare]');
-			await page.waitForSelector('#picture [data-part=compare]:not([disabled])', { timeout: 180_000 });
-			const bars = await page.locator('#picture [data-part=bars] li b').allInnerTexts();
-			check(bars.length === 4 && bars.every((bar) => /µs, [\d,]+ cycles/.test(bar)), `four GPUs: ${bars.join('; ')}`);
-			await page.locator('#picture .demo-compare').scrollIntoViewIfNeeded();
-			await shot('compare');
-
-			await page.goto(`${site}/demo/#train`);
-			await settled('#train [data-part=status]', /Ready/);
-			console.log(`  timed a training step: ${(await text('#train .demo-step .demo-stats')).replace(/\n/g, ' ')}; ${(await text('#train [data-part=kernels]')).replace(/\n/g, ' ')}`);
-			await shot('train-timed');
-			await page.locator('#train [data-part=pad]').scrollIntoViewIfNeeded();
+			const top = await page.locator('#live-demo').evaluate((section) => section.getBoundingClientRect().top);
+			check(top >= 0 && top < 200, `the demo at the top of the screen (${Math.round(top)})`);
+			check((await page.locator('.demo-parts [role=tab]').allInnerTexts()).join() === 'Train MNIST,Tensor cores,Edit PTX', 'three parts');
+			const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+			check(over <= 0, `no part of the landing page wider than it (${over})`);
+			await shot('landing');
+			await page.hover('#train [data-part=pad]'); // there once the page has stopped scrolling
 			const pad = await page.locator('#train [data-part=pad]').boundingBox();
 			await page.mouse.move(pad.x + pad.width * 0.55, pad.y + pad.height * 0.15);
 			await page.mouse.down();
@@ -97,6 +85,8 @@ for (const name of browsers) {
 			await page.locator('#train').scrollIntoViewIfNeeded();
 			await shot('train');
 
+			await page.goto(`${site}/demo/`);
+			check(await page.isVisible('#train') && !(await page.isVisible('#tensor')) && !(await page.isVisible('#editor')), 'the training first on its own page');
 			await page.click('#tensor-tab');
 			for (const tab of await page.locator('#tensor [data-part=tabs] button').all()) {
 				await tab.click();
