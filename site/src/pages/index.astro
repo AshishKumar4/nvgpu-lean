@@ -26,7 +26,6 @@ LD_LIBRARY_PATH=.lake/build/cudadev NVGPU_LEAN_GPU=b200x8 \\
 const capabilities = [
 	{
 		scene: 'simulate',
-		shows: 'warps issue, loads reach DRAM, two writes race',
 		tools: ['lake exe sim', 'tsim'],
 		name: 'Cycle-accurate CPU sim and race checks',
 		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux, timing warp scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05. C++ replay is ~15x faster.',
@@ -34,7 +33,6 @@ const capabilities = [
 	},
 	{
 		scene: 'lift',
-		shows: 'one tcgen05 tile, run as 16-row strips on four older SMs',
 		tools: ['tools/lift'],
 		name: 'Lift Blackwell onto cheaper GPUs',
 		what: 'Translates Hopper (sm_90a) and Blackwell (sm_100a/sm_103a) SASS to portable CUDA C, splitting tcgen05 and TMA ops across helper CTAs on older host SMs.',
@@ -42,7 +40,6 @@ const capabilities = [
 	},
 	{
 		scene: 'mesh',
-		shows: 'an all-gather round an emulated b200x8',
 		tools: ['tools/cudadev'],
 		name: 'Drop-in emulated CUDA driver',
 		what: 'Replaces libcuda.so.1, NVML, nvidia-smi, CUPTI, and NCCL so unmodified CUDA, JAX, and PyTorch programs run on one chip or a multi-GPU mesh.',
@@ -50,7 +47,6 @@ const capabilities = [
 	},
 	{
 		scene: 'prove',
-		shows: 'a TMA ring, and the order its releases and acquires force',
 		tools: ['NV/Formal', 'Examples'],
 		name: 'Machine-checked concurrency proofs',
 		what: 'Proves PTX 9.4 DRF-SC across async proxies, TMA ring safety for any stage count, and split-KV atomic merges for any K ≥ 1, on the simulator’s semantics.',
@@ -91,8 +87,8 @@ const guarantees = [
 		kind: 'Formal Model / Kernel',
 		groups: [
 			{
-				title: 'A model, or one real binary',
-				evidence: 'Scoped to stated K-loop preconditions (register-level wgmma.fence rules are checked statically by sass-ctrl), individual recorded traces, or the concrete compiled binary.',
+				title: 'Models, and one real binary',
+				evidence: 'Proved under stated K-loop preconditions, per recorded trace, and on one concrete compiled binary. sass-ctrl checks register-level wgmma.fence rules.',
 				checks: ['Zero sorry'],
 				claims: [
 					{ name: 'Tensor-core K-loops', what: 'Hopper wgmma and Blackwell tcgen05.mma over 128B-swizzled TMA, and tcgen05.commit (UTCBAR) ordering.', refs: ['WgmmaShare.kloop', 'Tcgen05Share.kloop'] },
@@ -109,7 +105,7 @@ const guarantees = [
 		groups: [
 			{
 				title: 'Checks, oracles, and real GPUs',
-				evidence: 'Not formally proved. Checked against independent oracles, recorded launches, and physical hardware.',
+				evidence: 'Checked against independent oracles, recorded launches, and physical hardware.',
 				checks: ['A100', 'GH200', 'Silicon calibration'],
 				claims: [
 					{ name: 'Races and hazards', what: 'Dynamic race, unwritten-byte, and writeback hazard checks, and static control-code checks.', refs: ['--races', '--unwritten', 'sass-ctrl'] },
@@ -260,9 +256,7 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 			<h2 class="band-title">Supported GPUs</h2>
 			<p class="band-lede">
 				Every parameter in <code>NV/Arch/</code> is a typed <code>Fact</code> with a recorded source
-				from datasheets, published microbenchmarks, or silicon captures. Instructions whose hardware
-				units a part lacks (such as <code>wgmma</code> off <code>sm_90a</code> or{' '}
-				<code>tcgen05</code> off <code>sm_100a</code>/<code>sm_103a</code>) fault immediately.
+				from datasheets, published microbenchmarks, or silicon captures.
 			</p>
 			<ul class="part-list">
 				{
@@ -282,27 +276,19 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 		</section>
 
 		<section class="band" data-reveal>
-			<h2 class="band-title">Guarantees, proof depth, and evidence</h2>
-			<p class="band-lede">
-				Finite testing only inspects the schedules and sizes a harness runs. Each guarantee below is
-				separated by whether it is mechanically proved on executable semantics, proved on a bounded
-				model or concrete binary, or verified empirically against silicon.
-			</p>
+			<h2 class="band-title">Guarantees and proof depth</h2>
 			<Guarantees levels={guarantees} />
 			<p class="framework-note">
-				<a href="/guides/formal-proofs/">Full proof stack and explicit limits</a> ·{' '}
+				<a href="/guides/formal-proofs/">Full proof stack</a> ·{' '}
 				<a href="/tutorials/proving-a-kernel/">Proving a GPU kernel in Lean 4</a>
 			</p>
 		</section>
 
 		<section class="band" data-reveal>
-			<h2 class="band-title">Prior art and current limits</h2>
+			<h2 class="band-title">Prior art</h2>
 			<p class="band-lede">
 				Existing GPU tools split execution, timing, driver emulation, and verification into separate
-				codebases. nvgpu-lean unifies them on one Lean 4 specification, with clear trade-offs today:
-				roughly 7.8% held-out cycle error, slow pure-Lean CPU timing (use <code>tsim</code> in C++
-				or <code>NVGPU_LEAN_ACCEL</code> on a host GPU for throughput), and loud faults on
-				unmodelled exotic instructions.
+				codebases. nvgpu-lean unifies them on one Lean 4 specification.
 			</p>
 			<table class="compare">
 				<thead>

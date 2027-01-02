@@ -3,7 +3,7 @@ title: Proving a GPU kernel in Lean 4
 description: Prove concurrency, memory-model, and tensor-core guarantees directly against the Lean 4 PTX and SASS semantics that run the simulator.
 ---
 
-Finite tests only observe the thread schedules and grid sizes a test harness executes. Because `nvgpu-lean` defines PTX 9.4 and SASS semantics directly in Lean 4, a theorem quantified over `Outcomes P o` proves a property across *every* thread interleaving, proxy reordering, and parameter value allowed by the PTX memory model.
+`nvgpu-lean` defines PTX 9.4 and SASS semantics directly in Lean 4, so a theorem quantified over `Outcomes P o` proves a property across *every* thread interleaving, proxy reordering, and parameter value allowed by the PTX memory model.
 
 ## 1. Run the verification gate
 
@@ -60,4 +60,4 @@ theorem merge_correct {K : Nat} (hK : 0 < K) (hK' : K < 2 ^ 32)
 - **`NV/Formal/WgmmaShare.lean` (`WgmmaShare.kloop`):** proves a K-loop of Hopper BF16 `wgmma` instructions reading 128-byte swizzled TMA boxes leaves the exact tensor-core product block across each lane's 32-bit accumulator words (`pack_get`, `accIn_pack`, `finish_chain`). Register-level `wgmma.fence` / `wait_group` rules are checked statically by `lake exe sass-ctrl`.
 - **`NV/Formal/Tcgen05Share.lean` (`Tcgen05Share.kloop`):** proves Blackwell `tcgen05.mma` (`.cta_group::1`, `kind::f16`, M=128, F32 tensor-memory accumulators) over swizzled TMA boxes, plus `utcbar_arrive` and `commit_written` showing `tcgen05.commit` (`UTCBAR`) acts as the release arrive-on ordering MMA reads before TMA refills a ring slot.
 
-Read [Memory model and kernel proofs](/guides/formal-proofs/) for the full Level 1 / Level 2 / Level 3 breakdown and explicit assumptions.
+Read [Memory model and kernel proofs](/guides/formal-proofs/) for the full Level 1 / Level 2 / Level 3 breakdown and assumptions.

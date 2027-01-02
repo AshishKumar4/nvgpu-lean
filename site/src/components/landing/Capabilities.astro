@@ -2,7 +2,7 @@
 // What nvgpu-lean does, a card each: a scene of it running (src/cards/), the tool that does
 // it, and the facts that bound it.
 interface Props {
-	items: { scene: string; shows: string; tools: string[]; name: string; what: string; specs: string[] }[];
+	items: { scene: string; tools: string[]; name: string; what: string; specs: string[] }[];
 }
 const { items } = Astro.props;
 ---
@@ -13,7 +13,6 @@ const { items } = Astro.props;
 			<li class="cap" data-card>
 				<div class="cap-scene">
 					<canvas data-scene={item.scene} aria-hidden="true" />
-					<p class="cap-shows">{item.shows}</p>
 				</div>
 				<div class="cap-body">
 					<p class="cap-tags">{item.tools.map((tool) => <code>{tool}</code>)}</p>

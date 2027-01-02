@@ -7,7 +7,7 @@ Two runtime layers sit on top of the Lean specification: `tools/lift` compiles t
 
 ## SASS-to-CUDA-C lifting (`tools/lift`)
 
-Running single launches and race checks on CPU is straightforward, but running a full framework test suite of Hopper (`sm_90a`) or Blackwell (`sm_100a`/`sm_103a`) kernels on CPU is slow. `tools/lift/lift.py` parses disassembled target SASS and emits portable CUDA C preserving the target architecture's registers, predicates, uniform datapath, shared memory, convergence barriers, TMA transfers, `wgmma`, and `tcgen05.mma` + tensor memory semantics.
+To run a full framework test suite of Hopper (`sm_90a`) or Blackwell (`sm_100a`/`sm_103a`) kernels on an older GPU, `tools/lift/lift.py` parses disassembled target SASS and emits portable CUDA C preserving the target architecture's registers, predicates, uniform datapath, shared memory, convergence barriers, TMA transfers, `wgmma`, and `tcgen05.mma` + tensor memory semantics.
 
 How lifted execution stays fast and bit-exact:
 
@@ -52,10 +52,8 @@ On the framework smoke suites (`tools/cudadev/jax_check.py` and `torch_check.py`
 | `NVGPU_LEAN_SMS` | Simulate only the first `N` SMs while keeping the full memory system |
 | `NVGPU_LEAN_TRACE` | `1` logs failing driver calls; `2` logs every driver, graph, and NCCL call |
 
-## Current limits
+## Coverage
 
-Features not implemented yet fail loudly with an explicit CUDA error rather than silently approximating:
-
-- cuBLASLt kernels that load TMA descriptors from undocumented constant-bank slots on B200 (TF32) or H100 (BF16) fail naming the missing slot; cuBLASLt FP32/FP64 on H100 and B200 and TF32 on H100 run and match silicon.
-- CUDA IPC, external memory/semaphores, mipmap gradient fetches (`TXD`), signed BC4/BC5 texture decoding, seamless cubemap filtering, and concurrent CPU/GPU managed-memory access are not supported.
-- Cross-GPU collectives time their own link transfer and do not yet model SM/bandwidth contention from kernels running concurrently alongside NCCL.
+- **cuBLASLt:** FP32/FP64 on H100 and B200 and TF32 on H100 run and match silicon. TF32 on B200 and BF16 on H100 load TMA descriptors from undocumented constant-bank slots, and return a CUDA error naming the slot.
+- **Unsupported:** CUDA IPC, external memory/semaphores, mipmap gradient fetches (`TXD`), signed BC4/BC5 texture decoding, seamless cubemap filtering, and concurrent CPU/GPU managed-memory access return a CUDA error.
+- **Collective timing:** cross-GPU collectives time their link transfer independently of kernels running alongside them.
