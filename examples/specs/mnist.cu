@@ -161,7 +161,7 @@ __device__ void product(const Operand& a, const Operand& b, int m, int rows, int
 #define IO(i) "+f"(d[i])
       for (int s = 0; s < k / 8; ++s)
         asm volatile("wgmma.mma_async.sync.aligned.m64n64k8.f32.tf32.tf32 {%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, "
-                     "%14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, %32, %33, 1, 1, 1, 0, 0;"
+                     "%14, %15, %16, %17, %18, %19, %20, %21, %22, %23, %24, %25, %26, %27, %28, %29, %30, %31}, %32, %33, 1, 1, 1;"
                      : LIST32(IO, 0) : "l"(desc(sa, s)), "l"(desc(sb + c * 4 * k, s)));
 #undef IO
       asm volatile("wgmma.commit_group.sync.aligned;" ::: "memory");

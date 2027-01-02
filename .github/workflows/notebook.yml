@@ -1,0 +1,41 @@
+# examples/colab_b300_mnist.ipynb run from start to end as Colab runs it, on a machine with no GPU.
+name: notebook
+on:
+  push:
+    branches: ["**"]
+    paths: ["examples/colab_b300_mnist.ipynb", ".github/workflows/notebook.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: notebook-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  notebook:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q nbclient ipykernel
+      - name: Run
+        working-directory: ${{ runner.temp }}
+        run: |
+          python - "$GITHUB_WORKSPACE/examples/colab_b300_mnist.ipynb" <<'PY'
+          import sys, nbformat
+          from nbclient import NotebookClient
+          nb = nbformat.read(sys.argv[1], 4)
+          try:
+              NotebookClient(nb, timeout=5400).execute()
+          finally:
+              for cell in nb.cells:
+                  if cell.cell_type == "code":
+                      print(">>>", cell.source.splitlines()[0])
+                      for out in cell.outputs:
+                          print(out.get("text") or out.get("data", {}).get("text/plain") or "\n".join(out.get("traceback", [])))
+          said = "".join(out.get("text", "") for cell in nb.cells if cell.cell_type == "code" for out in cell.outputs)
+          assert said.count("right on 1,000 unseen digits") == 2, "both frameworks trained"
+          assert "MFU" in said
+          PY
