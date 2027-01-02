@@ -59,6 +59,11 @@ def countersJson (c : Counters) : Json :=
   Json.mkObj (counts.map (fun (k, v) => (k, toJson v)) ++
     [("stalls", Json.mkObj stalls), ("tensorMacs", toJson c.tensorMacs), ("unqualified", toJson c.unqualified)])
 
+/-- The cycles each resource's work needs at its rate. -/
+def resourcesJson (p : Params) (c : Counters) : Json :=
+  let rows : List (String × Nat) := Report.resources p c
+  Json.mkObj (rows.map fun (k, v) => (k, toJson v))
+
 private def racerJson (r : Racer) : Json :=
   Json.mkObj [("warp", toJson r.warp), ("lane", toJson r.lane), ("async", toJson r.async)]
 
@@ -73,12 +78,12 @@ def sim (j : Json) : ExceptT String IO Json := do
   let some p := NV.Arch.parts.lookup key | throw s!"no parameter set {key}"
   let dir := path.parent.getD "."
   let spec ← Spec.parse (← IO.FS.readFile path)
-  let r ← ExceptT.mk <| simulate p spec dir (races := flag j "races") (trace := flag j "trace") (traceSm := some 0)
+  let r : Run ← ExceptT.mk <| simulate p spec dir (races := flag j "races") (trace := flag j "trace") (traceSm := some 0)
     (workers := 1) (progressMs := 250)
   let launches := (Array.range r.launches.size).map fun i =>
-    let (name, c) := r.launches[i]!
+    let (name, c) : String × Counters := r.launches[i]!
     Json.mkObj [("name", toJson name), ("counters", countersJson c),
-      ("resources", Json.mkObj ((Report.resources p c).map fun (k, v) => (k, toJson v))),
+      ("resources", resourcesJson p c),
       ("report", toJson (Report.report i name c ++ Report.binding p c)),
       ("printf", toJson ((r.printf[i]?).getD #[])), ("hazards", toJson ((r.hazards[i]?).getD #[])),
       ("races", toJson ((r.races[i]?).getD #[])),
