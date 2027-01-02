@@ -1,55 +1,68 @@
 ---
 title: Memory model and kernel proofs
-description: "Lean 4 proof architecture: PTX ISA 9.4 memory model (DRF-SC), simulator soundness, trace refinement, bit-accurate numerics, Hopper/Blackwell tensor-core proofs, and explicit limits."
+description: "What nvgpu-lean proves in Lean 4, separated by evidence level: PTX 9.4 DRF-SC, request-machine soundness, Hopper wgmma and Blackwell tcgen05 K-loops, concrete PTX-to-SASS refinement, and empirical checks."
 ---
 
-`nvgpu-lean` defines PTX 9.4, SASS, floating-point arithmetic, and the PTX Chapter 8 memory model in Lean 4 so that simulation and machine-checked proofs operate on the exact same definitions.
+`nvgpu-lean` defines PTX 9.4, compiled SASS, integer-only floating-point arithmetic, and the PTX Chapter 8 memory model in Lean 4 so simulation and machine-checked proofs operate on the exact same transition functions.
 
-## Proof audit and trusted base
+## Mechanical proof gate
 
-Running `sh scripts/check.sh` enforces two mechanical gates across `NV/` and `Examples/`:
+Running `sh scripts/check.sh` enforces two gates across `NV/` and `Examples/`:
 
 1. **No escape hatches:** rejects `sorry`, `admit`, `axiom`, `@[extern]`, `implemented_by`, `unsafe`, `partial`, and `opaque` in library and proof files.
-2. **Axiom audit (`lake exe audit`):** verifies every theorem rests solely on Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
+2. **Axiom audit (`lake exe audit`):** verifies every theorem in `NV` and `Examples` rests solely on Lean's standard three axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
-The repository currently audits **1,356 theorems** across `NV/` and `Examples/` (374 in `NV/Formal`, 411 in `Examples`, 166 in `NV/Memory`, 138 in `NV/PTX`, 47 in `NV/Num`, 43 in `NV/SASS`, 10 in `NV/Core`, 9 in `NV/Arch`, plus supporting modules), with **0 `sorry`** and **0 custom axioms**.
+## Level 1: Proved on executable semantics
 
-## PTX ISA 9.4 memory model (`NV/PTX/Memory/`)
+These guarantees are proved directly on the Lean 4 transition functions and memory model that execute kernels, across *all* legal thread interleavings and unbounded parameters that finite testing cannot exhaust.
 
-`NV/PTX/Memory/` formalizes PTX ISA Chapter 8 over `ld`, `st`, `atom`, `red` (`.weak`, `.relaxed`, `.acquire`, `.release`, `.acq_rel`), scopes (`.cta`, `.cluster`, `.gpu`, `.sys`), fences (`fence.acq_rel`, `fence.sc`, `fence.proxy.*`), CTA/cluster barriers, mbarriers, and asynchronous operations (`cp.async.bulk`, TMA, `wgmma`, `tcgen05`).
+### PTX ISA 9.4 memory model and DRF-SC (`NV/PTX/Memory/`, `NV/Formal/DRF.lean`)
 
-`Execution.consistent` checks well-formedness (`poWF`, `rfWF`, `coWF`, `scWF`, `rmwWF`, `barWF`) together with all five §8.10 axioms: Coherence, Fence-SC, Atomicity, No-Thin-Air (over semantic dependencies through each thread's step function), and Causality.
+`NV/PTX/Memory/` formalizes PTX ISA Chapter 8 over `ld`, `st`, `atom`, `red` (`.weak`, `.relaxed`, `.acquire`, `.release`, `.acq_rel`), scopes (`.cta`, `.cluster`, `.gpu`, `.sys`), fences (`fence.acq_rel`, `fence.sc`, `fence.proxy.*`), CTA/cluster barriers, mbarriers, and asynchronous operations (`cp.async.bulk`, TMA, `wgmma`, `tcgen05`). `Execution.consistent` checks well-formedness (`poWF`, `rfWF`, `coWF`, `scWF`, `rmwWF`, `barWF`) together with all five §8.10 axioms: Coherence, Fence-SC, Atomicity, No-Thin-Air (over semantic dependencies through each thread's step function), and Causality.
 
-`tools/litmus/crosscheck.py` cross-checks the Lean model against Lustig, Cooksey, and Giroux's NVlabs `mixedproxy` Alloy artifact (`ptx.als`). Where the two disagree, `nvgpu-lean` follows PTX ISA 9.4 in four documented places (`docs/memory-model.md`):
+- **`drf_sc` and `drf_sc_outcomes`:** prove that any execution whose conflicting accesses are ordered by proxy-preserved causality (`ppcb_async_completion`, `ppcb_async_issue`, release/acquire chains, fences, and mbarriers) behaves sequentially consistently (`IsSC`), and `rmw_atomic_of_adjacent` rules out intervening writes inside race-free RMWs.
+- **Differences from NVlabs `mixedproxy` (`ptx.als`):** `tools/litmus/crosscheck.py` cross-checks the Lean model against Lustig, Cooksey, and Giroux's Alloy model. Where the two disagree, `nvgpu-lean` follows PTX ISA 9.4 in four documented places (`docs/memory-model.md`): fences carry the generic proxy (§8.8, §8.10.6), reduction reads (`red`) do not start acquire patterns (§8.11.1), Fence-SC constrains fences ordered by base causality order (§8.10.2), and barriers are modeled explicitly with counted instances (§8.9.4).
 
-1. Fences carry the generic proxy so fence-based release/acquire message passing synchronizes per §8.8 and §8.10.6.
-2. Reduction reads (`red`) do not start acquire patterns (§8.11.1).
-3. Fence-SC constrains fences ordered by base causality order (§8.10.2) rather than an address-filtered relation.
-4. Barriers (`bar.sync`, `bar.arrive`, `barrier.cluster`) are modeled explicitly with counted instances (§8.9.4).
+### Operational request-machine soundness (`NV/Memory/Sound.lean`, `NV/Formal/Sim.lean`)
 
-## Proof stack from memory model to SASS
+- **`Flat.sound` and `Sim.done_outcome`:** prove every completed synchronous run of the blocking reference request machine (`SimInv.plain`) leaves a final memory permitted by `Outcomes P` under PTX §8.10.
+- **`NV.Flat.deliverShared_spec`:** proves retiring SM-local shared-memory lanes directly on the SM yields identical results to replaying them on a centralized shared-memory copy.
 
-| Layer | Theorems | What is proved |
-|---|---|---|
-| **DRF-SC** | `drf_sc`, `drf_sc_outcomes` (`NV/PTX/Memory/DRF.lean`, `NV/Formal/DRF.lean`) | Every consistent execution whose conflicting accesses are ordered by proxy-preserved causality is sequentially consistent (`IsSC`). |
-| **Operational request machine** | `Flat.sound`, `Sim.done_outcome`, `Sim.fault_outcome` (`NV/Memory/Sound.lean`, `NV/Formal/Sim.lean`) | Every completed run of the blocking reference request machine produces an execution in `Outcomes P` consistent with PTX §8.10. |
-| **Shared-memory fast path** | `NV.Flat.deliverShared_spec` | Retiring SM-local shared-memory lanes directly on the SM equals replaying them against a centralized shared-memory copy. |
-| **Non-blocking SASS refinement** | `RunNB.blocking`, `Trace.check_run`, `Trace.kernel_run` (`NV/Formal/NonBlocking.lean`, `NV/Formal/TraceCheck.lean`) | Every timed non-blocking SASS warp trace that passes `lake exe trace-check` refines a blocking `Run` of `Outcomes` with identical acts and results. |
-| **Bit-accurate numerics** | `shift_rn_nearest`, `round_pack`, `Format.round_rn_nearest`, `cvt_round_trip` (`NV/Num/Theorems.lean`) | Exact integer-arithmetic rounding and round-trip guarantees across IEEE formats with zero host floating point. |
-| **Tensor-core K-loops** | `WgmmaShare.kloop`, `Tcgen05Share.kloop`, `utcbar_arrive`, `commit_written` (`NV/Formal/`) | Hopper BF16 `wgmma` and Blackwell `tcgen05.mma` K-loops over 128-byte swizzled TMA boxes produce exact hardware-datapath matrix products and order MMA reads before TMA slot reuse via `UTCBAR`. |
-| **PTX-to-SASS refinement** | `Examples/ElemAdd.lean` (`refines`) | For every global memory state, a real `ptxas`-compiled `sm_90a` SASS kernel makes progress, never faults, and refines its source PTX program byte for byte. |
+### Bit-accurate integer-only numerics (`NV/Num/Theorems.lean`)
+
+Every floating-point and tensor-core operation in `NV/Num/` executes in exact integer arithmetic followed by a single rounding step, with zero host floating point. `shift_rn_nearest`, `round_pack`, `Format.round_rn_nearest`, and `cvt_round_trip` prove nearest-even rounding optimality and lossless format round-trips for every bit encoding.
+
+### Unbounded concurrency protocols (`Examples/`)
+
+- **Split-KV atomic merge (`Examples/SplitMergeProgram.lean`, `merge_correct`):** proves that for *any* split count $0 < K < 2^{32}$ and any partial words, every allowed PTX execution terminates cleanly and writes the exact modulo-$2^{32}$ sum of all partials.
+- **TMA producer/consumer rings (`Examples/AsyncCopy.lean`, `Examples/RingSafety.lean`, `Examples/RingProgram.lean`):** `ring_safe` and `ring_correct` prove that for any valid slot count, producer count, consumer count, and stage count, a full/empty mbarrier ring with `fence.proxy.async` never over-arrives, never polls a stale parity, never overwrites an unread stage, and preserves every transferred word.
+
+## Level 2: Proved on K-loop contracts, per-trace validation, or concrete kernels
+
+These theorems are also checked by Lean 4 with zero `sorry`, but carry explicit scope boundaries rather than covering arbitrary compiled programs globally:
+
+- **Hopper `wgmma` and Blackwell `tcgen05` K-loops (`NV/Formal/WgmmaShare.lean`, `NV/Formal/Tcgen05Share.lean`):** `WgmmaShare.kloop` (Hopper BF16 `wgmma`) and `Tcgen05Share.kloop` (Blackwell `.cta_group::1`, `kind::f16`, M=128, F32 tensor-memory accumulators) prove that K-loops reading 128-byte swizzled TMA shared-memory boxes produce the exact tensor-core product block across accumulator words or TMEM columns, and `utcbar_arrive` / `commit_written` prove `tcgen05.commit` (`UTCBAR`) acts as the release arrive-on ordering MMA reads before TMA refills a slot. Register-level `wgmma.fence` / `wait_group` rules sit outside `WgmmaShare` (checked statically by `lake exe sass-ctrl`), and composing a full GEMM tile theorem directly with `ring_correct` remains open.
+- **Concrete `ptxas`-compiled PTX-to-SASS refinement (`Examples/ElemAdd.lean`, `refines`):** proves for every initial global memory `g : Store` that one real `ptxas`-compiled `sm_90a` SASS kernel makes progress, never faults or exits `.unsupported`, and matches its source PTX outcome byte for byte. This proves refinement for that compiled binary, not for `ptxas` in general.
+- **Per-run non-blocking warp trace refinement (`NV/Formal/NonBlocking.lean`, `NV/Formal/TraceCheck.lean`):** `RunNB.blocking` and `Trace.kernel_run` (`lake exe trace-check`) prove that any recorded non-blocking timed warp trace that replays cleanly corresponds to a valid blocking `Run` of `Outcomes` with identical acts and results. This validates individual timed traces rather than proving all timed engine runs globally.
+- **Warp-specialization barrier models (`Examples/Warps.lean`, `Examples/JoinBugs.lean`):** prove three real barrier-count and helper-warp aliasing bugs fail verification while their shipped fixes complete under every interleaving in a straight-line role model.
+
+## Level 3: Empirical verification (not formally proved)
+
+Properties outside the formal proof boundary rely on executable checking and differential testing against silicon:
+
+- **Dynamic bug checks:** `--races` (shared, global, and async proxy races plus timed writeback hazards) and `--unwritten` (dual-fill unwritten output byte detection).
+- **Static SASS checks:** `lake exe sass-ctrl` for Hopper warpgroup MMA fences, scoreboards, and control-code spacing.
+- **Differential and oracle suites:** `lake exe sass-diff` (PTX interpreter vs compiled SASS), `lake exe ptx-oracle` (ROCetta scalar ALU C semantics), `num-data` (Khattak & Mikaitis tensor-core outputs and PTX Math MUFU), and `tools/litmus/crosscheck.py` (Alloy `mixedproxy` regression suite).
+- **Lifter and silicon parity:** 33/33 bit-exact lifted example launches on A100/GH200, 11/11 JAX and 12/12 PyTorch bit-exact outputs vs physical GH200/A100, line-for-line `tsim` C++ parity with `NV.Core.Engine`, and silicon timing calibration (~7.8% held-out cycle error).
 
 ## Relation to other GPU verifiers
 
-- **GPUVerify, Faial, and GKLEE** are static or concolic race checkers over CUDA/OpenCL source using SMT solvers or memory access protocols. They scale automatically to checking data-race freedom across many kernels, but they do not execute compiled SASS, model cycle-level microarchitecture, or prove functional outputs of tensor-core K-loops against IEEE/hardware numerics.
-- **SF Tensor's PTX formalization (Nov 2026)** takes a similar Lean 4 per-thread oracle approach. `nvgpu-lean` retains both Fence-SC and No-Thin-Air, models bit-exact `NV.Num` floating-point and tensor-core bit patterns rather than real numbers, adds the sound operational request machine (`Flat.sound`, `Sim.done_outcome`) and `drf_sc`, and covers compiled SASS alongside PTX (`docs/formal.md`).
+- **GPUVerify, Faial, and GKLEE** are static or concolic race checkers over CUDA/OpenCL source using SMT solvers or memory access protocols. They automate data-race checking over many source kernels, whereas `nvgpu-lean` executes compiled SASS, models cycle-level microarchitecture, and proves functional tensor-core and memory-model outputs against bit-exact numerics.
+- **SF Tensor's PTX formalization (Nov 2026)** takes a similar Lean 4 per-thread oracle approach. `nvgpu-lean` keeps both Fence-SC and No-Thin-Air, models bit-exact `NV.Num` bit patterns rather than real numbers, adds the sound operational request machine (`Flat.sound`, `Sim.done_outcome`) and `drf_sc`, and covers compiled SASS alongside PTX (`docs/formal.md`).
 
 ## Explicit assumptions and limits
 
-Every formal claim states what lies outside its proof boundary (`docs/formal.md`):
-
-- **Uniform access granularity:** accesses to a given location must share size and alignment (`Uniform`); mixed-size races are undefined in PTX §8.7.2.
-- **Reference vs timed engine:** `Sim.done_outcome` proves soundness for the blocking synchronous reference machine (`SimInv.plain`). Non-blocking warp pipelines in the timed engine are checked per trace via `lake exe trace-check` (`Trace.kernel_run`), not globally for all possible programs; asynchronous operations are modeled directly in `Outcomes`.
-- **Register-level `wgmma` rules:** `wgmma.fence` before mutating accumulators and `wait_group` before reading them are checked statically on compiled SASS by `lake exe sass-ctrl`, not encoded in `WgmmaShare`.
+- **Uniform access granularity:** accesses to one location must share size and alignment (`Uniform`); mixed-size races are undefined in PTX §8.7.2.
+- **Reference vs timed engine:** `Sim.done_outcome` proves soundness for the blocking synchronous reference machine (`SimInv.plain`); asynchronous ops are modeled directly in `Outcomes`, and non-blocking timed warps are checked per trace by `lake exe trace-check`.
 - **Warp collectives:** `shfl`, `vote`, `bar.warp.sync`, and `bar.red` are modeled in `Outcomes` (`Program.CollectsOk`), while collective memory-ordering edges are conservatively omitted so proved outcomes form a sound superset.
-- **Non-blocking async dependencies:** No-Thin-Air tracks semantic dependencies through each thread's step function, not across asynchronous agents or across lanes of a warp agent.
+- **No-Thin-Air scope:** tracks semantic dependencies through each thread's step function, not across asynchronous agents or across lanes of a warp agent.

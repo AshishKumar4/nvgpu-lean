@@ -25,12 +25,12 @@ Hardware parameters come from `NV/Arch/` and are exported by `lake exe facts` to
 | Executable | Purpose |
 |---|---|
 | `lake exe sim` | Compile and run a JSON launch spec functionally or cycle by cycle (`--gpu`, `--races`, `--unwritten`, `--functional`, `--tsim`, `--export`, `--sms`, `--until`, `--clock`, `--unchecked`) |
-| `lake exe calibrate` | Replay 60 silicon microbenchmark cases against `NV/Core/` (`--results`, `--gaps`, `--strict`, `--only`) |
+| `lake exe calibrate` | Replay silicon microbenchmark cases against `NV/Core/` (`--results`, `--gaps`, `--strict`, `--only`) |
 | `lake exe replay` | Replay a captured `.nvcap` launch standalone or retime a `.tsim` recording (`--retime PART MHZ`) |
 | `lake exe gap` | Compute hardware resource lower bounds (compute, shared memory, L2, DRAM) against simulated cycles |
 | `lake exe trace-check` | Replay timed non-blocking SASS warp traces against the blocking Lean semantics (`Trace.kernel_run`) |
 | `lake exe sass-ctrl` | Static verification of warpgroup MMA fences, scoreboards, and control codes |
-| `lake exe audit` | Verify all 1,356 theorems in `NV` and `Examples` rest only on Lean's three standard axioms |
+| `lake exe audit` | Verify every theorem in `NV` and `Examples` rests only on Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`) |
 | `lake exe facts` | Regenerate `docs/facts-<key>.md` and `.json` from `NV/Arch/` |
 | `lake exe ptx` | Parse and type-check `.ptx` files against PTX ISA 9.4 and target ISA constraints |
 | `lake exe litmus` / `litmus-tests` | Run PTX memory-model litmus tests |
@@ -38,15 +38,15 @@ Hardware parameters come from `NV/Arch/` and are exported by `lake exe facts` to
 
 ## Prior art comparison
 
-| Tool | Execution model | Cycle timing | Live CUDA/JAX/PyTorch driver | Formal proofs | Target span |
+| Tool | Execution model | Cycle timing | Live CUDA/JAX/PyTorch driver | Formal guarantees | Target span |
 |---|---|---|---|---|---|
-| **GPGPU-Sim / Accel-Sim** | Trace-driven C++ replaying NVBit silicon SASS traces | Yes | No | No | Through Hopper |
-| **Barra / GPU Ocelot** | Historical functional PTX / Tesla SASS emulators | No | Legacy `libcudart` hooks | No | Pre-Volta |
-| **`0x666c6f/cuda-emulator`** | C++ fiber functional emulator | No | Partial | No | GB10-focused |
-| **ZLUDA** | PTX/CUDA runtime translator targeting AMD ROCm | No | Drop-in on AMD GPUs | No | AMD targets |
-| **Faial / GPUVerify / GKLEE** | Static or symbolic CUDA/OpenCL race verifiers | No | No | Race freedom | Source-level CUDA/OpenCL |
-| **Nsight Compute** | Hardware counter profiler | Exact silicon counters | Needs physical target GPU | No | Physical host GPU |
-| **`nvgpu-lean`** | Single Lean 4 PTX + SASS spec, `tsim` C++ replay, SASS-to-CUDA lifter | Yes (~7.8% held-out error) | Yes (`libcuda`, NVML, CUPTI, NCCL, up to 16 GPUs) | Yes (1,356 Lean 4 theorems, 0 `sorry`) | Ampere, Hopper, Blackwell (`sm_80` to `sm_120a`) |
+| **GPGPU-Sim / Accel-Sim** | Trace-driven C++ replaying NVBit silicon SASS traces | Yes | No | None | Through Hopper |
+| **Barra / GPU Ocelot** | Historical functional PTX / Tesla SASS emulators | No | Legacy `libcudart` hooks | None | Pre-Volta |
+| **`0x666c6f/cuda-emulator`** | C++ fiber functional emulator | No | Partial | None | GB10-focused |
+| **ZLUDA** | PTX/CUDA runtime translator targeting AMD ROCm | No | Drop-in on AMD GPUs | None | AMD targets |
+| **Faial / GPUVerify / GKLEE** | Static or symbolic CUDA/OpenCL race verifiers | No | No | Static/symbolic race freedom | Source-level CUDA/OpenCL |
+| **Nsight Compute** | Hardware counter profiler | Exact silicon counters | Needs physical target GPU | None | Physical host GPU |
+| **`nvgpu-lean`** | Single Lean 4 PTX + SASS spec, `tsim` C++ replay, SASS-to-CUDA lifter | Yes (~7.8% held-out error) | Yes (`libcuda`, NVML, CUPTI, NCCL, up to 16 GPUs) | PTX 9.4 DRF-SC, request-machine soundness, TMA/`wgmma`/`tcgen05` K-loops, trace refinement | Ampere, Hopper, Blackwell (`sm_80` to `sm_120a`) |
 
 ## Directory layout
 
@@ -63,5 +63,5 @@ Hardware parameters come from `NV/Arch/` and are exported by `lake exe facts` to
 | `Device/`, `tools/cudadev/` | Lean C ABI and drop-in emulated CUDA, NVML, CUPTI, and NCCL driver |
 | `tools/tsim/` | C++ cycle-timing replay engine matching `NV.Core.Engine` line for line |
 | `tools/lift/` | SASS-to-CUDA-C lifter and accelerated resident-memory host-GPU harness |
-| `measurements/`, `Tools/Calibrate.lean` | Silicon microbenchmarks and 60-case calibration harness |
+| `measurements/`, `Tools/Calibrate.lean` | Silicon microbenchmarks and calibration harness |
 | `docs/` | Layer specifications (`formal.md`, `memory-model.md`, `tsim.md`, `speed.md`), coverage tables, and `facts-*.md` |

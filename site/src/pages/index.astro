@@ -21,24 +21,46 @@ LD_LIBRARY_PATH=.lake/build/cudadev NVGPU_LEAN_GPU=b200x8 \\
 
 const capabilities = [
 	{
-		name: 'CPU simulation and race checks',
+		name: 'Cycle-accurate CPU sim and race checks',
 		tag: 'lake exe sim + tsim',
-		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux with warp schedulers, scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05 timing, plus --races, --unwritten, and fast C++ tsim replay.',
+		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux with warp scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05 timing, plus --races, --unwritten, and fast C++ tsim replay (~15x faster).',
+		specs: ['sm_80 -> sm_120a', '--races & --unwritten', 'C++ tsim replay'],
 	},
 	{
 		name: 'Lift Blackwell onto cheaper GPUs',
 		tag: 'tools/lift',
-		what: 'Translates Hopper (sm_90a) and Blackwell (sm_100a/sm_103a) SASS into CUDA C with helper CTAs so an A100, L4, or GH200 executes newer kernels bit for bit equal to the simulator.',
+		what: 'Translates Hopper (sm_90a) and Blackwell (sm_100a/sm_103a) SASS to portable CUDA C, splitting tcgen05 and TMA ops across helper CTAs on older host SMs bit for bit equal to the simulator.',
+		specs: ['Bit-exact A100/GH200 lift', '16-row tiles + 4 KB chunks', '33/33 example launches'],
 	},
 	{
 		name: 'Drop-in emulated CUDA driver',
 		tag: 'tools/cudadev',
-		what: 'Provides libcuda.so.1, NVML, nvidia-smi, CUPTI, and NCCL so unmodified CUDA, JAX, and PyTorch code runs on single chips or multi-GPU meshes up to 16 devices.',
+		what: 'Replaces libcuda.so.1, NVML, nvidia-smi, CUPTI, and NCCL so unmodified CUDA, JAX, and PyTorch programs run on single chips or multi-GPU meshes up to 16 devices.',
+		specs: ['Up to 16-GPU mesh (b200x8)', 'Resident 64 KB page sync', 'JAX & PyTorch bit-exact'],
 	},
 	{
-		name: 'Kernel proofs against PTX memory',
+		name: 'Machine-checked concurrency proofs',
 		tag: 'NV/Formal + Examples',
-		what: 'Checks 1,356 Lean 4 theorems (zero sorry, standard axioms only) over the same PTX 9.4 and SASS semantics, proving DRF-SC, trace refinement, and Hopper/Blackwell tensor-core K-loops.',
+		what: 'Proves PTX 9.4 DRF-SC across async proxies, TMA ring safety for arbitrary stage counts, and split-KV atomic merge exactness for any K >= 1 directly over the simulator semantics.',
+		specs: ['PTX 9.4 DRF-SC', 'wgmma & tcgen05 K-loops', 'Zero sorry, standard axioms'],
+	},
+];
+
+const evidenceLevels = [
+	{
+		level: 'Level 1: Executable Lean 4',
+		guarantees: 'PTX 9.4 DRF-SC across generic/async proxy and scope reorderings (NV/PTX/Memory/DRF.lean); blocking request-machine soundness (Flat.sound, Sim.done_outcome) and SM shared retirement (deliverShared_spec); bit-exact integer-only IEEE 754 rounding (NV/Num/Theorems.lean); arbitrary-stage TMA ring safety (RingSafety.lean, RingProgram.lean); split-KV atomic merge exactness for any K >= 1 (SplitMergeProgram.lean).',
+		evidence: 'Checked by the Lean 4 kernel with zero sorry and only Lean\'s standard three axioms (propext, Classical.choice, Quot.sound).',
+	},
+	{
+		level: 'Level 2: Formal Model / Kernel',
+		guarantees: 'Hopper wgmma and Blackwell tcgen05.mma 128B-swizzled TMA K-loops plus tcgen05.commit (UTCBAR) ordering (WgmmaShare.kloop, Tcgen05Share.kloop); concrete ptxas-compiled sm_90a PTX-to-SASS refinement (Examples/ElemAdd.lean); per-run non-blocking warp trace refinement (Trace.kernel_run, lake exe trace-check); warp-specialization barrier bug models (JoinBugs.lean).',
+		evidence: 'Zero sorry in Lean 4; scoped to stated K-loop preconditions (register-level wgmma.fence rules checked statically by sass-ctrl), individual recorded traces, or the concrete compiled binary.',
+	},
+	{
+		level: 'Level 3: Empirical / Silicon',
+		guarantees: 'Dynamic --races and --unwritten checks, writeback hazard checks, static sass-ctrl, PTX-vs-SASS differential tests (sass-diff), ROCetta ALU oracle, mixedproxy Alloy litmus suite, lifted host-GPU runs, tsim timing parity, and silicon calibration.',
+		evidence: 'Not formally proved: 33/33 bit-exact lifted launches on A100/GH200; 11/11 JAX and 12/12 PyTorch outputs matching physical GPUs bit for bit; line-for-line tsim parity; ~7.8% held-out cycle error.',
 	},
 ];
 
@@ -47,42 +69,42 @@ const comparison = [
 		tool: 'GPGPU-Sim / Accel-Sim',
 		model: 'Trace-driven C++ timing replay from NVBit silicon traces',
 		driver: 'No (replays traces)',
-		proofs: 'No',
+		proofs: 'None',
 		targets: 'Through Hopper',
 	},
 	{
 		tool: '0x666c6f/cuda-emulator',
 		model: 'C++ fiber functional emulator',
 		driver: 'Partial',
-		proofs: 'No',
+		proofs: 'None',
 		targets: 'GB10-focused',
 	},
 	{
 		tool: 'ZLUDA',
 		model: 'CUDA/PTX runtime translator to AMD ROCm',
 		driver: 'On AMD GPUs',
-		proofs: 'No',
+		proofs: 'None',
 		targets: 'AMD GPUs',
 	},
 	{
 		tool: 'Faial / GPUVerify / GKLEE',
 		model: 'Static or symbolic CUDA race checkers',
 		driver: 'No',
-		proofs: 'Race freedom',
+		proofs: 'Static/symbolic race freedom',
 		targets: 'CUDA/OpenCL source',
 	},
 	{
 		tool: 'Nsight Compute',
 		model: 'Silicon hardware counter profiler',
 		driver: 'Needs target GPU',
-		proofs: 'No',
+		proofs: 'None',
 		targets: 'Physical host GPU',
 	},
 	{
 		tool: 'nvgpu-lean',
 		model: 'Single Lean 4 PTX + SASS spec, C++ tsim replay, SASS-to-CUDA lifter',
 		driver: 'Drop-in libcuda, NVML, CUPTI, NCCL',
-		proofs: '1,356 Lean 4 theorems',
+		proofs: 'PTX 9.4 DRF-SC, wgmma/tcgen05 K-loops, trace refinement',
 		targets: 'Ampere, Hopper, Blackwell',
 	},
 ];
@@ -129,12 +151,12 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 	hasSidebar={false}
 >
 	<div class="landing not-content">
+		<!-- LIVE_DEMO_MOUNT -->
 		<section class="band" data-reveal>
 			<h2 class="band-title">What it does</h2>
 			<p class="band-lede">
-				nvgpu-lean is an executable Lean 4 specification of NVIDIA PTX 9.4, compiled SASS, integer-only
-				IEEE and tensor-core numerics, and the PTX Chapter 8 memory model. Execution, timing,
-				lifting, race checking, and proofs all share that single semantics.
+				One executable Lean 4 specification of PTX 9.4, compiled SASS, bit-exact numerics, and the
+				PTX Chapter 8 memory model drives simulation, lifting, driver emulation, and proofs.
 			</p>
 			<ul class="try-list">
 				{
@@ -143,6 +165,7 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 							<code>{item.tag}</code>
 							<span class="try-name">{item.name}</span>
 							<span class="try-what">{item.what}</span>
+							<span class="framework-note">{item.specs.join(' · ')}</span>
 						</li>
 					))
 				}
@@ -203,6 +226,41 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 		</section>
 
 		<section class="band" data-reveal>
+			<h2 class="band-title">Guarantees, proof depth, and evidence</h2>
+			<p class="band-lede">
+				Finite testing only inspects the schedules and sizes a harness runs. Each guarantee below is
+				separated by whether it is mechanically proved on executable semantics, proved on a bounded
+				model or concrete binary, or verified empirically against silicon.
+			</p>
+			<div class="table-wrap">
+				<table class="clean-table">
+					<thead>
+						<tr>
+							<th>Proof / evidence level</th>
+							<th>Concrete guarantees</th>
+							<th>Evidence and trust boundary</th>
+						</tr>
+					</thead>
+					<tbody>
+						{
+							evidenceLevels.map((row) => (
+								<tr>
+									<td><strong>{row.level}</strong></td>
+									<td>{row.guarantees}</td>
+									<td>{row.evidence}</td>
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+			<p class="framework-note">
+				<a href="/guides/formal-proofs/">Full proof stack and explicit limits</a> ·{' '}
+				<a href="/tutorials/proving-a-kernel/">Proving a GPU kernel in Lean 4</a>
+			</p>
+		</section>
+
+		<section class="band" data-reveal>
 			<h2 class="band-title">Prior art and current limits</h2>
 			<p class="band-lede">
 				Existing GPU tools split execution, timing, driver emulation, and verification into separate
@@ -218,7 +276,7 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 							<th>Tool</th>
 							<th>Execution model</th>
 							<th>Live driver</th>
-							<th>Proofs</th>
+							<th>Formal guarantees</th>
 							<th>Targets</th>
 						</tr>
 					</thead>
@@ -239,7 +297,7 @@ if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.m
 			</div>
 			<p class="framework-note">
 				<a href="/guides/calibration/">Calibration methodology and timing speed</a> ·{' '}
-				<a href="/guides/formal-proofs/">Formal proof scope and explicit limits</a>
+				<a href="/reference/architecture/">Supported GPUs and repository map</a>
 			</p>
 		</section>
 

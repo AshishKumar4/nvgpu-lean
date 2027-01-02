@@ -17,7 +17,7 @@ Executable Lean 4 specification and simulator for Ampere, Hopper, and Blackwell 
 2. **Dynamic bug and hazard checker:** flags shared/global/async data races (`--races`), unwritten output bytes (`--unwritten`), fixed-latency writeback hazards, static warpgroup MMA control-code errors (`lake exe sass-ctrl`), and hardware resource lower bounds (`lake exe gap`).
 3. **SASS-to-CUDA-C lifter (`tools/lift`):** translates Hopper (`sm_90a`) and Blackwell (`sm_100a`/`sm_103a`) SASS into portable CUDA C so older host GPUs (such as an A100, L4, or GH200) execute newer kernels bit for bit equal to the simulator.
 4. **Drop-in emulated CUDA driver (`tools/cudadev`):** builds `libcuda.so.1`, `libnvidia-ml.so.1`, `nvidia-smi`, CUPTI, and NCCL so unmodified CUDA, JAX, and PyTorch programs run against any modeled GPU or multi-GPU mesh up to 16 devices.
-5. **Machine-checked proof base (`NV/Formal/`, `Examples/`):** 1,356 Lean 4 theorems audited with zero `sorry` and zero custom axioms, covering DRF-SC, request-machine soundness, non-blocking warp trace refinement (`lake exe trace-check`), Hopper `wgmma` and Blackwell `tcgen05` K-loops, and PTX-to-SASS refinement.
+5. **Machine-checked concurrency and tensor-core proofs (`NV/Formal/`, `Examples/`):** proves properties that finite test schedules cannot establish, including PTX 9.4 DRF-SC across async proxy/scope reorderings, TMA ring safety for arbitrary stage and producer counts, split-KV atomic merge exactness for any split count $K \ge 1$, Hopper `wgmma` and Blackwell `tcgen05` 128B-swizzled K-loop soundness, and concrete `ptxas`-compiled PTX-to-SASS refinement.
 
 ## Contents
 
@@ -27,7 +27,7 @@ Executable Lean 4 specification and simulator for Ampere, Hopper, and Blackwell 
 - [Fast timing replay with `tsim`](#fast-timing-replay-with-tsim)
 - [Lifting Hopper and Blackwell SASS onto older GPUs](#lifting-hopper-and-blackwell-sass-onto-older-gpus)
 - [Emulated CUDA for JAX, PyTorch, and CUDA](#emulated-cuda-for-jax-pytorch-and-cuda)
-- [Formal verification in Lean 4](#formal-verification-in-lean-4)
+- [Guarantees and evidence levels](#guarantees-and-evidence-levels)
 - [Calibration and current limits](#calibration-and-current-limits)
 - [How it compares to existing tools](#how-it-compares-to-existing-tools)
 - [Repository layout](#repository-layout)
@@ -143,19 +143,24 @@ Common controls (see `tools/cudadev/README.md` for the full list):
 
 On JAX and PyTorch regression suites, the emulated H100 matches a physical GH200 and the emulated A100 matches an A100 SXM4 40 GB bit for bit (11/11 JAX outputs and 12/12 PyTorch outputs in both functional and `NVGPU_LEAN_ACCEL` modes).
 
-## Formal verification in Lean 4
+## Guarantees and evidence levels
 
-Lean 4 is a dependently typed functional programming language with a small trusted proof kernel that checks proofs mechanically while compiling the same executable code to C. `scripts/check.sh` rejects `sorry`, `admit`, `axiom`, `@[extern]`, `unsafe`, `partial`, and `opaque` across `NV/` and `Examples/`, and `lake exe audit` verifies every theorem rests solely on Lean's three standard axioms (`propext`, `Classical.choice`, `Quot.sound`).
+Finite testing can only inspect the thread interleavings and parameter sizes a test harness happens to execute. Because `nvgpu-lean` writes its PTX 9.4 and SASS transition functions directly in Lean 4, proofs checked by the Lean kernel establish properties across *every* execution permitted by the PTX memory model and across unbounded parameters (`scripts/check.sh` rejects `sorry`, `admit`, `axiom`, `@[extern]`, `unsafe`, `partial`, and `opaque` in `NV/` and `Examples/`, and `lake exe audit` verifies every proof uses only Lean's standard three axioms: `propext`, `Classical.choice`, `Quot.sound`).
 
-The repository currently checks 1,356 theorems across `NV/` and `Examples/`:
+Each guarantee sits at one of three distinct evidence levels:
 
-- **PTX ISA 9.4 memory model (`NV/PTX/Memory/`):** all five Chapter 8 axioms (Coherence, Fence-SC, Atomicity, No-Thin-Air, Causality), cross-checked against NVlabs' `mixedproxy` Alloy model (`tools/litmus/crosscheck.py`), plus `drf_sc` and `drf_sc_outcomes`.
-- **Simulator soundness (`NV/Memory/Sound.lean`, `NV/Formal/Sim.lean`, `NV/Formal/TraceCheck.lean`):** `Flat.sound` and `Sim.done_outcome` prove the reference request machine only produces PTX-memory-model-consistent outcomes. `Trace.kernel_run` (`lake exe trace-check`) proves that a non-blocking timed warp trace replays to a valid blocking `Run` of `Outcomes`.
-- **Bit-accurate numerics (`NV/Num/Theorems.lean`):** exact integer-arithmetic IEEE 754 rounding, round-trip conversion, and sticky-bit theorems with zero host floating point.
-- **Tensor-core K-loops (`NV/Formal/WgmmaShare.lean`, `NV/Formal/Tcgen05Share.lean`):** `WgmmaShare.kloop` (Hopper BF16 `wgmma`) and `Tcgen05Share.kloop` (Blackwell `tcgen05.mma` + `tcgen05.commit` / `UTCBAR` release ordering) over 128-byte swizzled TMA shared-memory layouts.
-- **Kernel proofs (`Examples/`):** split-KV atomic reduction (`SplitMergeProgram.lean`), TMA mbarrier ring safety (`RingSafety.lean`, `RingProgram.lean`), real warp-specialization barrier bugs rejected vs fixes accepted (`JoinBugs.lean`), and PTX-to-SASS refinement for a `ptxas`-compiled kernel (`ElemAdd.lean`).
+| Level | Guarantee | Evidence / Scope | Why it matters |
+|---|---|---|---|
+| **Level 1** (proved on executable Lean semantics, zero `sorry`, standard axioms) | PTX 9.4 DRF-SC across async proxies and scopes (`NV/PTX/Memory/DRF.lean`, `NV/Formal/DRF.lean`) | All five PTX §8.10 axioms (Coherence, Fence-SC, Atomicity, No-Thin-Air, Causality), including `fence.proxy.async` and mbarrier release/acquire chains | Any data-race-free kernel is guaranteed sequentially consistent under every legal hardware reordering |
+| **Level 1** (executable Lean semantics) | Request-machine soundness (`Flat.sound`, `Sim.done_outcome`) and direct SM shared retirement (`NV.Flat.deliverShared_spec`) | Blocking synchronous reference machine (`SimInv.plain`) and SM-local shared-memory fast path | Every completed reference simulator run is a legal PTX §8.10 outcome, not a simulator artifact |
+| **Level 1** (executable Lean semantics) | Bit-exact integer-only IEEE 754 rounding (`NV/Num/Theorems.lean`) | Executable bit-level arithmetic with zero host floating point | Nearest-even rounding optimality and lossless format round-trips hold for every bit pattern |
+| **Level 1** (executable Lean semantics) | Split-KV atomic merge exactness (`Examples/SplitMergeProgram.lean`) and TMA ring safety (`Examples/RingSafety.lean`, `Examples/RingProgram.lean`) | Arbitrary split count $0 < K < 2^{32}$, arbitrary partial words, arbitrary valid ring stages/producers/consumers | Proves exact modulo-$2^{32}$ sums and zero over-arrival, stale-parity, or overwrite faults across all sizes and schedules |
+| **Level 2** (proved on formal model, K-loop contract, per-trace validator, or concrete kernel) | Hopper `wgmma` and Blackwell `tcgen05` 128B-swizzled TMA K-loops (`WgmmaShare.kloop`, `Tcgen05Share.kloop`) | K-loop data/layout/accumulator chaining and `tcgen05.commit` (`UTCBAR`) ordering; register-level `wgmma.fence` / `wait_group` rules checked statically by `sass-ctrl` | Proves swizzled TMA boxes feed exact tensor-core products and MMA reads finish before TMA refills a slot |
+| **Level 2** (concrete compiled kernel / per-run bridge) | Concrete `ptxas`-compiled PTX-to-SASS refinement (`Examples/ElemAdd.lean`) and per-trace non-blocking refinement (`Trace.kernel_run`, `lake exe trace-check`) | Real `sm_90a` compiled `ElemAdd` kernel for all global memory states; per-run replay of recorded non-blocking timed warp traces | Bridges real `ptxas` output and non-blocking timed warp execution back to blocking `Outcomes` |
+| **Level 2** (role-protocol model) | Warp-specialization barrier protocol checks (`Examples/Warps.lean`, `Examples/JoinBugs.lean`) | Three real barrier-aliasing and participant-count bugs rejected; fixes proved to complete under all interleavings | Catches subtle CTA barrier deadlocks and mbarrier over-arrivals across every warp schedule |
+| **Level 3** (empirical verification, not formally proved) | Dynamic `--races`/`--unwritten` checks, `sass-ctrl`, `sass-diff`, ROCetta ALU oracle, `mixedproxy` Alloy litmus suite, SASS lifter, `tsim`, and silicon calibration | 33/33 bit-exact lifted launches on A100/GH200; 11/11 JAX and 12/12 PyTorch silicon bit-exact runs; line-for-line `tsim` parity; ~7.8% held-out cycle error | Validates full-program behavior, third-party math libraries, and cycle timing against real NVIDIA GPUs |
 
-Run `sh scripts/check.sh` to build, audit axioms, and run memory and litmus checks. See `docs/formal.md` and `docs/memory-model.md` for theorem statements and assumptions.
+Run `sh scripts/check.sh` to build, audit axioms, and run memory and litmus checks. See `docs/formal.md` and `docs/memory-model.md` for full theorem statements and explicit limits.
 
 ## Calibration and current limits
 
@@ -173,19 +178,19 @@ Current limits:
 - **Held-out timing error:** roughly 7.8% mean error on held-out production kernels today, with active calibration work toward below 7%.
 - **CPU timing speed:** pure Lean timing runs at 3,200 to 6,300 warp instructions/s (40,000 functional) because shared-memory accesses allocate per-byte lists; use `tsim` for fast cycle timing or `NVGPU_LEAN_ACCEL` for fast functional execution on a host GPU.
 - **Unmodelled instructions fault loudly:** exotic forms not yet implemented (such as gradient mipmap fetches `TXD`, formatted surface ops, fabric memory, sparse float MMA, and cuBLASLt TMA kernels on B200/H100 BF16 whose constant-bank tensor-map slots are undocumented) fail with a diagnostic rather than guessing.
-- **Proof boundary:** `Sim.done_outcome` covers the blocking reference machine (non-blocking warp traces are bridged per run by `lake exe trace-check`); mixed-size accesses are undefined per PTX §8.7.2; Hopper `wgmma.fence` / `wait_group` register rules are checked statically by `lake exe sass-ctrl`.
+- **Proof boundary:** `Sim.done_outcome` covers the blocking reference machine (non-blocking warp traces are bridged per run by `lake exe trace-check`); mixed-size accesses are undefined per PTX §8.7.2; Hopper `wgmma.fence` / `wait_group` register rules are checked statically by `lake exe sass-ctrl`; full end-to-end GEMM tile composition tying `WgmmaShare.kloop` to `ring_correct` remains open.
 
 ## How it compares to existing tools
 
-| Tool | Execution model | Cycle timing | Live CUDA/JAX/PyTorch driver | Formal proofs | Target span |
+| Tool | Execution model | Cycle timing | Live CUDA/JAX/PyTorch driver | Formal guarantees | Target span |
 |---|---|---|---|---|---|
-| **GPGPU-Sim / Accel-Sim** | Trace-driven C++ (NVBit SASS traces from real silicon) | Yes | No (replays recorded traces) | No | Through Hopper |
-| **Barra / GPU Ocelot** | Historical functional PTX / Tesla SASS emulators | No | Legacy `libcudart` hooks | No | Pre-Volta |
-| **`0x666c6f/cuda-emulator`** | C++ fiber functional emulator | No | Partial driver/runtime | No | GB10-focused |
-| **ZLUDA** | PTX/CUDA runtime translator to AMD ROCm | No (runs on AMD GPU) | Drop-in on AMD GPUs | No | AMD targets |
-| **Faial / GPUVerify / GKLEE** | Static or symbolic race checkers | No | No | Race freedom (SMT/protocols) | CUDA/OpenCL source |
-| **Nsight Compute** | Hardware performance profiler | Exact silicon counters | Requires target physical GPU | No | Physical GPU in host |
-| **`nvgpu-lean`** | Single Lean 4 PTX + SASS spec, `tsim` C++ replay, SASS-to-CUDA lifter | Yes (~7.8% held-out error) | Yes (`libcuda`, NVML, CUPTI, NCCL, up to 16-GPU mesh) | Yes (1,356 Lean 4 theorems, 0 `sorry`) | Ampere, Hopper, Blackwell (`sm_80` to `sm_120a`) |
+| **GPGPU-Sim / Accel-Sim** | Trace-driven C++ (NVBit SASS traces from real silicon) | Yes | No (replays recorded traces) | None | Through Hopper |
+| **Barra / GPU Ocelot** | Historical functional PTX / Tesla SASS emulators | No | Legacy `libcudart` hooks | None | Pre-Volta |
+| **`0x666c6f/cuda-emulator`** | C++ fiber functional emulator | No | Partial driver/runtime | None | GB10-focused |
+| **ZLUDA** | PTX/CUDA runtime translator to AMD ROCm | No (runs on AMD GPU) | Drop-in on AMD GPUs | None | AMD targets |
+| **Faial / GPUVerify / GKLEE** | Static or symbolic race checkers | No | No | Static/symbolic race freedom | CUDA/OpenCL source |
+| **Nsight Compute** | Hardware performance profiler | Exact silicon counters | Requires target physical GPU | None | Physical GPU in host |
+| **`nvgpu-lean`** | Single Lean 4 PTX + SASS spec, `tsim` C++ replay, SASS-to-CUDA lifter | Yes (~7.8% held-out error) | Yes (`libcuda`, NVML, CUPTI, NCCL, up to 16-GPU mesh) | PTX 9.4 DRF-SC, request-machine soundness, TMA/`wgmma`/`tcgen05` K-loops, trace refinement | Ampere, Hopper, Blackwell (`sm_80` to `sm_120a`) |
 
 ## Repository layout
 
@@ -202,7 +207,7 @@ Current limits:
 | `Device/`, `tools/cudadev/` | Lean C ABI and drop-in emulated `libcuda.so.1`, NVML, CUPTI, and NCCL drivers |
 | `tools/tsim/` | C++ cycle-timing replay engine matching `NV.Core.Engine` line for line |
 | `tools/lift/` | SASS-to-CUDA-C lifter and accelerated resident-memory host-GPU harness |
-| `measurements/`, `Tools/Calibrate.lean` | Silicon microbenchmarks and 60-case calibration harness |
+| `measurements/`, `Tools/Calibrate.lean` | Silicon microbenchmarks and calibration harness |
 | `docs/` | Layer specs (`formal.md`, `memory-model.md`, `tsim.md`, `speed.md`), coverage tables, and `facts-*.md` |
 
 ## License and citation
