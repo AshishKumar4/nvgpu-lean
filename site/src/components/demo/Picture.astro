@@ -1,0 +1,82 @@
+---
+// The first thing on the page: a picture turned by a B300, with its barrier or without.
+import Command from './Command.astro';
+import GpuChoice from './GpuChoice.astro';
+---
+
+<section class="demo-picture" id="picture">
+	<header>
+		<h1 id="_top">Break a GPU kernel</h1>
+		<p class="band-lede">
+			This tab is simulating an NVIDIA B300, cycle by cycle, on your own processor. The kernel turns a
+			picture upright with 16,384 threads. Delete the one line that makes them wait for each other.
+		</p>
+	</header>
+
+	<div class="demo-stage">
+		<figure>
+			<canvas data-part="input" width="128" height="128"></canvas>
+			<figcaption><b>In</b> <span>a picture on its side</span></figcaption>
+		</figure>
+		<div class="demo-program">
+			<ol class="demo-code" aria-label="What each thread does">
+				<li><span class="demo-what">Load one pixel into shared memory</span><code>tile[t] = in[…];</code></li>
+				<li class="demo-wait">
+					<span class="demo-what">Wait for the other threads</span><code data-part="barrier">__syncthreads();</code>
+				</li>
+				<li><span class="demo-what">Store a pixel another thread loaded</span><code>out[…] = tile[turned];</code></li>
+			</ol>
+			<button type="button" class="demo-break" data-part="toggle" aria-pressed="false">Delete the wait</button>
+			<GpuChoice />
+			<p class="demo-status" data-part="status" aria-live="polite">Loading the simulator</p>
+			<div class="demo-progress" data-part="progress"><span></span></div>
+		</div>
+		<figure class="demo-output" data-part="output-figure">
+			<canvas data-part="output" width="128" height="128"></canvas>
+			<figcaption><b>Out</b> <span data-part="verdict">what the GPU wrote</span></figcaption>
+		</figure>
+		<figure class="demo-wrong">
+			<canvas data-part="wrong" width="128" height="128"></canvas>
+			<figcaption><b>Wrong pixels</b> <span data-part="wrong-count">against the right answer</span></figcaption>
+		</figure>
+	</div>
+
+	<div class="demo-caught" data-part="caught" hidden></div>
+
+	<div class="demo-panels" data-part="panels" hidden>
+		<div class="demo-panel">
+			<h2>How long it took</h2>
+			<dl class="demo-stats" data-part="stats"></dl>
+			<h3>Where the threads spent it</h3>
+			<div data-part="breakdown"></div>
+		</div>
+		<div class="demo-panel">
+			<h2>One of the 64 blocks, cycle by cycle</h2>
+			<p class="demo-note">
+				Threads run in groups of 32, called warps. Each tick is an instruction; each row is a warp.
+			</p>
+			<canvas class="demo-timeline" data-part="timeline"></canvas>
+			<p class="demo-under" data-part="under"></p>
+			<ul class="demo-legend">
+				<li><i style="background:var(--demo-compute)"></i>Arithmetic</li>
+				<li><i style="background:var(--demo-memory)"></i>Memory</li>
+				<li><i style="background:var(--demo-sync)"></i>Waiting at the barrier</li>
+				<li data-part="race-key" hidden><i style="background:var(--demo-wrong)"></i>The race</li>
+			</ul>
+		</div>
+	</div>
+
+	<div class="demo-compare demo-panel">
+		<div class="demo-compare-head">
+			<h2>The same kernel on four GPUs</h2>
+			<button type="button" class="button" data-part="compare">Run all four</button>
+		</div>
+		<ul data-part="bars"></ul>
+	</div>
+	<Command />
+</section>
+
+<script>
+	import { startPicture } from './picture';
+	startPicture(document.querySelector<HTMLElement>('#picture')!);
+</script>

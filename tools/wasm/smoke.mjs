@@ -67,7 +67,7 @@ for (const [name, { targets }] of Object.entries(index)) {
 		if (name === 'rotate_race' && answer.mismatches.length === 0) fail(`${what}: the picture came out right`);
 		const { counters } = launch;
 		console.log(`${what}: ${counters.cycles} active cycles, ${counters.instExecuted} instructions, ${races} races, ${answer.ms.toFixed(0)} ms`);
-		if (gpu !== 'b300') continue;
+		if (gpu !== (targets.includes('sm_103a') ? 'b300' : 'b200')) continue;
 		const traced = ask({ run: 'sim', spec, gpu, races: true, unwritten: true, trace: true });
 		if (traced.launches[0].report !== launch.report) fail(`${what}: the trace changes the run`);
 		console.log(`  with the trace and the unwritten check: ${said.length} lines, unwritten ${JSON.stringify(traced.unwritten)}, ${traced.ms.toFixed(0)} ms`);

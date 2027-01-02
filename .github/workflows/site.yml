@@ -14,11 +14,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The demo's WebAssembly module, which the wasm workflow keeps once it has checked it: built here only
+  # when its sources changed since.
+  kept:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      hit: ${{ steps.demo.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: demo
+        with:
+          path: site/public/demo/nvgpu*
+          key: demo-${{ hashFiles('lean-toolchain', 'NV/**', 'Tools/WasmDemo.lean', 'tools/wasm/**') }}
+          lookup-only: true
+  demo:
+    needs: kept
+    if: needs.kept.outputs.hit != 'true'
+    uses: ./.github/workflows/wasm.yml
   build:
+    needs: [kept, demo]
+    if: ${{ !cancelled() && needs.kept.result == 'success' && needs.demo.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: site/public/demo/nvgpu*
+          key: demo-${{ hashFiles('lean-toolchain', 'NV/**', 'Tools/WasmDemo.lean', 'tools/wasm/**') }}
+          fail-on-cache-miss: true
       - uses: pnpm/action-setup@v4
         with:
           package_json_file: site/package.json

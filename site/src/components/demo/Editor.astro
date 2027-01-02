@@ -1,0 +1,50 @@
+---
+// Edit a kernel in PTX, NVIDIA's assembly language, and see at once whether it is right.
+import { listings } from './presets';
+---
+
+<section class="band demo-editor" id="editor">
+	<h2 class="band-title">Write your own</h2>
+	<p class="band-lede">
+		This is PTX, the assembly language GPU programs compile to. Change anything: each edit is
+		type-checked, run, and checked for races. Or take the wait out with one click.
+	</p>
+	<div class="demo-tabs" data-part="tabs" role="group" aria-label="Kernel">
+		{listings.map((listing, i) => (
+			<button type="button" data-value={listing.id} aria-pressed={i === 0 ? 'true' : 'false'}>{listing.title}</button>
+		))}
+	</div>
+	<p class="demo-lede" data-part="lede"></p>
+	<div class="demo-editor-grid">
+		<div class="demo-source">
+			<div class="demo-toolbar">
+				<button type="button" class="demo-break" data-part="bug">Inject race bug</button>
+				<button type="button" class="button" data-part="reset">Start over</button>
+			</div>
+			<div class="demo-text">
+				<pre data-part="lines" aria-hidden="true"></pre>
+				<div>
+					<pre data-part="colored" aria-hidden="true"></pre>
+					<textarea data-part="source" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="PTX source"></textarea>
+				</div>
+			</div>
+		</div>
+		<div class="demo-results">
+			<p class="demo-status" data-part="status" aria-live="polite"></p>
+			<div data-part="verdict"></div>
+			<div data-part="output"></div>
+		</div>
+	</div>
+	<div class="demo-command">
+		<span>The same race check, natively:</span>
+		<div>
+			<code data-part="command"></code>
+			<button type="button" data-part="copy">Copy</button>
+		</div>
+	</div>
+</section>
+
+<script>
+	import { startEditor } from './editor';
+	startEditor(document.querySelector<HTMLElement>('#editor')!);
+</script>

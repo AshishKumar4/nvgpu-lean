@@ -1,0 +1,74 @@
+---
+// Blackwell's tensor core: the matrices that go in and come out, and what the run cost.
+import Command from './Command.astro';
+import GpuChoice from './GpuChoice.astro';
+import { tensors } from './presets';
+---
+
+<section class="band demo-tensor" id="tensor">
+	<h2 class="band-title">Watch a tensor core multiply</h2>
+	<p class="band-lede">
+		AI training is mostly matrix multiplication, and this is the B300 unit that does it. Each kernel
+		below is real machine code from NVIDIA’s compiler, running here instruction by instruction.
+	</p>
+	<div class="demo-tabs" data-part="tabs" role="group" aria-label="Kernel">
+		{tensors.map((tensor, i) => (
+			<button type="button" data-value={tensor.id} aria-pressed={i === 0 ? 'true' : 'false'}>{tensor.title}</button>
+		))}
+	</div>
+	<div class="demo-row">
+		<p class="demo-lede" data-part="lede"></p>
+		<GpuChoice />
+	</div>
+	<div class="demo-choice demo-mend" data-part="mend" role="group" aria-label="Version" hidden>
+		<button type="button" data-value="race" aria-pressed="true">With the bug</button>
+		<button type="button" data-value="mended" aria-pressed="false">Fixed</button>
+	</div>
+	<p class="demo-status" data-part="status" aria-live="polite"></p>
+
+	<div class="demo-refused" data-part="refused" hidden></div>
+	<div class="demo-caught" data-part="caught" hidden></div>
+
+	<div class="demo-panels demo-tensor-panels" data-part="panels" hidden>
+		<div class="demo-panel">
+			<div class="demo-choice demo-products" data-part="products" role="group" aria-label="Product"></div>
+			<p class="demo-note" data-part="kind"></p>
+			<div class="demo-product" data-part="product">
+				<figure class="demo-b"><figcaption>B</figcaption><div><canvas data-part="b"></canvas><i data-part="column"></i></div></figure>
+				<figure class="demo-a"><figcaption>A</figcaption><div><canvas data-part="a"></canvas><i data-part="row"></i></div></figure>
+				<figure class="demo-c"><div><canvas data-part="c"></canvas><i data-part="cell"></i></div><figcaption data-part="c-name">C</figcaption></figure>
+				<figure class="demo-error"><div><canvas data-part="error"></canvas></div><figcaption>Error</figcaption></figure>
+			</div>
+			<p class="demo-under" data-part="point"></p>
+			<p class="demo-exact" data-part="exact"></p>
+		</div>
+		<div class="demo-panel">
+			<h3>How long it took</h3>
+			<dl class="demo-stats" data-part="stats"></dl>
+			<p class="demo-note" data-part="caveat" hidden></p>
+			<h3>Cycle by cycle, on the first core</h3>
+			<canvas class="demo-timeline" data-part="timeline"></canvas>
+			<p class="demo-under" data-part="under"></p>
+			<ul class="demo-legend">
+				<li><i style="background:var(--demo-compute)"></i>Arithmetic</li>
+				<li><i style="background:var(--demo-memory)"></i>Memory</li>
+				<li><i style="background:var(--demo-sync)"></i>Waiting for each other</li>
+				<li><i style="background:var(--demo-tensor)"></i>Tensor core</li>
+			</ul>
+			<h3>Where the threads spent it</h3>
+			<div data-part="breakdown"></div>
+			<h3>What the kernel asks of each unit</h3>
+			<div data-part="roofline"></div>
+			<details>
+				<summary>Every counter</summary>
+				<div data-part="counters"></div>
+			</details>
+		</div>
+	</div>
+	<Command />
+</section>
+
+<script>
+	import { startTensor } from './tensor';
+	startTensor(document.querySelector<HTMLElement>('#tensor')!);
+</script>

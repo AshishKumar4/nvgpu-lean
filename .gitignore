@@ -3,3 +3,4 @@
 *.olean
 lake-manifest.json
 __pycache__/
+/site/public/demo/nvgpu*

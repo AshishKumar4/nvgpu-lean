@@ -1,0 +1,55 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import Editor from '../components/demo/Editor.astro';
+import Picture from '../components/demo/Picture.astro';
+import Tensor from '../components/demo/Tensor.astro';
+import '../styles/landing.css';
+import '../components/demo/demo.css';
+---
+
+<StarlightPage
+	frontmatter={{
+		title: 'Live demo',
+		description: 'An NVIDIA B300 simulated cycle by cycle in your browser: break a kernel, watch a tensor core multiply, edit PTX.',
+		template: 'splash',
+		pagefind: false,
+	}}
+	hasSidebar={false}
+>
+	<div class="landing demo not-content">
+		<Picture />
+		<Tensor />
+		<Editor />
+		<section class="band">
+			<h2 class="band-title">What is running</h2>
+			<ul class="try-list">
+				<li class="stage-card">
+					<span class="try-name">The simulator</span>
+					<span class="try-what">
+						nvgpu-lean, written in Lean 4 and compiled to WebAssembly. It runs in this tab and sends
+						nothing anywhere.
+					</span>
+				</li>
+				<li class="stage-card">
+					<span class="try-name">The kernels</span>
+					<span class="try-what">
+						Compiled for each GPU by NVIDIA’s own compiler. Their sources, machine code, and expected
+						outputs are in the repository.
+					</span>
+				</li>
+				<li class="stage-card">
+					<span class="try-name">The numbers</span>
+					<span class="try-what">
+						The same, to the cycle, as the native simulator gives; the build checks every run above.
+						The timing is a model, <a href="/guides/calibration/">calibrated against real GPUs</a>.
+					</span>
+				</li>
+			</ul>
+		</section>
+		<footer class="landing-footer">
+			<span>nvgpu-lean</span>
+			<a href="/tutorials/running-kernels/">Run your own kernel</a>
+			<a href="https://github.com/AshishKumar4/nvgpu-lean">GitHub</a>
+		</footer>
+	</div>
+</StarlightPage>

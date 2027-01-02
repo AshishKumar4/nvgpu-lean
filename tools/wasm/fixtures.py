@@ -4,7 +4,7 @@
 For each kernel and each target it is offered on, `<target>/<code>.sass` and `.elf` (what `cuobjdump` prints of the
 pinned `nvcc`'s or `ptxas`'s cubin) and `<target>/<kernel>.json`, its launch spec from examples/ naming that listing:
 `lake exe sim site/public/demo/kernels/sm_103a/rotate.json --gpu b300` runs what the page runs, with no CUDA tools.
-`index.json` lists them. The files the specs read lie beside the target directories. Also the inputs and expected
+`index.json` lists them. `<target>/<code>.refused.txt` is the compiler's error for a target it will not build one for. The files the specs read lie beside the target directories. Also the inputs and expected
 outputs of the PTX kernels in site/public/demo/ptx, from their definitions; each of those must pass `ptxas`.
 
 Needs the CUDA tools on PATH (tools/cuda/install.sh).
@@ -28,11 +28,14 @@ SPECS = {
     "examples/checks/rotate_race.json": ALL,
     "examples/specs/tcgen05_gemm.json": BLACKWELL,
     "examples/specs/tcgen05_pair.json": BLACKWELL,
-    "examples/specs/tcgen05_kinds.json": BLACKWELL,
+    "examples/specs/tcgen05_kinds.json": ["sm_100a"],
     "examples/specs/tc5mx.json": BLACKWELL,
     "examples/checks/tc_restage_race.json": BLACKWELL,
     "examples/checks/tc_restage_ordered.json": BLACKWELL,
 }
+
+# What NVIDIA's compiler refuses, and its words for it: the B300's tensor core takes no INT8.
+REFUSED = [("examples/specs/tcgen05_kinds.cu", "sm_103a")]
 
 
 def tool(*args):
@@ -104,6 +107,14 @@ def main():
             index[path.stem] = {"code": source.stem, "targets": targets, "source": str(source.relative_to(ROOT)),
                                 "files": sorted(entry[key][3:] for entry, key in
                                                 [(i, "path") for i in named] + [(e, "file") for e in here.get("expect", [])])}
+    for source, target in REFUSED:
+        source = ROOT / source
+        done = subprocess.run(["nvcc", "-cubin", "-O3", f"-arch={target}", str(source), "-o", "/dev/null"], text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        said = re.search(r"error\s*: (.*)", done.stdout)
+        if done.returncode == 0 or not said:
+            raise SystemExit(f"{source} compiles for {target}: {done.stdout}")
+        (OUT / target / f"{source.stem}.refused.txt").write_text(said[1] + "\n")
     (OUT / "index.json").write_text(json.dumps(index, indent=1) + "\n")
     ptx_data()
 

@@ -1,0 +1,10 @@
+---
+// The GPUs a kernel can be tried on, one pressed.
+import { gpus } from './presets';
+---
+
+<div class="demo-choice" data-part="gpus" role="group" aria-label="GPU">
+	{gpus.map((gpu, i) => (
+		<button type="button" data-value={gpu.key} aria-pressed={i === 0 ? 'true' : 'false'} title={gpu.year}>{gpu.name}</button>
+	))}
+</div>

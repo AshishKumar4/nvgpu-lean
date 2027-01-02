@@ -1,6 +1,6 @@
 # The browser demo: the simulator as a WebAssembly module (tools/wasm) and the kernels it runs, checked against the
-# native simulator on every one of them. The artifact "demo" is what the site serves under /demo/ beside its pages;
-# site.yml calls this workflow for it. An unchanged module is taken from the cache.
+# native simulator on every one of them and then in the page, in three browsers. The checked module is kept in the
+# cache by its sources, where site.yml takes it from, calling this workflow when it is not there.
 name: wasm
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
           tar xzf "$RUNNER_TEMP/elan.tgz" -C "$RUNNER_TEMP" && "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
           "$HOME/.elan/bin/elan" toolchain install "$(cut -d: -f2 lean-toolchain)"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             .lake/build
@@ -40,12 +40,25 @@ jobs:
             lake-wasm-${{ hashFiles('lean-toolchain') }}-
             lake-${{ hashFiles('lean-toolchain') }}-
       - run: lake build WasmDemo sim ptx-audit ptx spec-ptx
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: c
         with:
           path: .lake/build/wasm/c
           key: wasm-c-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('tools/wasm/build.py') }}
           restore-keys: wasm-c-${{ hashFiles('lean-toolchain') }}-
       - run: tools/wasm/build.py c
+      # Saved now, for the next run whatever this one comes to.
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            .lake/build
+            !.lake/build/wasm
+          key: lake-wasm-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+      - uses: actions/cache/save@v4
+        if: steps.c.outputs.cache-hit != 'true'
+        with:
+          path: .lake/build/wasm/c
+          key: wasm-c-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('tools/wasm/build.py') }}
       - run: tar cf c.tar -C .lake/build ir wasm/c
       - uses: actions/upload-artifact@v4
         with:
@@ -107,12 +120,17 @@ jobs:
         with:
           name: c
       - run: mkdir -p .lake/build && tar xf c.tar -C .lake/build
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: .lake/build/wasm/obj${{ matrix.bits }}
           key: wasm-obj${{ matrix.bits }}-${{ env.EMSDK }}-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
           restore-keys: wasm-obj${{ matrix.bits }}-${{ env.EMSDK }}-${{ hashFiles('lean-toolchain') }}-
       - run: tools/wasm/build.py link ${{ matrix.bits }} site/public/demo
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .lake/build/wasm/obj${{ matrix.bits }}
+          key: wasm-obj${{ matrix.bits }}-${{ env.EMSDK }}-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
       - uses: actions/upload-artifact@v4
         with:
           name: module${{ matrix.bits }}
@@ -128,3 +146,43 @@ jobs:
           path: native
       - name: The module's answers against the native simulator's
         run: node tools/wasm/smoke.mjs ${{ matrix.bits }} native
+
+  # The page in browsers; what passes is kept for the site.
+  page:
+    needs: module
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: module*
+          merge-multiple: true
+          path: site/public/demo
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernels
+          path: site/public/demo
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm --dir site install --no-frozen-lockfile
+      - run: pnpm --dir site add -D @astrojs/check typescript && pnpm --dir site check
+      - run: pnpm --dir site build
+      - run: |
+          mkdir "$RUNNER_TEMP/browsers" && cd "$RUNNER_TEMP/browsers"
+          npm init -y > /dev/null && npm install playwright && npx playwright install --with-deps chromium firefox webkit
+      - run: cd "$RUNNER_TEMP/browsers" && node "$GITHUB_WORKSPACE/tools/wasm/page.mjs" "$GITHUB_WORKSPACE/site/dist" "$GITHUB_WORKSPACE/shots" chromium firefox webkit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: shots
+          retention-days: 7
+      - uses: actions/cache/save@v4
+        with:
+          path: site/public/demo/nvgpu*
+          key: demo-${{ hashFiles('lean-toolchain', 'NV/**', 'Tools/WasmDemo.lean', 'tools/wasm/**') }}
