@@ -4,6 +4,7 @@ diff-clc
 diff-cpmask
 diff-f32x2
 diff-gather4
+diff-tc5collect
 diff-tc5cp
 diff-tc5full
 diff-tc5mx

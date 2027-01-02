@@ -324,6 +324,13 @@ def cases : List Case := [
     formTargets := ["sm_100a"],
     skipOn := [("sm_80", "tcgen05 needs sm_100a"), ("sm_90a", "tcgen05 needs sm_100a"),
       ("sm_120a", "tcgen05 needs sm_100a")] },
+  -- tcgen05.mma's collector-buffer hints on A, and on B with `.ws`, which change no result (ptxas's
+  -- descriptor suffixes on UTCHMMA's operands).
+  { file := "tests/diff/tc5collect.ptx", kernel := "tc5collect", threads := 128, per := 128,
+    bufs := [Array.replicate (128 * 128) 0, inputs edges16 1536],
+    forms := ["UTCHMMA", "UTCHMMA.WS"], formTargets := ["sm_100a"],
+    skipOn := [("sm_80", "tcgen05 needs sm_100a"), ("sm_90a", "tcgen05 needs sm_100a"),
+      ("sm_120a", "tcgen05 needs sm_100a")] },
   -- All 512 columns for each of 296 CTAs, two to an SM: the second waits for the first's.
   { file := "tests/diff/tc5full.ptx", kernel := "tc5full", grid := 296, threads := 32, per := 2,
     bufs := [Array.replicate (2 * 32 * 296) 0],
