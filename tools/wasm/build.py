@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,8 +30,6 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = ROOT / "tools/wasm"
 BUILD = ROOT / ".lake/build/wasm"
 ENTRY = "Tools.WasmDemo"
-# A command used while the library compiles, which imports the compiler itself: left out (`main.c`).
-COMPILE_TIME = {"NV.Formal.KernelRfl"}
 
 LEAN = (ROOT / "lean-toolchain").read_text().strip().split(":v")[1]
 # Sources: Lean's runtime, its allocator at the version it pins, and libuv's headers (`uv.c`).
@@ -76,6 +75,18 @@ def source(name):
     return path
 
 
+def runtime_source():
+    """Lean's sources, two functions of its runtime without the argument no caller passes any more: WebAssembly checks a
+    call's arity, where the host's calling convention ignores the difference."""
+    lean = source("lean")
+    io = lean / "src/runtime/io.cpp"
+    text = io.read_text()
+    fixed, count = re.subn(r"(lean_io_create_temp(?:file|dir))\(lean_object \* /\* w \*/\)", r"\1()", text)
+    if count:
+        io.write_text(fixed)
+    return lean
+
+
 def toolchain():
     return Path(run(["lean", "--print-prefix"], cwd=ROOT).strip())
 
@@ -101,7 +112,7 @@ def modules():
             (ours if mine else theirs).add(module)
             for imported in header["result"]["imports"]:
                 # A `meta import` is used while the importing module compiles.
-                if imported["isMeta"] or imported["module"] in COMPILE_TIME:
+                if imported["isMeta"]:
                     continue
                 found.add(imported["module"])
                 if mine and not file_of(ROOT, imported["module"]).exists():
@@ -126,7 +137,7 @@ def emit_c():
 
 def link(bits, out):
     ours, theirs, direct = modules()
-    lean, mimalloc, libuv = source("lean"), source("mimalloc"), source("libuv")
+    lean, mimalloc, libuv = runtime_source(), source("mimalloc"), source("libuv")
     tool = toolchain()
     obj = BUILD / f"obj{bits}"
     obj.mkdir(parents=True, exist_ok=True)
@@ -176,7 +187,7 @@ def link(bits, out):
         "-sMODULARIZE", "-sEXPORT_ES6", "-sENVIRONMENT=worker,node", "-sMALLOC=emmalloc",
         "-sALLOW_MEMORY_GROWTH", "-sINITIAL_MEMORY=128MB", "-sMAXIMUM_MEMORY=4GB", "-sSTACK_SIZE=16MB",
         "-sEXPORTED_FUNCTIONS=_nvgpu_start,_nvgpu_answer", "-sEXPORTED_RUNTIME_METHODS=ccall,FS", "-sFORCE_FILESYSTEM",
-        "-sMIN_SAFARI_VERSION=150000"]))
+        "-sMIN_SAFARI_VERSION=150400", "-Wl,--fatal-warnings"]))
     module = loader.with_suffix(".wasm")
     raw = module.read_bytes()
     packed = module.with_suffix(".wasm.gz")

@@ -1,5 +1,4 @@
 import NV.PTX.Sem.Step
-import NV.Formal.KernelRfl
 
 /-!
 # Words through the PTX semantics' byte packing

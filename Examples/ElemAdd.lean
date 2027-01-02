@@ -1,4 +1,5 @@
 import Examples.ElemAddSpec
+import NV.Formal.KernelRfl
 import NV.Num.Comm
 
 /-!
