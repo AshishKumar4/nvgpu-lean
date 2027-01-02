@@ -581,6 +581,15 @@ def pairOf (env : Env) (i : Instr) : Except String (Option (Nat × Nat)) := do
   if rank % 2 != 0 then throw s!"a .2CTA {i.opcode} from the odd CTA of its pair"
   return some (rank, rank + 1)
 
+/-- Whether `m`, a suffix of a `UTC*MMA`'s `operand` ("A" or "B") descriptor, is ptxas's print of one of tcgen05.mma's
+collector-buffer hints (PTX's `.collector::a::{fill,use,lastuse,discard}`, and `.ws`'s
+`.collector::b{0..3}::{fill,use,lastuse,discard}` on B): `fill` `X_KEEP`, `use` `X_REUSE.X_KEEP`, `lastuse` `X_REUSE`,
+`discard` nothing, and B's buffer n past 0 `BUFFERn` (tests/diff/tc5collect.ptx's sm_100a and sm_103a listings). A's
+go without `.ws`, B's with it. They change no result (`NV.Async.Tcgen05`). -/
+def collectorHint (ws : Bool) (operand m : String) : Bool :=
+  ws == (operand == "B") && (m == operand ++ "_KEEP" || m == operand ++ "_REUSE" ||
+    (operand == "B" && (m == "BUFFER1" || m == "BUFFER2" || m == "BUFFER3")))
+
 /-- `UTCHMMA`, `UTCQMMA`, `UTCIMMA`, `UTCOMMA`: one `tcgen05.mma`; `.2CTA`, `.cta_group::2`. A
 block-scaled one has its scale factors' addresses after the instruction descriptor, A's and B's
 in a pair of uniform registers: `UTCQMMA` is then `.kind::mxf8f6f4`, `UTCOMMA` `::mxf4` or
@@ -615,16 +624,15 @@ def utcmma (env : Env) (w : View) (i : Instr) : Except String Op := do
   let kind := if kind == .f16 && idesc.atype == 2 then .tf32 else kind
   let a ← match (ops[0]? : Option Operand) with
     | some (.gdesc ⟨.ur, u⟩ ms) =>
-      if !ms.isEmpty then throw s!"descriptor suffixes {ms.toList} are not modelled"
+      if !ms.all (collectorHint ws "A") then throw s!"descriptor suffixes {ms.toList} are not modelled"
       pure (Tcgen05.ASrc.smem (← Tcgen05.sdesc (ur64 w u)))
     | some o => match tmemAddr w o with
       | some x => pure (.tmem x)
       | none => throw "A operand"
     | none => throw "A operand"
-  -- `.B_KEEP` and its kin are `.ws`'s collector-buffer hints, which change no result.
   let b ← match (ops[1]? : Option Operand) with
     | some (.gdesc ⟨.ur, u⟩ ms) =>
-      if !ms.isEmpty && !ws then throw s!"descriptor suffixes {ms.toList} are not modelled"
+      if !ms.all (collectorHint ws "B") then throw s!"descriptor suffixes {ms.toList} are not modelled"
       Tcgen05.sdesc (ur64 w u)
     | _ => throw "B operand"
   let some d := ops[2]?.bind (tmemAddr w) | throw "D operand"

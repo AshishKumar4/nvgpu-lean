@@ -1716,6 +1716,13 @@ def f_ldsm(i):
             f"const uint32_t _a = (uint32_t){addr(ao)}; {decl}{' '.join(body)} }} }}")
 
 
+def collector_hint(ws, operand, m):
+    """Whether `m`, a suffix of a UTC*MMA's `operand` ("A" or "B") descriptor, is ptxas's print of a collector-buffer
+    hint: `X_KEEP`, `X_REUSE` (A's without `.WS`, B's with it) or B's `BUFFER1`-`BUFFER3` (`NV.SASS.Async.collectorHint`)."""
+    return ws == (operand == "B") and (m in (operand + "_KEEP", operand + "_REUSE") or
+                                       (operand == "B" and m in ("BUFFER1", "BUFFER2", "BUFFER3")))
+
+
 @form("UTCHMMA", "UTCQMMA", "UTCIMMA", "UTCOMMA")
 def f_utchmma(i):
     ops, mods = i["ops"], i["mods"]
@@ -1727,11 +1734,12 @@ def f_utchmma(i):
     if [m for m in mods if m not in ("2CTA", "WS", "4X")] or ("4X" in mods and i["op"] != "UTCOMMA"):
         raise Lift(f"{i['op']} {mods}")
     ws = "WS" in mods
-    # `.WS`'s collector-buffer hints on B (`.B_KEEP`, ...) change no result.
-    # A from shared memory (a descriptor) or tensor memory (`aTmem`).
+    # A from shared memory (a descriptor) or tensor memory (`aTmem`); the descriptors' suffixes collector-buffer hints,
+    # which change no result (`collector_hint`).
     a_tmem = ops[0]["k"] == "udesc" and ops[0].get("kind") == "tmem"
-    if (ops[0]["k"] != "gdesc" and not a_tmem) or ops[1]["k"] != "gdesc" or (ops[0].get("mods") and not a_tmem) or \
-            (ops[1].get("mods") and not ws):
+    if (ops[0]["k"] != "gdesc" and not a_tmem) or ops[1]["k"] != "gdesc" or \
+            not all(collector_hint(ws, "A", m) for m in ops[0].get("mods", [])) or \
+            not all(collector_hint(ws, "B", m) for m in ops[1].get("mods", [])):
         raise Lift(f"{i['op']} operands A and B")
     b = ops[1]["r"]["i"]
     da = "0ull" if a_tmem else f"U64(UR({ops[0]['r']['i']}), UR({ops[0]['r']['i'] + 1}))"
