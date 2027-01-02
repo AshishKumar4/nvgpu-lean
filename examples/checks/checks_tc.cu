@@ -15,7 +15,7 @@ __device__ unsigned long long sdesc(unsigned addr) {
 
 template <bool WAIT>
 __device__ void restage(float* out) {
-#if defined(__CUDA_ARCH_FEAT_SM100_ALL)
+#if defined(__CUDA_ARCH_FEAT_SM100_ALL) || defined(__CUDA_ARCH_FEAT_SM103_ALL)
   __shared__ alignas(1024) unsigned char a[M * K * 2];
   __shared__ alignas(1024) unsigned char b[N * K * 2];
   __shared__ alignas(8) unsigned long long bar;

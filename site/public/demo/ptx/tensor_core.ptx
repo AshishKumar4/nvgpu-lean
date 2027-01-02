@@ -1,0 +1,94 @@
+// D = A x B on a Blackwell tensor core: A is 128 x 16, B is 16 x 64, 16-bit floats in, 32-bit out.
+// One instruction does all 131,072 multiply-adds. It reads shared memory and writes tensor memory.
+.version 9.0
+.target sm_103a
+.address_size 64
+
+.visible .entry tensor_core(.param .u64 in, .param .u64 out)
+{
+  .shared .align 1024 .b8 operands[6144];
+  .shared .align 8 .b64 finished;
+  .shared .align 4 .b32 columns;
+  .reg .pred %first, %warp0, %more, %ready, %accumulate;
+  .reg .u32 %t, %warp, %k, %value, %at, %d, %row, %finished, %columns, %shape;
+  .reg .u32 %x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7;
+  .reg .u64 %in, %out, %offset, %from, %a, %b;
+
+  ld.param.u64 %in, [in];
+  ld.param.u64 %out, [out];
+  cvta.to.global.u64 %in, %in;
+  cvta.to.global.u64 %out, %out;
+  mov.u32 %t, %tid.x;
+  shr.u32 %warp, %t, 5;
+  mov.u32 %finished, finished;
+  mov.u32 %columns, columns;
+  setp.eq.u32 %first, %t, 0;
+  setp.eq.u32 %warp0, %warp, 0;
+
+  // A (4096 bytes), then B (2048): thread t copies words t, t + 128, ...
+  mov.u32 %k, %t;
+fill:
+  mul.wide.u32 %offset, %k, 4;
+  add.u64 %from, %in, %offset;
+  ld.global.u32 %value, [%from];
+  mov.u32 %at, operands;
+  mad.lo.u32 %at, %k, 4, %at;
+  st.shared.u32 [%at], %value;
+  add.u32 %k, %k, 128;
+  setp.lt.u32 %more, %k, 1536;
+  @%more bra fill;
+
+  // Warp 0 reserves 64 columns of tensor memory for D.
+  @%warp0 tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%columns], 64;
+  @%warp0 tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;
+  @%first mbarrier.init.shared::cta.b64 [%finished], 1;
+  fence.proxy.async.shared::cta;
+  tcgen05.fence::before_thread_sync;
+  bar.sync 0;
+  tcgen05.fence::after_thread_sync;
+  ld.shared.u32 %d, [%columns];
+
+  // Where A and B start, how their rows are spaced, and the product's shape.
+  mov.u32 %at, operands;
+  cvt.u64.u32 %a, %at;
+  shr.u64 %a, %a, 4;
+  or.b64 %a, %a, 0x0000401000080000;
+  add.u64 %b, %a, 256;
+  mov.u32 %shape, 0x08100010;
+  setp.ne.u32 %accumulate, 0, 0;
+
+  // One thread issues the multiply; the mbarrier is told when it finishes.
+  @%first tcgen05.mma.cta_group::1.kind::f16 [%d], %a, %b, %shape, %accumulate;
+  @%first tcgen05.commit.cta_group::1.mbarrier::arrive::one.shared::cluster.b64 [%finished];
+
+  // Every thread waits for the tensor core.
+wait:
+  mbarrier.try_wait.parity.acquire.cta.shared::cta.b64 %ready, [%finished], 0;
+  @!%ready bra wait;
+  tcgen05.fence::after_thread_sync;
+
+  // Thread t stores row t of D, 8 columns at a time.
+  shl.b32 %row, %warp, 21;
+  add.u32 %row, %row, %d;
+  mul.wide.u32 %offset, %t, 256;
+  add.u64 %out, %out, %offset;
+  mov.u32 %k, 0;
+store:
+  add.u32 %at, %row, %k;
+  tcgen05.ld.sync.aligned.32x32b.x8.b32 {%x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7}, [%at];
+  tcgen05.wait::ld.sync.aligned;
+  st.global.v4.b32 [%out], {%x0, %x1, %x2, %x3};
+  st.global.v4.b32 [%out+16], {%x4, %x5, %x6, %x7};
+  add.u64 %out, %out, 32;
+  add.u32 %k, %k, 8;
+  setp.lt.u32 %more, %k, 64;
+  @%more bra store;
+
+  tcgen05.fence::before_thread_sync;
+  bar.sync 0;
+  @!%warp0 bra done;
+  tcgen05.fence::after_thread_sync;
+  tcgen05.dealloc.cta_group::1.sync.aligned.b32 %d, 64;
+done:
+  ret;
+}

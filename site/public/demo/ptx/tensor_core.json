@@ -1,0 +1,5 @@
+{ "code": "tensor_core.ptx", "function": "tensor_core", "grid": [1], "block": [128],
+  "buffers": [ { "name": "in", "bytes": 6144, "init": { "gen": "file", "path": "tensor_core.in.bin" } },
+               { "name": "out", "bytes": 32768 } ],
+  "params": [ { "ordinal": 0, "ptr": "in" }, { "ordinal": 1, "ptr": "out" } ],
+  "expect": [ { "buffer": "out", "file": "tensor_core.expected.bin" } ] }

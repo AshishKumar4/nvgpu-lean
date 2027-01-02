@@ -1,22 +1,4 @@
-{
- "code": "checks_tc.cu",
- "function": "tc_restage_ordered",
- "grid": [
-  1
- ],
- "block": [
-  128
- ],
- "buffers": [
-  {
-   "name": "out",
-   "bytes": 512
-  }
- ],
- "params": [
-  {
-   "ordinal": 0,
-   "ptr": "out"
-  }
- ]
-}
+{ "code": "checks_tc.cu", "function": "tc_restage_ordered", "grid": [1], "block": [128],
+  "buffers": [ { "name": "out", "bytes": 512 } ],
+  "params": [ { "ordinal": 0, "ptr": "out" } ],
+  "expect": [ { "buffer": "out", "file": "tc_restage.expected.bin" } ] }

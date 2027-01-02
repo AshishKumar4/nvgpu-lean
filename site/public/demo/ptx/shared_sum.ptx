@@ -1,0 +1,46 @@
+// 128 threads add up the numbers 1 to 128.
+// Each thread puts one number in shared memory; thread 0 adds them all.
+.version 9.0
+.target sm_103a
+.address_size 64
+
+.visible .entry shared_sum(.param .u64 in, .param .u64 out)
+{
+  .shared .align 4 .b8 slots[512];
+  .reg .pred %other, %more;
+  .reg .u32 %t, %value, %slot, %end, %sum;
+  .reg .u64 %in, %out, %offset;
+
+  ld.param.u64 %in, [in];
+  ld.param.u64 %out, [out];
+  cvta.to.global.u64 %in, %in;
+  cvta.to.global.u64 %out, %out;
+  mov.u32 %t, %tid.x;
+
+  // Every thread: slots[t] = in[t]
+  mul.wide.u32 %offset, %t, 4;
+  add.u64 %in, %in, %offset;
+  ld.global.u32 %value, [%in];
+  mov.u32 %slot, slots;
+  mad.lo.u32 %slot, %t, 4, %slot;
+  st.shared.u32 [%slot], %value;
+
+  // Wait here until all 128 threads have stored their number.
+  bar.sync 0;
+
+  // Thread 0 adds the slots; the others are done.
+  setp.ne.u32 %other, %t, 0;
+  @%other bra done;
+  mov.u32 %slot, slots;
+  add.u32 %end, %slot, 512;
+  mov.u32 %sum, 0;
+next:
+  ld.shared.u32 %value, [%slot];
+  add.u32 %sum, %sum, %value;
+  add.u32 %slot, %slot, 4;
+  setp.lt.u32 %more, %slot, %end;
+  @%more bra next;
+  st.global.u32 [%out], %sum;
+done:
+  ret;
+}

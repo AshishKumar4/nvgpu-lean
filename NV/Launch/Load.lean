@@ -81,6 +81,8 @@ structure Run where
   hazards : Array (Array String) := #[]
   /-- Each launch's data races (`Result.races`, with `races`). -/
   races : Array (Array String) := #[]
+  /-- The same as data (`Result.raceRecords`). -/
+  raceRecords : Array (Array RaceRecord) := #[]
   /-- Each launch's kernel and warps' traces, when recorded. -/
   traces : Array (SASS.Kernel × Array WarpTrace) := #[]
 
@@ -164,13 +166,14 @@ def exportLaunch (p : Params) (dir : System.FilePath) (l : Core.Launch) : IO Cor
 /-- Run a spec's steps on `p`: its kernels and files resolved from `dir`. `fresh` gives every
 launch a fresh machine instead of the previous launch's. `exportDir`: each launch exported for the
 accelerated mode (`exportLaunch`), into `exportDir/<launch number>`. `workers`: `Launch.workers`.
-`untilCycle`: `Launch.untilCycle`, for every launch. `spans`: `Launch.spans`. -/
+`untilCycle`: `Launch.untilCycle`, for every launch. `spans`: `Launch.spans`. `traceSm`, `progressMs`: the
+launches' (`Launch.traceSm`, `Launch.progressMs`). -/
 def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := false)
     (trace : Bool := false) (dumpAt : Option Nat := none)
     (recordTrace : Bool := false) (functional : Bool := false) (races : Bool := false)
     (prepare : Memory → Memory := id) (exportDir : Option System.FilePath := none)
     (workers : Nat := 0) (untilCycle : Option Nat := none) (spans : Bool := false) (checked : Bool := true)
-    (tsimDir : Option System.FilePath := none) :
+    (tsimDir : Option System.FilePath := none) (traceSm : Option Nat := none) (progressMs : Nat := 0) :
     IO (Except String Run) := do
   let work ← IO.FS.createTempDir
   let mut listings : Array (String × Array SASS.Kernel) := #[]
@@ -194,7 +197,7 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
       | none => pure l
     -- `tsimDir`: each launch run functionally for `tools/tsim`, its file `N.tsim` there (`NV.Core.Tsim`).
     let r ← runOnIO p (if fresh then Machine.fresh p else m)
-      { l with trace, dumpAt, recordTrace, races, workers, untilCycle, spans, checked,
+      { l with trace, traceSm, progressMs, dumpAt, recordTrace, races, workers, untilCycle, spans, checked,
                functional := functional || tsimDir.isSome, tsim := tsimDir.isSome }
     if let (some d, .ok (_, res)) := (tsimDir, r) then
       IO.FS.createDirAll d
@@ -205,20 +208,20 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
     return r.mapError (s!"simulator: {·}") |>.map
       fun (m', r) => (m', r.global, (l.kernel.name, r.counters,
         (r.printf.map fun pr => SASS.printfText l.kernel pr.format pr.args, r.hazards, (l.kernel, r.traces),
-         r.races)))
+         r.races, r.raceRecords)))
   return ran.map
     fun (m, g, cs) => { spec := s, files, memory := m, final := g,
                         launches := cs.map fun (n, c, _) => (n, c), printf := cs.map (·.2.2.1),
                         hazards := cs.map (·.2.2.2.1), traces := cs.map (·.2.2.2.2.1),
-                        races := cs.map (·.2.2.2.2.2) }
+                        races := cs.map (·.2.2.2.2.2.1), raceRecords := cs.map (·.2.2.2.2.2.2) }
 
 /-- The bytes of a spec's output buffers no launch wrote. The output buffers are those the spec
 names (`expect`, `outputs`) that start as zeros with nothing written into it, or, when it names
 none, every such buffer (a captured pipeline's workspaces and zeroed inputs start as zeros too);
 the spec is run again, functionally, with each of their bytes `0xA5` instead, and a byte holding
 its first value in both runs was never written (or was only rewritten with what it held). Per
-buffer with any, its unwritten ranges `[start, end)`. -/
-def unwritten (p : Params) (dir : System.FilePath) (r : Run) :
+buffer with any, its unwritten ranges `[start, end)`. `workers`: `Launch.workers`. -/
+def unwritten (p : Params) (dir : System.FilePath) (r : Run) (workers : Nat := 0) :
     IO (Except String (Array (String × Array (Nat × Nat)))) := do
   let named := r.spec.expect.map (·.buffer) ++ r.spec.outputs.map (·.1)
   let outs := r.spec.buffers.filter fun b => (match b.init with | .zero => true | _ => false) &&
@@ -231,7 +234,7 @@ def unwritten (p : Params) (dir : System.FilePath) (r : Run) :
         let off := (a - g.base).toNat
         for i in [0:b.bytes] do g := g.writeByte (off + i) 0xA5
     return { m with global := g }
-  match ← simulate p r.spec dir (functional := true) (prepare := fill) with
+  match ← simulate p r.spec dir (functional := true) (prepare := fill) (workers := workers) with
   | .error e => return .error s!"the sentinel run: {e}"
   | .ok r2 =>
     let mut found := #[]

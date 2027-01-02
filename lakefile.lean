@@ -130,3 +130,7 @@ lean_exe «lift-rules» where
 
 lean_exe calibrate where
   root := `Tools.Calibrate
+
+/-- The simulator's entry point for the browser; `tools/wasm` compiles its C to WebAssembly. -/
+lean_lib WasmDemo where
+  roots := #[`Tools.WasmDemo]

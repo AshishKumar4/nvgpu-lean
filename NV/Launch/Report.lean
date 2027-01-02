@@ -50,10 +50,8 @@ def pipeRow (c : Counters) : String × Nat :=
 (`NV.Bounds.Part`): DRAM, the L2 slices together and the busiest alone, the busiest GPC link
 from the L2, the busiest sub-partition's issue (one instruction a cycle), the busiest tensor core's
 multiply-adds and its operand reads from shared memory, and the
-busiest sub-partition pipe (its input port's cycles: `MUFU` on `xu`, say); the binding one is the
-largest. A run far above every term is
-bound by latency (its dependent chains), not by a resource. -/
-def binding (p : Params) (c : Counters) : String := Id.run do
+busiest sub-partition pipe (its input port's cycles: `MUFU` on `xu`, say). -/
+def resources (p : Params) (c : Counters) : List (String × Nat) :=
   let m := c.memory
   let dram := m.dramReadBytes + m.dramWriteBytes
   let l2 := (m.l2ReadSectors + m.l2WriteSectors + m.l2AtomSectors) * p.mem.sectorBytes.value
@@ -64,18 +62,22 @@ def binding (p : Params) (c : Counters) : String := Id.run do
   -- link's rate likewise.
   let slice := { (NV.Bounds.Part.l2 p).capacity with instances := 1 }
   let gpc := { (NV.Bounds.Part.gpcIn p).capacity with instances := 1 }
-  let rows : List (String × Nat) := [
-    ("DRAM", (NV.Bounds.Part.dram p).capacity.minCycles dram),
+  [ ("DRAM", (NV.Bounds.Part.dram p).capacity.minCycles dram),
     ("L2", (NV.Bounds.Part.l2 p).capacity.minCycles l2),
     ("L2 busiest slice", slice.minCycles (m.l2SliceMaxSectors * p.mem.sectorBytes.value)),
     ("busiest GPC link", gpc.minCycles m.gpcLinkMaxBytes),
     ("issue", c.issueMax),
     ("tensor", c.tensorBusyMax),
     ("tensor operands", c.memory.tensorPortMax),
-    pipeRow c]
+    pipeRow c ]
+
+/-- The resource that binds the run (`resources`): the one that needs the most cycles. A run far above
+every term is bound by latency (its dependent chains), not by a resource. -/
+def binding (p : Params) (c : Counters) : String :=
+  let rows := resources p c
   let (top, need) := rows.foldl (fun b r => if r.2 > b.2 then r else b) ("none", 0)
   let t := max c.cycles 1
-  return s!"  binding       {top}: {need} of {c.cycles} active cycles ({pct need t}); " ++
+  s!"  binding       {top}: {need} of {c.cycles} active cycles ({pct need t}); " ++
     ", ".intercalate (rows.map fun (n, v) => s!"{n} {v}") ++
     (if 2 * need < t then " (under half: latency-bound)" else "") ++ "\n"
 

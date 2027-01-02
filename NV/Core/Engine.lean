@@ -262,6 +262,27 @@ structure WarpTrace where
   evs : Array TraceEv := #[]
   deriving Inhabited
 
+/-- One side of a race between threads of a CTA: the warp that made the access, or that issued the asynchronous
+operation that did (`async`: its instruction's byte offset), and the lane. -/
+structure Racer where
+  warp : Nat
+  lane : Nat
+  async : Option Nat := none
+  deriving Repr, Inhabited
+
+/-- A race between threads of a CTA (`Memory.Race`) as data: its CTA by its index in the grid, its threads by their
+warp in the CTA. -/
+structure RaceRecord where
+  kind : String
+  shared : Bool
+  addr : Nat
+  cycle : Nat
+  sm : Nat
+  cta : Nat
+  first : Racer
+  second : Racer
+  deriving Repr, Inhabited
+
 structure Result where
   global : Store
   counters : Counters
@@ -271,6 +292,8 @@ structure Result where
   hazards : Array String := #[]
   /-- The data races found (`Launch.races`), up to 16 per SM, described. -/
   races : Array String := #[]
+  /-- Of `races`, those between the threads of one CTA, as data. -/
+  raceRecords : Array RaceRecord := #[]
   /-- Each warp's trace, CTA by CTA, when the launch records them. -/
   traces : Array WarpTrace := #[]
   /-- With `Launch.tsim`: the file `tools/tsim` replays (`NV.Core.Tsim.file`). -/
@@ -2927,6 +2950,17 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
   let races := (Array.range nSms).flatMap fun si => (mem.races si).map fun r =>
     s!"{r.kind} on {if r.shared then "shared" else "global"} byte {hexAddr r.addr} at cycle {r.at_}, SM {si}, " ++
     s!"CTA index {r.cta}: {who si r.first.1} lane {r.first.2}, then {who si r.second.1} lane {r.second.2}"
+  let raceRecords := (Array.range nSms).flatMap fun si => (mem.races si).map fun r =>
+    let racer (slot lane : Nat) : Racer :=
+      let agent := if slot < Memory.RaceCheck.agentSlot 0 then none else
+        runs.findSome? fun run => (run.asyncU.agents[slot - Memory.RaceCheck.agentSlot 0]?).filter (·.origin.sm == si)
+      let warpOf (slot : Nat) : Nat := ((sms[si]!.slots[slot]?).map (·.env.ctx.warp)).getD 0
+      match agent with
+      | some g => { warp := warpOf g.origin.slot, lane, async := (k.code[g.pc]?).map (·.pc) }
+      | none => { warp := warpOf slot, lane }
+    { kind := r.kind, shared := r.shared, addr := r.addr, cycle := r.at_, sm := si,
+      cta := ((sms[si]!.ctas[r.cta]?).map (·.id)).getD 0,
+      first := racer r.first.1 r.first.2, second := racer r.second.1 r.second.2 : RaceRecord }
   -- Stores of two CTAs to one global byte: each SM's, then across SMs (`RaceCheck.CrossWrite`).
   let races := Id.run do
     if !l.races then return races
@@ -2989,7 +3023,7 @@ private def runOnWith {m : Type → Type} {σ : Type} [Monad m] (pool : Pool m �
       races := races.push (s!"floating-point atomic additions to one address from several warps, whose sum " ++
         s!"depends on their order: {adds} addresses; {String.intercalate ", " ((addEx.toList.take 4).map hexAddr)}")
     return races
-  return .ok (machine, { global := mem.global, counters := c, printf := printfOut, hazards, races,
+  return .ok (machine, { global := mem.global, counters := c, printf := printfOut, hazards, races, raceRecords,
                          stoppedAt := stopped, stoppedWarps,
                          traces := (traces.toArray.qsort (·.1 < ·.1)).map (·.2),
                          tsim := if !l.tsim then ByteArray.empty else

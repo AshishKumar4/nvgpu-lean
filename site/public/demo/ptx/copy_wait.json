@@ -1,0 +1,5 @@
+{ "code": "copy_wait.ptx", "function": "copy_wait", "grid": [1], "block": [128],
+  "buffers": [ { "name": "in", "bytes": 512, "init": { "gen": "iota", "dtype": "u32", "start": 1 } },
+               { "name": "out", "bytes": 512 } ],
+  "params": [ { "ordinal": 0, "ptr": "in" }, { "ordinal": 1, "ptr": "out" } ],
+  "expect": [ { "buffer": "out", "file": "copy_wait.expected.bin" } ] }

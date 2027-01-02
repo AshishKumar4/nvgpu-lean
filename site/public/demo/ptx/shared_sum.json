@@ -1,0 +1,5 @@
+{ "code": "shared_sum.ptx", "function": "shared_sum", "grid": [1], "block": [128],
+  "buffers": [ { "name": "in", "bytes": 512, "init": { "gen": "iota", "dtype": "u32", "start": 1 } },
+               { "name": "out", "bytes": 4 } ],
+  "params": [ { "ordinal": 0, "ptr": "in" }, { "ordinal": 1, "ptr": "out" } ],
+  "expect": [ { "buffer": "out", "file": "shared_sum.expected.bin" } ] }

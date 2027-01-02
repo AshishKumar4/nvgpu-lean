@@ -1,0 +1,130 @@
+# The browser demo: the simulator as a WebAssembly module (tools/wasm) and the kernels it runs, checked against the
+# native simulator on every one of them. The artifact "demo" is what the site serves under /demo/ beside its pages;
+# site.yml calls this workflow for it. An unchanged module is taken from the cache.
+name: wasm
+on:
+  push:
+    branches: ["**"]
+    paths: ["NV/**", "Tools/WasmDemo.lean", "tools/wasm/**", "site/public/demo/**", "examples/**", "lean-toolchain",
+            ".github/workflows/wasm.yml"]
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wasm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  EMSDK: 7.0.5
+jobs:
+  # The C of the simulator and of Lean's library, and what the native simulator says of each kernel.
+  native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lean toolchain
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/elan.tgz" https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  $RUNNER_TEMP/elan.tgz" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/elan.tgz" -C "$RUNNER_TEMP" && "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cut -d: -f2 lean-toolchain)"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .lake/build
+            !.lake/build/wasm
+          key: lake-wasm-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+          restore-keys: |
+            lake-wasm-${{ hashFiles('lean-toolchain') }}-
+            lake-${{ hashFiles('lean-toolchain') }}-
+      - run: lake build WasmDemo sim ptx-audit ptx spec-ptx
+      - uses: actions/cache@v4
+        with:
+          path: .lake/build/wasm/c
+          key: wasm-c-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('tools/wasm/build.py') }}
+          restore-keys: wasm-c-${{ hashFiles('lean-toolchain') }}-
+      - run: tools/wasm/build.py c
+      - run: tar cf c.tar -C .lake/build ir wasm/c
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c
+          path: c.tar
+          retention-days: 3
+      - name: CUDA compiler tools
+        run: sh tools/cuda/install.sh "$HOME/cuda" && echo "$HOME/cuda/bin" >> "$GITHUB_PATH"
+      - name: The reference of tc5mx, from the PTX interpreter
+        run: |
+          python3 -c "import json; d=json.load(open('examples/specs/tc5mx.json')); del d['expect']; json.dump(d, open('examples/specs/tc5mx_ref.json','w'))"
+          lake exe spec-ptx examples/specs/tc5mx_ref.json --gpu b200 --schedules 1 --save ref
+          rm examples/specs/tc5mx_ref.json
+          cp ref/0-out.bin examples/specs/tc5mx.expected.bin
+          mkdir -p site/public/demo/bootstrap && cp ref/0-out.bin site/public/demo/bootstrap/tc5mx.expected.bin
+      - name: Kernels
+        run: tools/wasm/fixtures.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernels
+          path: site/public/demo
+          retention-days: 7
+      - name: Kernels as committed
+        run: git status --short site/public/demo
+      - name: The native simulator on each
+        run: tools/wasm/native.sh native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native
+          path: native
+          retention-days: 7
+
+  # The module, for 64-bit memory and for browsers without it, and its answers against the native simulator's.
+  module:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        bits: [64, 32]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: emscripten-core/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+        with:
+          version: ${{ env.EMSDK }}
+          actions-cache-folder: emsdk-cache
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Lean toolchain
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/elan.tgz" https://github.com/leanprover/elan/releases/download/v4.2.4/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63  $RUNNER_TEMP/elan.tgz" | sha256sum -c
+          tar xzf "$RUNNER_TEMP/elan.tgz" -C "$RUNNER_TEMP" && "$RUNNER_TEMP/elan-init" -y --no-modify-path --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cut -d: -f2 lean-toolchain)"
+      - uses: actions/download-artifact@v4
+        with:
+          name: c
+      - run: mkdir -p .lake/build && tar xf c.tar -C .lake/build
+      - uses: actions/cache@v4
+        with:
+          path: .lake/build/wasm/obj${{ matrix.bits }}
+          key: wasm-obj${{ matrix.bits }}-${{ env.EMSDK }}-${{ hashFiles('lean-toolchain') }}-${{ github.sha }}
+          restore-keys: wasm-obj${{ matrix.bits }}-${{ env.EMSDK }}-${{ hashFiles('lean-toolchain') }}-
+      - run: tools/wasm/build.py link ${{ matrix.bits }} site/public/demo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: module${{ matrix.bits }}
+          path: site/public/demo/nvgpu*
+          retention-days: 7
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernels
+          path: site/public/demo
+      - uses: actions/download-artifact@v4
+        with:
+          name: native
+          path: native
+      - name: The module's answers against the native simulator's
+        run: node tools/wasm/smoke.mjs ${{ matrix.bits }} native
