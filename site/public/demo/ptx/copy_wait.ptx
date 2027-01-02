@@ -9,8 +9,8 @@
   .shared .align 128 .b8 slots[512];
   .shared .align 8 .b64 landed;
   .reg .pred %first, %ready;
-  .reg .u32 %t, %slots, %landed, %value;
-  .reg .u64 %in, %out, %offset;
+  .reg .b32 %t, %slots, %landed, %value;
+  .reg .b64 %in, %out, %offset;
 
   ld.param.u64 %in, [in];
   ld.param.u64 %out, [out];

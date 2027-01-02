@@ -10,9 +10,9 @@
   .shared .align 8 .b64 finished;
   .shared .align 4 .b32 columns;
   .reg .pred %first, %warp0, %more, %ready, %accumulate;
-  .reg .u32 %t, %warp, %k, %value, %at, %d, %row, %finished, %columns, %shape;
-  .reg .u32 %x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7;
-  .reg .u64 %in, %out, %offset, %from, %a, %b;
+  .reg .b32 %t, %warp, %k, %value, %at, %d, %row, %finished, %columns, %shape;
+  .reg .b32 %x0, %x1, %x2, %x3, %x4, %x5, %x6, %x7;
+  .reg .b64 %in, %out, %offset, %from, %a, %b;
 
   ld.param.u64 %in, [in];
   ld.param.u64 %out, [out];

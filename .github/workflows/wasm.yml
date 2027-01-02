@@ -59,7 +59,7 @@ jobs:
         with:
           path: .lake/build/wasm/c
           key: wasm-c-${{ hashFiles('lean-toolchain') }}-${{ hashFiles('tools/wasm/build.py') }}
-      - run: tar cf c.tar -C .lake/build ir wasm/c
+      - run: cd .lake/build && find ir wasm/c -name "*.c" | tar cf "$GITHUB_WORKSPACE/c.tar" -T -
       - uses: actions/upload-artifact@v4
         with:
           name: c

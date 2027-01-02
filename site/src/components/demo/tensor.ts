@@ -169,6 +169,7 @@ export function startTensor(root: HTMLElement): void {
 		$('mend').hidden = tensor.mended === undefined;
 		$('refused').hidden = true;
 		$('status').textContent = `Simulating the ${gpu.name}`;
+		root.classList.remove('is-running');
 		if (tensor.home && gpu.key === 'b300') {
 			const said = await (await fetch(`/demo/${files[1]!.replace(/sass$/, 'refused.txt')}`)).text();
 			refuse('The B300’s tensor core has no INT8 mode. NVIDIA’s own compiler will not build this kernel for it:', said);

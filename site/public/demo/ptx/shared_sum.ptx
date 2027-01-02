@@ -8,8 +8,8 @@
 {
   .shared .align 4 .b8 slots[512];
   .reg .pred %other, %more;
-  .reg .u32 %t, %value, %slot, %end, %sum;
-  .reg .u64 %in, %out, %offset;
+  .reg .b32 %t, %value, %slot, %end, %sum;
+  .reg .b64 %in, %out, %offset;
 
   ld.param.u64 %in, [in];
   ld.param.u64 %out, [out];
