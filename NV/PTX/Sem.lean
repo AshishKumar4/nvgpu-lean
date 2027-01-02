@@ -1,5 +1,4 @@
 import NV.PTX.Sem.Step
-import NV.PTX.Sem.Words
 
 /-!
 # PTX semantics

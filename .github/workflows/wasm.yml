@@ -75,7 +75,7 @@ jobs:
           cp ref/0-out.bin examples/specs/tc5mx.expected.bin
           mkdir -p site/public/demo/bootstrap && cp ref/0-out.bin site/public/demo/bootstrap/tc5mx.expected.bin
       - name: Kernels
-        run: tools/wasm/fixtures.py
+        run: tools/wasm/fixtures.py && tools/wasm/mnist.py
       - uses: actions/upload-artifact@v4
         with:
           name: kernels

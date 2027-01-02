@@ -34,6 +34,8 @@ SPECS = {
     "examples/checks/tc_restage_ordered.json": BLACKWELL,
 }
 
+# Sources whose specs mnist.py writes.
+CODE = {"examples/specs/mnist.cu": ALL}
 # What NVIDIA's compiler refuses, and its words for it: the B300's tensor core takes no INT8.
 REFUSED = [("examples/specs/tcgen05_kinds.cu", "sm_103a")]
 
@@ -107,6 +109,11 @@ def main():
             index[path.stem] = {"code": source.stem, "targets": targets, "source": str(source.relative_to(ROOT)),
                                 "files": sorted(entry[key][3:] for entry, key in
                                                 [(i, "path") for i in named] + [(e, "file") for e in here.get("expect", [])])}
+        for path, targets in CODE.items():
+            for target in targets:
+                source = ROOT / path
+                for text, suffix in zip(listing(source, target, Path(work)), ("sass", "elf")):
+                    (OUT / target / f"{source.stem}.{suffix}").write_text(text)
     for source, target in REFUSED:
         source = ROOT / source
         done = subprocess.run(["nvcc", "-cubin", "-O3", f"-arch={target}", str(source), "-o", "/dev/null"], text=True,

@@ -16,6 +16,7 @@ import NV.PTX.NamedBarrier
 import NV.PTX.Progress
 import NV.PTX.Syntax
 import NV.PTX.Sem
+import NV.PTX.Sem.Words
 import NV.PTX.Async.Exec
 import NV.Audit.Run
 import NV.Formal.System

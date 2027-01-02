@@ -163,6 +163,24 @@ def exportLaunch (p : Params) (dir : System.FilePath) (l : Core.Launch) : IO Cor
   IO.FS.writeBinFile (dir / "global.bin") (storeBytes g)
   return l
 
+/-- The kernels a spec launches, by listing: only those are read from it. -/
+def readKernels (s : Spec) (dir work : System.FilePath) (target : String) :
+    IO (Except String (Array (String × Array SASS.Kernel))) := do
+  let mut listings : Array (String × Array SASS.Kernel) := #[]
+  for l in s.launches do
+    if listings.any (·.1 == l.code) then continue
+    let (sass, elf) ← listing dir l.code work target
+    let names := (s.launches.filter (·.code == l.code)).toList.map (·.function)
+    match SASS.Read.kernels sass elf (some names) with
+    | .ok ks => listings := listings.push (l.code, ks)
+    | .error e => return .error s!"SASS reader: {e}"
+  return .ok listings
+
+/-- The kernel `f` of listing `code`. -/
+def findKernel (listings : Array (String × Array SASS.Kernel)) (code f : String) : Except String SASS.Kernel := do
+  let some ks := listings.toList.lookup code | throw s!"no listing {code}"
+  (ks.find? (·.name == f)).elim (throw s!"launch: {f} not in {code}") pure
+
 /-- Run a spec's steps on `p`: its kernels and files resolved from `dir`. `fresh` gives every
 launch a fresh machine instead of the previous launch's. `exportDir`: each launch exported for the
 accelerated mode (`exportLaunch`), into `exportDir/<launch number>`. `workers`: `Launch.workers`.
@@ -176,21 +194,12 @@ def simulate (p : Params) (s : Spec) (dir : System.FilePath) (fresh : Bool := fa
     (tsimDir : Option System.FilePath := none) (traceSm : Option Nat := none) (progressMs : Nat := 0) :
     IO (Except String Run) := do
   let work ← IO.FS.createTempDir
-  let mut listings : Array (String × Array SASS.Kernel) := #[]
-  for l in s.launches do
-    if listings.any (·.1 == l.code) then continue
-    let (sass, elf) ← listing dir l.code work p.target.value
-    -- Only the kernels the spec launches from this code are read.
-    let names := (s.launches.filter (·.code == l.code)).toList.map (·.function)
-    match SASS.Read.kernels sass elf (some names) with
-    | .ok ks => listings := listings.push (l.code, ks)
-    | .error e => return .error s!"SASS reader: {e}"
-  let find (code f : String) : Except String SASS.Kernel := do
-    let some ks := listings.toList.lookup code | throw s!"no listing {code}"
-    (ks.find? (·.name == f)).elim (throw s!"launch: {f} not in {code}") pure
+  let listings ← match ← readKernels s dir work p.target.value with
+    | .ok ks => pure ks
+    | .error e => return .error e
   let files ← readFiles s dir
   let launched ← IO.mkRef 0
-  let ran ← s.runM files find (Machine.fresh p) (prepare := prepare) fun m l => do
+  let ran ← s.runM files (findKernel listings) (Machine.fresh p) (prepare := prepare) fun m l => do
     let n ← launched.modifyGet fun n => (n, n + 1)
     let l ← match exportDir with
       | some d => exportLaunch p (d / toString n) l
