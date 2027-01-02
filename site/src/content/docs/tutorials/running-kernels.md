@@ -66,7 +66,7 @@ Common flags on `lake exe sim`:
 
 ## 4. Fast timing and per-instruction stalls with `tsim`
 
-Pure Lean timing executes around 3,200 to 6,300 warp instructions/s. To time larger launches roughly 15x faster while keeping Lean as the sole semantic and architectural source of truth, record a launch during functional execution and replay timing in C++ with `tools/tsim`:
+`tools/tsim` times launches roughly 15x faster, with Lean as the sole source of semantics and architecture. Record a launch during functional execution, then replay its timing in C++:
 
 ```sh
 lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --tsim out/tsim

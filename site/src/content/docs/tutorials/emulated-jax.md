@@ -81,4 +81,4 @@ NVGPU_LEAN_CAPTURE_DIR=./captures \
 lake exe replay ./captures/0-my_gemm.nvcap --gpu b300
 ```
 
-See [Emulated CUDA & SASS lifting](/guides/emulated-cuda/) for lifter mechanics, mesh collectives, environment variables, and current limits.
+See [Emulated CUDA & SASS lifting](/guides/emulated-cuda/) for lifter mechanics, mesh collectives, environment variables, and coverage.

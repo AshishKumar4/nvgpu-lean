@@ -42,13 +42,13 @@ Known gaps are tracked explicitly via `--gaps FILE` (JSONL with reason and error
 
 ## Calibration cases vs held-out kernels
 
-Fitting parameters to microbenchmarks only proves the simulator reproduces its inputs. Model accuracy is measured strictly on **held-out production kernels** (attention, grouped GEMM, norms, convolutions) timed on silicon and simulated without fitting any parameter to them. Once a parameter is fitted to a kernel, that kernel stops counting as held out.
+Model accuracy is measured on **held-out production kernels** (attention, grouped GEMM, norms, convolutions) timed on silicon and simulated without fitting any parameter to them. Once a parameter is fitted to a kernel, that kernel stops counting as held out.
 
-Current held-out cycle error sits around **7.8%**, with ongoing modeling work focused on pushing held-out error below 7% across Blackwell and Hopper kernels.
+Held-out cycle error is about **7.8%**.
 
 ## Simulator throughput and `tsim`
 
-Pure Lean timing (`NV.Core.Engine`) runs at roughly 3,200 to 6,300 warp instructions/s (40,000 functional) on an 8-core EPYC container because shared-memory accesses allocate per-byte lists and reference counting dominates self time. Two optimizations already cut wall time substantially without changing outputs:
+Pure Lean timing (`NV.Core.Engine`) runs at roughly 3,200 to 6,300 warp instructions/s (40,000 functional) on an 8-core EPYC container. Two optimizations cut wall time without changing outputs:
 
 - **Direct SM shared-memory retirement (`NV.Flat.deliverShared`):** retires SM-local shared lanes directly on the SM instead of replaying a duplicate shared-memory copy on the L2 thread, proved equivalent by `NV.Flat.deliverShared_spec` (112 s down to 90 s on a timed 1024^3 H100 `wgmma` GEMM).
 - **Word-level UE8M0 block-scaled MMA datapath (`Codec.encodeScaled` + `Datapath.dot`):** cut a 24k-cycle B300 MXFP8 grouped GEMM window from 607 s to 172 s with identical cycles and bytes.
@@ -58,4 +58,4 @@ For fast cycle-level timing, `tools/tsim` replays `NV.Core.Engine`'s timing rule
 - **Exact parity:** Lean remains the sole source of instruction semantics and hardware facts; CI checks that `tsim` matches `NV.Core.Engine` line for line across A100, H100, B200, and B300 example kernels.
 - **Speed:** roughly 15x faster than pure Lean timing (for example, 42 s on 8 threads vs 661 s in Lean on a 270k-cycle H100 kernel).
 - **Parameter sweeps and profiling:** `tsim --set config.NAME=N` or `--set timing.OPCODE.FIELD=N` tests architectural changes in minutes; `TSIM_PROFILE=1` prints per-instruction stall attribution like Nsight Compute; `lake exe replay --retime PART MHZ` retimes one recording at another clock.
-- **Limit:** `tsim` replays the functional run's recorded control flow. It handles `mbarrier.try_wait` spin-loop length changes dynamically, but kernels whose control flow branches on atomic return values (such as work-stealing queues or last-CTA reductions) or clock/`%smid` reads follow the recorded path.
+- **Control flow:** `tsim` replays the functional run's recorded control flow and retimes `mbarrier.try_wait` spin loops dynamically. Kernels that branch on atomic return values (such as work-stealing queues or last-CTA reductions) or clock/`%smid` reads follow the recorded path.

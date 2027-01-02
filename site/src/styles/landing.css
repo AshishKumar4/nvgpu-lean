@@ -362,6 +362,10 @@ html[data-has-hero][data-past-hero] header.header {
 	box-shadow: 0 1.1rem 2.4rem -1.6rem color-mix(in srgb, var(--sl-color-accent) 55%, transparent);
 }
 
+.cap-scene {
+	border-bottom: 1px solid var(--nvgpu-rule);
+}
+
 .cap-scene canvas {
 	display: block;
 	width: 100%;
@@ -369,15 +373,6 @@ html[data-has-hero][data-past-hero] header.header {
 	max-height: 9.5rem;
 	aspect-ratio: 4;
 	background: linear-gradient(to top, var(--scene-low), var(--scene-high));
-}
-
-.cap-shows {
-	margin: 0;
-	padding: 0.4rem 1.2rem;
-	border-block: 1px solid var(--nvgpu-rule);
-	font-size: 0.74rem;
-	line-height: 1.5;
-	color: var(--nvgpu-muted);
 }
 
 .cap-body {
