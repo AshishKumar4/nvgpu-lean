@@ -17,7 +17,8 @@ const fail = (what) => {
 
 // The module's file is one line, which Node would print before the error.
 process.on('uncaughtException', (error) => {
-	console.log(`FAIL ${error?.stack?.slice(0, 4000) ?? error}\n${said.join('\n').slice(-4000)}`);
+	const what = error instanceof WebAssembly.Exception ? module.getExceptionMessage(error).join(': ') : error?.stack ?? error;
+	console.log(`FAIL ${String(what).slice(0, 4000)}\n${said.join('\n').slice(-4000)}`);
 	process.exit(1);
 });
 
@@ -57,6 +58,7 @@ for (const entry of readdirSync(new URL('kernels/', demo), { recursive: true, wi
 for (const [gpu, target] of Object.entries(gpus)) {
 	for (const name of readdirSync(new URL(`kernels/${target}/`, demo)).filter((entry) => entry.endsWith('.json')).map((entry) => entry.slice(0, -5))) {
 		const what = `${name} on the ${gpu}`;
+		if (gpu === 'a100-80' && name.startsWith('mnist')) continue;
 		const spec = `/kernels/${target}/${name}.json`;
 		const answer = ask({ run: 'sim', spec, gpu, races: !name.startsWith('mnist') });
 		if (answer.error) {

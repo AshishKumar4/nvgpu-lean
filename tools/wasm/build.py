@@ -186,7 +186,8 @@ def link(bits, out):
         "em++", f"@{response}", "-o", loader, "-O3", "-fwasm-exceptions", *memory,
         "-sMODULARIZE", "-sEXPORT_ES6", "-sENVIRONMENT=worker,node", "-sMALLOC=emmalloc",
         "-sALLOW_MEMORY_GROWTH", "-sINITIAL_MEMORY=128MB", "-sMAXIMUM_MEMORY=4GB", "-sSTACK_SIZE=16MB",
-        "-sEXPORTED_FUNCTIONS=_nvgpu_start,_nvgpu_answer", "-sEXPORTED_RUNTIME_METHODS=ccall,FS", "-sFORCE_FILESYSTEM",
+        "-sEXPORTED_FUNCTIONS=_nvgpu_start,_nvgpu_answer", "-sEXPORTED_RUNTIME_METHODS=ccall,FS,getExceptionMessage", "-sEXPORT_EXCEPTION_HANDLING_HELPERS",
+        "-sFORCE_FILESYSTEM",
         "-sINCOMING_MODULE_JS_API=instantiateWasm,print,printErr",
         "-sMIN_SAFARI_VERSION=150400", "-Wl,--fatal-warnings", "--emit-symbol-map"]))
     # The functions' names, which the module itself goes without.

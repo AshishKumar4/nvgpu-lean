@@ -5,8 +5,8 @@ name: wasm
 on:
   push:
     branches: ["**"]
-    paths: ["NV/**", "Tools/WasmDemo.lean", "tools/wasm/**", "site/public/demo/**", "examples/**", "lean-toolchain",
-            ".github/workflows/wasm.yml"]
+    paths: ["NV/**", "Tools/WasmDemo.lean", "tools/wasm/**", "site/public/demo/**", "site/src/components/demo/**",
+            "site/src/pages/*.astro", "examples/**", "lean-toolchain", ".github/workflows/wasm.yml"]
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -97,6 +97,15 @@ jobs:
         with:
           name: kernels
           path: site/public/demo
+      - name: Probe
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq linux-tools-$(uname -r) > /dev/null
+          sudo sysctl kernel.perf_event_paranoid=-1
+          for what in "sm_80/rotate a100-80" "sm_90a/rotate h100" "sm_80/mnist16 a100-80"; do set -- $what
+            perf record -q -F 499 -g -o p.data .lake/build/bin/sim site/public/demo/kernels/$1.json --gpu $2 --workers 1 > /dev/null 2>&1 || true
+            echo "PERF $what"; perf report -i p.data --no-children -g none --percent-limit 1 2>/dev/null | grep -v "^#" | head -30 | sed 's/^/PERF /'
+            perf report -i p.data --children -g none --percent-limit 4 2>/dev/null | grep -v "^#" | head -60 | sed 's/^/PERFC /'
+          done
       - run: tools/wasm/native.sh native
       - uses: actions/upload-artifact@v4
         with:
@@ -180,6 +189,20 @@ jobs:
           path: native
       - run: node tools/wasm/smoke.mjs ${{ matrix.bits }} native
 
+  types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: pnpm --dir site install --no-frozen-lockfile
+      - run: pnpm --dir site add -D @astrojs/check typescript@6 && pnpm --dir site check
+
   # The page in browsers.
   page:
     needs: [module, kernels]
@@ -203,7 +226,6 @@ jobs:
         with:
           node-version: 24
       - run: pnpm --dir site install --no-frozen-lockfile
-      - run: pnpm --dir site add -D @astrojs/check typescript@6 && pnpm --dir site check
       - run: pnpm --dir site build
       - run: |
           mkdir "$RUNNER_TEMP/browsers" && cd "$RUNNER_TEMP/browsers"
@@ -218,7 +240,7 @@ jobs:
 
   # What passed is kept for the site.
   keep:
-    needs: [answers, page]
+    needs: [answers, types, page]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
