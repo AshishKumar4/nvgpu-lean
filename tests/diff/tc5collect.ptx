@@ -1,4 +1,4 @@
-// tcgen05.mma's collector-buffer hints (PTX ISA §9.7.18.10: `.collector::a::{fill,use,lastuse,discard}`, and `.ws`'s
+// tcgen05.mma's collector-buffer hints (PTX ISA 9.7.18.10: `.collector::a::{fill,use,lastuse,discard}`, and `.ws`'s
 // `.collector::b{0..3}::{fill,use,lastuse,discard}`), which change no result: compared between the PTX interpreter
 // and the SASS simulator (Tests/SassDiff.lean), sm_100a and sm_103a, where ptxas prints them as suffixes of the
 // UTC*MMA descriptor operands. A (128 x 16 f16) and B (16 x 64) as in tcgen05.ptx; thread 0 issues, into columns
