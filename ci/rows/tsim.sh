@@ -15,11 +15,13 @@ for line in open(sys.argv[1]):
     sys.stdout.write(line)
 PY
 }
+# tsim_spin: a try_wait the recording completes on a later test_wait (SYNCS.PHASECHK without .TRYWAIT) and the timing
+# finds finished, as ptxas's own wait in tcgen05.alloc.cta_group::2 does: the replay rejoins the recording there.
 # Cases that must match; tracked ones are reported only (none now). reduce_grid is not replayable: its last CTA to
 # finish (an atomic counter) sums the partials, so which CTA does that work depends on timing, and tsim replays the
 # recorded run's path.
 must=$(echo "h100:axpy h100:reduce a100-40:axpy a100-40:reduce b300:axpy b300:reduce h100:barred h100:welford a100-40:mma_sync
-  h100:gemm_tma_wgmma h100:cluster_dsmem b200:fence_copies b200:tcgen05_gemm b200:tcgen05_pair b200:v8")
+  h100:gemm_tma_wgmma h100:cluster_dsmem b200:fence_copies b200:tcgen05_gemm b200:tcgen05_pair b200:v8 b200:tsim_spin")
 tracked=""
 fail=0
 for case in ${TSIM_CASES:-$must $tracked}; do
