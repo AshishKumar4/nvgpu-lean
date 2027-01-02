@@ -248,7 +248,7 @@ extern "C" __global__ void __launch_bounds__(128) forward2(const __grid_constant
                                    const Batch* now) {
   const Batch batch = *now;
   const Operand a{&h_map, h, 64, 0, true}, b{&w2_map, w2, 64, 0, true};
-  float loss = 0, hit = 0;
+  float loss = 0, hit = 0;  // the thread's, of one row, or of two where D comes in halves
   product<16, 64, true>(a, b, rounded(batch.size), batch.size, 64, [&](int row, int, const float* d) {
     const int label = labels[batch.first + row];
     float top = d[0], sum = 0, e[10];
@@ -259,8 +259,8 @@ extern "C" __global__ void __launch_bounds__(128) forward2(const __grid_constant
       p[row * 16 + c] = share;
       dl[row * 32 + c] = (share - (c == label ? 1.0f : 0.0f)) / batch.size;
       if (c == label) {
-        loss = logf(sum) + top - d[c];
-        hit = d[c] == top;
+        loss += logf(sum) + top - d[c];
+        hit += d[c] == top;
       }
     }
   });

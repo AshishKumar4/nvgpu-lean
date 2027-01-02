@@ -1,5 +1,5 @@
 // The PTX editor: each edit read, type-checked, audited for races and run under several thread orders.
-import { choice, count, h, part } from './dom';
+import { choice, count, h, onceSeen, part } from './dom';
 import { bytesOf } from './draw';
 import { type PtxAnswer, run, type Run, type Schedule, Stopped } from './engine';
 import { type Listing, listings } from './presets';
@@ -147,10 +147,5 @@ export function startEditor(root: HTMLElement): void {
 	});
 	choice($('tabs'), (id) => void open(listings.find((entry) => entry.id === id)!));
 
-	const near = new IntersectionObserver((entries) => {
-		if (!entries.some((entry) => entry.isIntersecting)) return;
-		near.disconnect();
-		void open(listing);
-	}, { rootMargin: '200px' });
-	near.observe(root);
+	onceSeen(root, () => void open(listing));
 }

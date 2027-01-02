@@ -17,7 +17,7 @@ const fail = (what) => {
 
 // The module's file is one line, which Node would print before the error.
 process.on('uncaughtException', (error) => {
-	const what = error instanceof WebAssembly.Exception ? module.getExceptionMessage(error).join(': ') : error?.stack ?? error;
+	const what = error instanceof WebAssembly.Exception ? `${module.getExceptionMessage(error).join(': ')}\n${error.stack}` : error?.stack ?? error;
 	console.log(`FAIL ${String(what).slice(0, 4000)}\n${said.join('\n').slice(-4000)}`);
 	process.exit(1);
 });
@@ -58,7 +58,6 @@ for (const entry of readdirSync(new URL('kernels/', demo), { recursive: true, wi
 for (const [gpu, target] of Object.entries(gpus)) {
 	for (const name of readdirSync(new URL(`kernels/${target}/`, demo)).filter((entry) => entry.endsWith('.json')).map((entry) => entry.slice(0, -5))) {
 		const what = `${name} on the ${gpu}`;
-		if (gpu === 'a100-80' && name.startsWith('mnist')) continue;
 		const spec = `/kernels/${target}/${name}.json`;
 		const answer = ask({ run: 'sim', spec, gpu, races: !name.startsWith('mnist') });
 		if (answer.error) {
@@ -77,6 +76,8 @@ for (const [gpu, target] of Object.entries(gpus)) {
 		const sum = (key) => answer.launches.reduce((total, { counters }) => total + counters[key], 0);
 		console.log(`${what}: ${sum('cycles')} active cycles, ${sum('instExecuted')} instructions, ${found} races, ${answer.ms.toFixed(0)} ms`);
 		if (gpu !== 'b300' || name.startsWith('mnist')) continue;
+		const unchecked = ask({ run: 'sim', spec, gpu });
+		console.log(`  without the race check: ${unchecked.ms.toFixed(0)} ms`);
 		const traced = ask({ run: 'sim', spec, gpu, races: true, unwritten: true, trace: true });
 		if (traced.launches[0].report !== answer.launches[0].report) fail(`${what}: the trace changes the run`);
 		console.log(`  with the trace and the unwritten check: ${said.length} lines, unwritten ${JSON.stringify(traced.unwritten)}, ${traced.ms.toFixed(0)} ms`);
@@ -200,7 +201,7 @@ for (const [name, lines] of Object.entries(waits)) {
 	const off = [wrong.roundRobin, ...(wrong.schedules ?? [])].filter((s) => s?.buffers?.out !== expected).length;
 	console.log(`${name} without its wait: ${wrong.audit?.why}; ${off} schedules wrong, ${wrong.ms.toFixed(0)} ms`);
 }
-const typo = ask({ run: 'ptx', source: file('ptx/shared_sum.ptx').toString().replace('add.u32 %sum', 'add.f32 %sum') });
+const typo = ask({ run: 'ptx', source: file('ptx/shared_sum.ptx').toString().replace('add.u32 %sum', 'add.f16 %sum') });
 if (typo.stage !== 'check') fail(`a type error: ${JSON.stringify(typo)}`);
 console.log(`a type error: ${JSON.stringify(typo.diags)}`);
 

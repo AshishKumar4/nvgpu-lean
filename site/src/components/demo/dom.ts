@@ -35,3 +35,13 @@ export function choice(root: HTMLElement, chosen: (value: string) => void): (val
 export function onTheme(redraw: () => void): void {
 	new MutationObserver(redraw).observe(document.documentElement, { attributeFilter: ['data-theme'] });
 }
+
+/** Starts a part of the demo once it is well on the screen, and never before: the simulator is a 2 MB download. */
+export function onceSeen(root: Element, start: () => void): void {
+	const seen = new IntersectionObserver((entries) => {
+		if (!entries.some((entry) => entry.isIntersecting)) return;
+		seen.disconnect();
+		start();
+	}, { rootMargin: '-15% 0px' });
+	seen.observe(root);
+}

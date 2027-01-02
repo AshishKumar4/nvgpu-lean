@@ -70,7 +70,7 @@ export function roofline({ resources, counters }: Launch): HTMLElement {
 
 const hex = (value: number): string => `0x${value.toString(16)}`;
 
-const racer = ({ warp, async }: Racer): string => (async === null ? `warp ${warp}` : `the hardware working for warp ${warp}`);
+const racer = ({ warp, async }: Racer): string => (async === null ? `warp ${warp}` : `an operation warp ${warp} had started`);
 const upper = (text: string): string => text[0]!.toUpperCase() + text.slice(1);
 
 /** A race in plain words: who, what, where and when. */
@@ -78,7 +78,12 @@ export function raceWords(race: Race, sms: number): { what: string; where: strin
 	const memory = `${race.shared ? 'shared' : 'global'} memory at ${hex(race.addr)}`;
 	const [first, second] = [racer(race.first), racer(race.second)];
 	const at = `cycle ${count(race.cycle)}`;
-	const what: Record<string, string> = {
+	// What runs beside the warps is not waited for by being earlier in the program.
+	const what: Record<string, string> = race.first.async !== null ? {
+		'write after read': `${upper(second)} wrote ${memory} at ${at} while ${first} could still be reading it.`,
+		'read after write': `${upper(second)} read ${memory} at ${at} while ${first} could still be writing it.`,
+		'write after write': `${upper(second)} wrote ${memory} at ${at} while ${first} could still be writing it.`,
+	} : {
 		'write after read': `${upper(first)} read ${memory} without waiting for ${second}, which wrote it at ${at}.`,
 		'read after write': `${upper(second)} read ${memory} at ${at} without waiting for ${first}, which was writing it.`,
 		'write after write': `${upper(first)} and ${second} both wrote ${memory}, the second at ${at}, in no fixed order.`,

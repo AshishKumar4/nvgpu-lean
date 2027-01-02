@@ -1,5 +1,5 @@
 // The tensor-core kernels: their matrices as heatmaps, checked, and the run's cost.
-import { choice, count, h, onTheme, part } from './dom';
+import { choice, count, h, onceSeen, onTheme, part } from './dom';
 import { bytesOf, heat, timeline, traceOf } from './draw';
 import { run, type Run, type SimAnswer, Stopped } from './engine';
 import { type Gpu, gpuOf, gpus, type Product, specOf, type Tensor, tensors } from './presets';
@@ -215,10 +215,5 @@ export function startTensor(root: HTMLElement): void {
 	addEventListener('resize', () => redraw());
 
 	// The first run waits until the section is near the screen.
-	const near = new IntersectionObserver((entries) => {
-		if (!entries.some((entry) => entry.isIntersecting)) return;
-		near.disconnect();
-		void start();
-	}, { rootMargin: '200px' });
-	near.observe(root);
+	onceSeen(root, () => void start());
 }

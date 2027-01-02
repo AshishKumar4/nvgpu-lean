@@ -1,7 +1,7 @@
 #!/bin/sh
 # What `lake exe sim` prints for every kernel of the browser demo on every GPU its listing is for, into
 # DIR/<gpu>-<kernel>.txt: what the WebAssembly module must answer (smoke.mjs). With `--races`, but for the perceptron's
-# kernels, whose bytes are too many to check each time; a kernel that races exits 1.
+# kernels, whose bytes are too many to check each time; a kernel that races exits 1. One worker, as the module has.
 # Usage: tools/wasm/native.sh DIR
 set -eu
 mkdir -p "$1"
@@ -11,7 +11,7 @@ for pair in a100-80:sm_80 h100:sm_90a b200:sm_100a b300:sm_103a; do
     name="${pair%:*}-$(basename "$spec" .json)"
     case $name in *mnist*) checks= ;; *) checks=--races ;; esac
     began=$(date +%s%N)
-    timeout 120 "$sim" "$spec" --gpu "${pair%:*}" $checks > "$1/$name.txt" 2> "$1/$name.err" || [ $? = 1 ] || echo "$name: no answer"
+    "$sim" "$spec" --gpu "${pair%:*}" --workers 1 $checks > "$1/$name.txt" 2> "$1/$name.err" || [ $? = 1 ]
     echo "$name: $((($(date +%s%N) - began) / 1000000)) ms, $(sed -n 's/^  cycles *//p' "$1/$name.txt" | tr '\n' ';')"
   done
 done

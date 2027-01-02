@@ -51,7 +51,7 @@ for (const name of browsers) {
 			page.on('request', (request) => request.url().includes('/demo/nvgpu') && asked.push(request.url()));
 			await page.waitForTimeout(1500);
 			check(asked.length === 0, 'the landing page loads no simulator before its demo is near');
-			await page.locator('#live-demo').scrollIntoViewIfNeeded();
+			await page.locator('#live-demo').evaluate((section) => section.scrollIntoView());
 			await settled('#picture [data-part=verdict]', /every pixel right/);
 			console.log(`  loaded and ran the picture in ${Date.now() - began} ms; ${(await text('#picture [data-part=stats]')).replace(/\n/g, ' ')}`);
 			check(!page.url().includes('isolated') && !(await page.evaluate(() => crossOriginIsolated)), 'no cross-origin isolation');
@@ -75,6 +75,7 @@ for (const name of browsers) {
 			await settled('#train [data-part=status]', /Ready/);
 			console.log(`  timed a training step: ${(await text('#train .demo-step .demo-stats')).replace(/\n/g, ' ')}; ${(await text('#train [data-part=kernels]')).replace(/\n/g, ' ')}`);
 			await shot('train-timed');
+			await page.locator('#train [data-part=pad]').scrollIntoViewIfNeeded();
 			const pad = await page.locator('#train [data-part=pad]').boundingBox();
 			await page.mouse.move(pad.x + pad.width * 0.55, pad.y + pad.height * 0.15);
 			await page.mouse.down();

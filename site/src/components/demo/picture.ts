@@ -1,5 +1,5 @@
 // The picture kernel: run it, draw what came out, and say what went wrong and where the time went.
-import { choice, count, h, onTheme, part } from './dom';
+import { choice, count, h, onceSeen, onTheme, part } from './dom';
 import { bytesOf, paint, paintWrong, timeline, traceOf, wrongPixels } from './draw';
 import { type Answered, onLoading, ready, run, type Run, type SimAnswer, Stopped } from './engine';
 import { type Gpu, gpuOf, gpus, picture, specOf } from './presets';
@@ -83,7 +83,7 @@ export function startPicture(root: HTMLElement): void {
 			caught.replaceChildren(
 				h('h2', {}, 'The simulator caught it'),
 				h('p', { class: 'demo-what-happened' }, what),
-				h('p', {}, `${where} ${count(launch.raceRecords.length)} such races reported; each core keeps its first 16.`),
+				h('p', {}, `${where} ${count(launch.raceRecords.length)} racing bytes reported; each core keeps its first 16.`),
 				h('code', {}, launch.races[launch.raceRecords.indexOf(race)]!));
 		}
 
@@ -186,10 +186,5 @@ export function startPicture(root: HTMLElement): void {
 	addEventListener('resize', () => redraw());
 
 	// The simulator loads and the first run starts as the demo nears the screen.
-	const near = new IntersectionObserver((entries) => {
-		if (!entries.some((entry) => entry.isIntersecting)) return;
-		near.disconnect();
-		void show();
-	}, { rootMargin: '300px' });
-	near.observe(root);
+	onceSeen(root, () => void show());
 }

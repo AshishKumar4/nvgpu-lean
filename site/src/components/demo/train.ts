@@ -1,7 +1,7 @@
 // The perceptron (examples/specs/mnist.cu) trained on the simulated GPU. Its first step is timed, cycle by cycle; the
 // rest run functionally, the same instructions without their timing. The page keeps the loop and the drawings; every
 // number of the network's is the kernels'.
-import { choice, count, h, onTheme, part } from './dom';
+import { choice, count, h, onceSeen, onTheme, part } from './dom';
 import { bytesOf } from './draw';
 import { claim, type Counters, type Seat } from './engine';
 import { type Gpu, gpuOf, gpus } from './presets';
@@ -384,10 +384,5 @@ export function startTrain(root: HTMLElement): void {
 	onTheme(curve);
 	addEventListener('resize', curve);
 
-	const near = new IntersectionObserver((entries) => {
-		if (!entries.some((entry) => entry.isIntersecting)) return;
-		near.disconnect();
-		void open();
-	}, { rootMargin: '200px' });
-	near.observe(root);
+	onceSeen(root, () => void open());
 }
