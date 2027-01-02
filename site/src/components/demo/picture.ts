@@ -54,9 +54,9 @@ export function startPicture(root: HTMLElement): void {
 		if (found) say(`Cycle ${count(Number(found[1]))}, ${found[2]} of ${found[3]} blocks done`, Number(found[2]) / Number(found[3]));
 	};
 
-	const ask = (on: Gpu, race: boolean, trace: boolean, progressed?: (line: string) => void): Run<SimAnswer> => {
+	const ask = (on: Gpu, race: boolean, progressed?: (line: string) => void): Run<SimAnswer> => {
 		const { spec, files } = specOf(race ? picture.broken : picture.fixed, on);
-		return run({ run: 'sim', spec, gpu: on.key, races: true, trace }, files, progressed);
+		return run({ run: 'sim', spec, gpu: on.key, races: true, trace: 0 }, files, progressed);
 	};
 	const keep = (on: Gpu, race: boolean, { answer, lines, ms }: Answered<SimAnswer>): Ran => {
 		if (answer.error !== undefined) throw new Error(answer.error);
@@ -119,7 +119,7 @@ export function startPicture(root: HTMLElement): void {
 		root.classList.toggle('is-running', ran === undefined);
 		void images();
 		if (!ran) {
-			current = ask(on, race, true, heard);
+			current = ask(on, race, heard);
 			try {
 				ready().then(() => say(`Simulating the ${on.name}`, 0), () => {});
 				ran = keep(on, race, await current.done);
@@ -173,7 +173,7 @@ export function startPicture(root: HTMLElement): void {
 		};
 		await Promise.all(rows.map(async ({ on, figure }) => {
 			try {
-				done.set(on, answers.get(`${on.key} false`) ?? keep(on, false, await ask(on, false, true).done));
+				done.set(on, answers.get(`${on.key} false`) ?? keep(on, false, await ask(on, false).done));
 				scale();
 			} catch (error) {
 				figure.textContent = (error as Error).message;

@@ -176,8 +176,8 @@ export function startTensor(root: HTMLElement): void {
 			return;
 		}
 		root.classList.add('is-running');
-		command(root, `lake exe sim site/public/demo${spec} --gpu ${gpu.key} --races`, kernel.source);
-		const mine = run({ run: 'sim', spec, gpu: gpu.key, races: true, trace: true }, files);
+		command(root, `lake exe sim site/public/demo${spec} --gpu ${gpu.key}${tensor.races ? ' --races' : ''}`, kernel.source);
+		const mine = run({ run: 'sim', spec, gpu: gpu.key, races: tensor.races, trace: tensor.core ?? 0 }, files);
 		current = mine;
 		try {
 			const { answer, lines, ms } = await mine.done;

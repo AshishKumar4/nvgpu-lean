@@ -106,7 +106,7 @@ jobs:
 
   # The module, for 64-bit memory and for browsers without it.
   module:
-    needs: [c, kernels]
+    needs: c
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -151,21 +151,6 @@ jobs:
           name: symbols${{ matrix.bits }}
           path: .lake/build/wasm/symbols${{ matrix.bits }}
           retention-days: 7
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - uses: actions/download-artifact@v4
-        with:
-          name: kernels
-          path: site/public/demo
-      - if: matrix.bits == 64
-        run: mkdir prof; for w in rotate plain mnist mx; do node tools/wasm/prof.mjs $w prof/$w.json; done
-      - if: matrix.bits == 64
-        uses: actions/upload-artifact@v4
-        with:
-          name: prof
-          path: prof
-          retention-days: 2
 
   # The module's answers against the native simulator's.
   answers:

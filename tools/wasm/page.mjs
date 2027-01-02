@@ -33,9 +33,13 @@ for (const name of browsers) {
 	const browser = await playwright[name].launch();
 	console.log(`${name} ${browser.version()}`);
 	for (const look of name === 'chromium'
-		? [{ colorScheme: 'dark', width: 1440 }, { colorScheme: 'light', width: 1440 }, { colorScheme: 'dark', width: 390 }]
+		? [{ colorScheme: 'dark', width: 1440 }, { colorScheme: 'light', width: 1440 }, { colorScheme: 'dark', width: 390, bits: 32 }]
 		: [{ colorScheme: 'dark', width: 1440 }]) {
 		const page = await browser.newPage({ colorScheme: look.colorScheme, viewport: { width: look.width, height: 900 } });
+		// A browser without 64-bit memory: the page asks with a module that has one (engine.ts).
+		if (look.bits === 32) await page.addInitScript(() => { WebAssembly.validate = () => false; });
+		const loaded = [];
+		page.on('request', (request) => request.url().includes('/demo/nvgpu') && loaded.push(request.url()));
 		const shot = (part) => page.screenshot({ path: join(shots, `${name}-${look.colorScheme}-${look.width}-${part}.png`), fullPage: false });
 		const wrong = [];
 		page.on('pageerror', (error) => wrong.push(String(error)));
@@ -47,14 +51,13 @@ for (const name of browsers) {
 		try {
 			let began = Date.now();
 			await page.goto(`${site}/`);
-			const asked = [];
-			page.on('request', (request) => request.url().includes('/demo/nvgpu') && asked.push(request.url()));
 			await page.waitForTimeout(1500);
-			check(asked.length === 0, 'the landing page loads no simulator before its demo is near');
+			check(loaded.length === 0, 'the landing page loads no simulator before its demo is near');
 			await page.locator('#live-demo').evaluate((section) => section.scrollIntoView());
 			await settled('#picture [data-part=verdict]', /every pixel right/);
 			console.log(`  loaded and ran the picture in ${Date.now() - began} ms; ${(await text('#picture [data-part=stats]')).replace(/\n/g, ' ')}`);
-			check(!page.url().includes('isolated') && !(await page.evaluate(() => crossOriginIsolated)), 'no cross-origin isolation');
+			check(loaded.every((url) => url.includes(`nvgpu${look.bits ?? 64}.`)), `the ${look.bits ?? 64}-bit module`);
+			check(!(await page.evaluate(() => crossOriginIsolated)), 'no cross-origin isolation');
 			check((await text('#picture [data-part=wrong-count]')) === '0 of 16,384', 'every pixel right');
 			await shot('picture');
 			began = Date.now();

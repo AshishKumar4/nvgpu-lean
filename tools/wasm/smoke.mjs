@@ -78,8 +78,9 @@ for (const [gpu, target] of Object.entries(gpus)) {
 		if (gpu !== 'b300' || name.startsWith('mnist')) continue;
 		const unchecked = ask({ run: 'sim', spec, gpu });
 		console.log(`  without the race check: ${unchecked.ms.toFixed(0)} ms`);
-		const traced = ask({ run: 'sim', spec, gpu, races: true, unwritten: true, trace: true });
+		const traced = ask({ run: 'sim', spec, gpu, races: true, unwritten: true, trace: name === 'tcgen05_pair' ? 10 : 0 });
 		if (traced.launches[0].report !== answer.launches[0].report) fail(`${what}: the trace changes the run`);
+		if (!said.some((line) => / CTA 0 warp 0 /.test(line))) fail(`${what}: no trace of the first block`);
 		console.log(`  with the trace and the unwritten check: ${said.length} lines, unwritten ${JSON.stringify(traced.unwritten)}, ${traced.ms.toFixed(0)} ms`);
 		if (found > 0) console.log(`  ${races[0]}\n  ${JSON.stringify(answer.launches[0].raceRecords[0])}`);
 	}

@@ -12,7 +12,7 @@ them from a directory. No kernel is compiled and no process is started.
 
 * `{"run": "sim", "spec": PATH, "gpu": KEY, "races", "unwritten", "trace"}`: `lake exe sim PATH --gpu KEY` with those
   checks: each launch's counters and report, its races and hazards, the output buffers, and where they differ from the
-  expected ones. With `trace`, SM 0's issues go to standard error (`Launch.trace`). Progress lines go there too.
+  expected ones. `trace` is an SM, whose issues go to standard error (`Launch.trace`). Progress lines go there too.
 * `{"run": "ptx", "spec": PATH, "source": TEXT, "schedules": N, "fuel": F}`: the spec's launch of the PTX in `source`,
   on the PTX interpreter: the parser's error or the type checker's, or the race audit's verdict (`NV.Audit.run`), the
   outputs of the round-robin schedule, and those of `N` random ones (`Machine.runRandom`). Without `spec`, the module is
@@ -91,7 +91,8 @@ def sim (j : Json) : ExceptT String IO Json := do
   let p ← partOf key
   let dir := path.parent.getD "."
   let spec ← Spec.parse (← IO.FS.readFile path)
-  let r : Run ← ExceptT.mk <| simulate p spec dir (races := flag j "races") (trace := flag j "trace") (traceSm := some 0)
+  let traceSm := (j.getObjValAs? Nat "trace").toOption
+  let r : Run ← ExceptT.mk <| simulate p spec dir (races := flag j "races") (trace := traceSm.isSome) (traceSm := traceSm)
     (workers := 1) (progressMs := 250)
   let launches := (Array.range r.launches.size).map fun i =>
     let (name, c) : String × Counters := r.launches[i]!

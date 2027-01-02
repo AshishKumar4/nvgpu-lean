@@ -62,6 +62,10 @@ export interface Tensor {
 	products: Product[];
 	/** The same kernel with its bug mended. */
 	mended?: Kernel;
+	/** The SM that runs the first block, where that is not SM 0. */
+	core?: number;
+	/** Whether to check every access for races. For tc5mx that takes five times as long as the run. */
+	races: boolean;
 	/** A GPU NVIDIA's compiler builds it for, where that is not the B300, whose refusal is beside the listings. */
 	home?: Gpu['key'];
 }
@@ -89,6 +93,7 @@ export const tensors: Tensor[] = [
 		title: 'One multiply',
 		lede: 'One tcgen05.mma instruction multiplies a 128 × 16 matrix by a 16 × 64 one. Point at a cell of C to see the row and column that made it.',
 		kernel: spec('tcgen05_gemm'),
+		races: true,
 		products: [{ label: 'C', kind: 'FP16 in, FP32 out', rows: 128, cols: 64, at: 0, stride: 64, operands: fp16 }],
 	},
 	{
@@ -96,6 +101,9 @@ export const tensors: Tensor[] = [
 		title: 'Two cores, one multiply',
 		lede: 'Two neighbouring cores (SMs) join for one instruction: each holds half of A and half of B, and each gets half of C.',
 		kernel: spec('tcgen05_pair'),
+		// A pair goes to the first of the chip's larger GPCs, after the ten SMs of a smaller one.
+		core: 10,
+		races: true,
 		products: [{ label: 'C', kind: 'FP16 in, FP32 out', rows: 256, cols: 64, at: 0, stride: 64, operands: fp16 }],
 	},
 	{
@@ -103,6 +111,7 @@ export const tensors: Tensor[] = [
 		title: 'Number formats',
 		lede: 'The same kind of multiply in four formats, in one kernel. Fewer bits per number means more multiplies per cycle. The B300 gave up INT8, so this one is the B200’s.',
 		kernel: { ...spec('tcgen05_kinds'), only: 'sm_100a' },
+		races: true,
 		home: 'b200',
 		products: [
 			{ label: 'TF32', kind: '32-bit storage, 8 deep', rows: 128, cols: 64, at: 0, stride: 256, operands: byKind(8) },
@@ -116,6 +125,7 @@ export const tensors: Tensor[] = [
 		title: 'NVFP4 and MXFP8',
 		lede: 'Blackwell’s 4-bit and 8-bit block-scaled formats: small blocks of numbers share a scale factor, which the tensor core applies as it multiplies.',
 		kernel: { ...spec('tc5mx'), source: 'tests/diff/tc5mx.ptx' },
+		races: false,
 		products: [
 			{ label: 'MXFP8', kind: 'E4M3, one scale per 32', rows: 128, cols: 64, at: 0, stride: 384 },
 			{ label: 'FP4 × FP6', kind: 'no scales', rows: 128, cols: 64, at: 64, stride: 384 },
@@ -129,6 +139,7 @@ export const tensors: Tensor[] = [
 		title: 'A race that hides',
 		lede: 'A thread overwrites one number of B while the tensor core may still be reading it. That number feeds a column this kernel never stores, so the output looks right and the bug stays hidden.',
 		kernel: restage('tc_restage_race'),
+		races: true,
 		mended: restage('tc_restage_ordered'),
 		products: [{ label: 'Column 0 of C, as 8 × 16', kind: 'FP16 in, FP32 out', rows: 8, cols: 16, at: 0, stride: 16 }],
 	},

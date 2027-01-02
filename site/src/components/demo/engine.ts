@@ -86,7 +86,8 @@ export interface SimRequest {
 	gpu: string;
 	races?: boolean;
 	unwritten?: boolean;
-	trace?: boolean;
+	/** The SM to trace. */
+	trace?: number;
 }
 
 export interface PtxRequest {
@@ -110,7 +111,7 @@ export type FromWorker =
 
 export interface Answered<A> {
 	answer: A | { error: string };
-	/** What the run wrote to standard error: with `trace`, the issues of SM 0. */
+	/** What the run wrote to standard error: the issues of the SM it traces. */
 	lines: string[];
 	ms: number;
 }

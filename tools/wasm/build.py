@@ -144,7 +144,8 @@ def link(bits, out):
     (obj / "githash.h").write_text('#define LEAN_GITHASH ""\n')
     # Initializing a module of Lean's from one of ours is initializing what it has at run time, not its macros.
     initializer = {m: "initialize_" + m.replace("_", "__").replace(".", "_") for m in direct}
-    (obj / "runtime.h").write_text("".join(f"#define {i} runtime_{i}\n" for i in initializer.values()))
+    renamed = "".join(f"#define {i} runtime_{i}\n" for i in initializer.values())
+    (obj / "runtime.h").write_text(renamed)
 
     memory = ["-sMEMORY64=1"] if bits == "64" else []
     common = ["-O3", "-DNDEBUG", "-ffp-contract=off", "-fdata-sections", "-fwasm-exceptions", *memory, "-I", tool / "include"]
@@ -159,7 +160,14 @@ def link(bits, out):
     jobs += [([*generated, "-include", obj / "runtime.h", file_of(ir, m).with_suffix(".c")], f"{m}.o") for m in ours]
     runtime = [f for f in sorted((lean / "src/runtime").glob("*.cpp"))
                if f.name not in RUNTIME_WITHOUT | {"mimalloc.cpp"}]
-    jobs += [([*cpp, f], f"rt_{f.stem}.o") for f in runtime]
+    jobs += [([*cpp, f], f"rt_{f.stem}.o") for f in runtime if f.name != "object.cpp"]
+    # `String.toList` ends its list in a boxed character, which is `[]` only where pointers have 64 bits.
+    nil = "obj_res  r = lean_box_uint32(0);"
+    text = (lean / "src/runtime/object.cpp").read_text()
+    if text.count(nil) != 1:
+        sys.exit(f"object.cpp: {text.count(nil)} of `{nil}`")
+    (obj / "object.cpp").write_text(text.replace(nil, "obj_res  r = lean_box(0);"))
+    jobs += [([*cpp, obj / "object.cpp"], "rt_object.o")]
     # As Lean's own build has it: the allocator and the runtime's allocation entry point in one unit.
     jobs += [([*cpp, "-DMI_MAX_ALIGN_SIZE=8", "-DMI_SECURE=0", "-I", mimalloc / "include",
                "-I", mimalloc / "src", lean / "src/runtime/mimalloc.cpp"], "rt_mimalloc.o")]
@@ -169,7 +177,7 @@ def link(bits, out):
         cmd, name = job
         unit = Path(cmd[-1])
         # Kept between builds by what goes into it.
-        key = hashlib.sha256(unit.read_bytes() + "\0".join(map(str, cmd)).encode()).hexdigest()
+        key = hashlib.sha256(unit.read_bytes() + "\0".join([*map(str, cmd), renamed]).encode()).hexdigest()
         target, stamp = obj / name, obj / f"{name}.key"
         if not (target.exists() and stamp.exists() and stamp.read_text() == key):
             run([*cmd, "-o", target])
