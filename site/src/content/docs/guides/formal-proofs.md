@@ -1,6 +1,6 @@
 ---
 title: Memory model and kernel proofs
-description: Lean 4 proof architecture: PTX ISA 9.4 memory model (DRF-SC), simulator soundness, trace refinement, bit-accurate numerics, Hopper/Blackwell tensor-core proofs, and explicit limits.
+description: "Lean 4 proof architecture: PTX ISA 9.4 memory model (DRF-SC), simulator soundness, trace refinement, bit-accurate numerics, Hopper/Blackwell tensor-core proofs, and explicit limits."
 ---
 
 `nvgpu-lean` defines PTX 9.4, SASS, floating-point arithmetic, and the PTX Chapter 8 memory model in Lean 4 so that simulation and machine-checked proofs operate on the exact same definitions.
