@@ -1,6 +1,4 @@
 { "code": "tsim_spin.ptx", "function": "tsim_spin", "grid": [1], "block": [64],
-  "buffers": [
-    { "name": "out", "bytes": 256 },
-    { "name": "in", "bytes": 256, "init": { "gen": "fill", "dtype": "u32", "value": 0 } } ],
-  "params": [ { "ordinal": 0, "ptr": "out" }, { "ordinal": 1, "ptr": "in" } ],
+  "buffers": [ { "name": "out", "bytes": 256 } ],
+  "params": [ { "ordinal": 0, "ptr": "out" } ],
   "expect": [ { "buffer": "out", "file": "tsim_spin.expected.bin" } ] }
