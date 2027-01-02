@@ -12,7 +12,7 @@ lake build sim
 # Run a Blackwell tcgen05 kernel on CPU with race and unwritten-byte checks
 lake exe sim examples/specs/tcgen05_gemm.json --gpu b200 --races --unwritten`;
 
-const cudadevSnippet = `# Build the drop-in emulated CUDA / NVML / NCCL driver
+const cudadevSnippet = `# Build the drop-in emulated CUDA / NVML / CUPTI / NCCL driver
 sh tools/cudadev/build.sh
 
 # Run unmodified JAX on an emulated 8-GPU B200 mesh
@@ -22,13 +22,13 @@ LD_LIBRARY_PATH=.lake/build/cudadev NVGPU_LEAN_GPU=b200x8 \\
 const capabilities = [
 	{
 		name: 'CPU simulation and race checks',
-		tag: 'lake exe sim',
-		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux with warp schedulers, scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05 timing, plus --races and --unwritten checks.',
+		tag: 'lake exe sim + tsim',
+		what: 'Runs .cu, .ptx, and .cubin launches on x86-64 Linux with warp schedulers, scoreboards, L1/L2/DRAM, TMA, wgmma, and tcgen05 timing, plus --races, --unwritten, and fast C++ tsim replay.',
 	},
 	{
 		name: 'Lift Blackwell onto cheaper GPUs',
 		tag: 'tools/lift',
-		what: 'Translates target SASS (Hopper wgmma/TMA, Blackwell tcgen05) into CUDA C and executes it on a local GPU like an A100 or L4, matching the simulator bit for bit.',
+		what: 'Translates Hopper (sm_90a) and Blackwell (sm_100a/sm_103a) SASS into CUDA C with helper CTAs so an A100, L4, or GH200 executes newer kernels bit for bit equal to the simulator.',
 	},
 	{
 		name: 'Drop-in emulated CUDA driver',
@@ -38,7 +38,52 @@ const capabilities = [
 	{
 		name: 'Kernel proofs against PTX memory',
 		tag: 'NV/Formal + Examples',
-		what: 'Uses the same Lean 4 PTX and SASS semantics to prove synchronization protocols and tensor-core K-loops over every allowed thread interleaving.',
+		what: 'Checks 1,356 Lean 4 theorems (zero sorry, standard axioms only) over the same PTX 9.4 and SASS semantics, proving DRF-SC, trace refinement, and Hopper/Blackwell tensor-core K-loops.',
+	},
+];
+
+const comparison = [
+	{
+		tool: 'GPGPU-Sim / Accel-Sim',
+		model: 'Trace-driven C++ timing replay from NVBit silicon traces',
+		driver: 'No (replays traces)',
+		proofs: 'No',
+		targets: 'Through Hopper',
+	},
+	{
+		tool: '0x666c6f/cuda-emulator',
+		model: 'C++ fiber functional emulator',
+		driver: 'Partial',
+		proofs: 'No',
+		targets: 'GB10-focused',
+	},
+	{
+		tool: 'ZLUDA',
+		model: 'CUDA/PTX runtime translator to AMD ROCm',
+		driver: 'On AMD GPUs',
+		proofs: 'No',
+		targets: 'AMD GPUs',
+	},
+	{
+		tool: 'Faial / GPUVerify / GKLEE',
+		model: 'Static or symbolic CUDA race checkers',
+		driver: 'No',
+		proofs: 'Race freedom',
+		targets: 'CUDA/OpenCL source',
+	},
+	{
+		tool: 'Nsight Compute',
+		model: 'Silicon hardware counter profiler',
+		driver: 'Needs target GPU',
+		proofs: 'No',
+		targets: 'Physical host GPU',
+	},
+	{
+		tool: 'nvgpu-lean',
+		model: 'Single Lean 4 PTX + SASS spec, C++ tsim replay, SASS-to-CUDA lifter',
+		driver: 'Drop-in libcuda, NVML, CUPTI, NCCL',
+		proofs: '1,356 Lean 4 theorems',
+		targets: 'Ampere, Hopper, Blackwell',
 	},
 ];
 
@@ -49,6 +94,7 @@ const tutorials = [
 	{ num: '04', name: 'Emulated CUDA & SASS lifting', href: '/guides/emulated-cuda/' },
 	{ num: '05', name: 'Silicon calibration & timing', href: '/guides/calibration/' },
 	{ num: '06', name: 'Memory model and kernel proofs', href: '/guides/formal-proofs/' },
+	{ num: '07', name: 'Supported GPUs & repository map', href: '/reference/architecture/' },
 ];
 
 // Newest first, with what each generation brings to a kernel.
@@ -70,13 +116,12 @@ const supported = [
 });
 const missing = parts.filter((part) => !supported.some((entry) => entry.key === part.key));
 if (missing.length > 0) throw new Error(`the landing page leaves out ${missing.map((part) => part.key).join(', ')}`);
-const drawn = supported.find((part) => part.key === 'b200')!;
 ---
 
 <StarlightPage
 	frontmatter={{
 		title: 'nvgpu-lean',
-		description: 'NVIDIA GPU simulator for Ampere, Hopper, and Blackwell.',
+		description: 'Executable Lean 4 specification and simulator for Ampere, Hopper, and Blackwell GPUs.',
 		template: 'splash',
 		hero: { title: 'NVIDIA GPU simulator from Ampere to Blackwell.' },
 		pagefind: false,
@@ -87,8 +132,9 @@ const drawn = supported.find((part) => part.key === 'b200')!;
 		<section class="band" data-reveal>
 			<h2 class="band-title">What it does</h2>
 			<p class="band-lede">
-				nvgpu-lean is an early NVIDIA GPU simulator written in Lean 4. Every execution mode shares
-				one PTX and SASS semantics, IEEE and tensor-core numerics, and the PTX memory model.
+				nvgpu-lean is an executable Lean 4 specification of NVIDIA PTX 9.4, compiled SASS, integer-only
+				IEEE and tensor-core numerics, and the PTX Chapter 8 memory model. Execution, timing,
+				lifting, race checking, and proofs all share that single semantics.
 			</p>
 			<ul class="try-list">
 				{
@@ -107,7 +153,8 @@ const drawn = supported.find((part) => part.key === 'b200')!;
 			<h2 class="band-title">Run a kernel on CPU</h2>
 			<p class="band-lede">
 				A launch spec names the kernel source, grid, buffers, and expected outputs. <code>sim</code>
-				reports active, launch, and drain cycles, instruction and memory counters, and warp stalls.
+				reports active, launch, and drain cycles, instruction and memory counters, and warp stalls,
+				and <code>tsim</code> replays the same cycle model in C++ with per-instruction stall profiles.
 			</p>
 			<Code code={simSnippet} lang="bash" title="shell" />
 			<p class="framework-note">
@@ -121,7 +168,7 @@ const drawn = supported.find((part) => part.key === 'b200')!;
 			<p class="band-lede">
 				Point <code>NVGPU_LEAN_GPU</code> at a single GPU or a multi-GPU mesh and run existing
 				programs without physical target hardware. Set <code>NVGPU_LEAN_ACCEL</code> to execute lifted
-				SASS on a local host GPU.
+				SASS on a local host GPU with resident device memory.
 			</p>
 			<Code code={cudadevSnippet} lang="bash" title="shell" />
 			<p class="framework-note">
@@ -133,9 +180,10 @@ const drawn = supported.find((part) => part.key === 'b200')!;
 		<section class="band" data-reveal>
 			<h2 class="band-title">Supported GPUs</h2>
 			<p class="band-lede">
-				Each square is an SM, grouped by GPC, lit in the order a launch reaches it. The chip at the top
-				of the page is the B200, one cell for each of its {drawn.lanes.toLocaleString('en-US')} lanes. The counts
-				come from <code>NV/Arch/</code>, where every number has a source; where the blocks sit is only drawn.
+				Every parameter in <code>NV/Arch/</code> is a typed <code>Fact</code> with a recorded source
+				from datasheets, published microbenchmarks, or silicon captures. Instructions whose hardware
+				units a part lacks (such as <code>wgmma</code> off <code>sm_90a</code> or{' '}
+				<code>tcgen05</code> off <code>sm_100a</code>/<code>sm_103a</code>) fault immediately.
 			</p>
 			<ul class="part-list">
 				{
@@ -155,6 +203,47 @@ const drawn = supported.find((part) => part.key === 'b200')!;
 		</section>
 
 		<section class="band" data-reveal>
+			<h2 class="band-title">Prior art and current limits</h2>
+			<p class="band-lede">
+				Existing GPU tools split execution, timing, driver emulation, and verification into separate
+				codebases. nvgpu-lean unifies them on one Lean 4 specification, with clear trade-offs today:
+				roughly 7.8% held-out cycle error, slow pure-Lean CPU timing (use <code>tsim</code> in C++
+				or <code>NVGPU_LEAN_ACCEL</code> on a host GPU for throughput), and loud faults on
+				unmodelled exotic instructions.
+			</p>
+			<div class="table-wrap">
+				<table class="clean-table">
+					<thead>
+						<tr>
+							<th>Tool</th>
+							<th>Execution model</th>
+							<th>Live driver</th>
+							<th>Proofs</th>
+							<th>Targets</th>
+						</tr>
+					</thead>
+					<tbody>
+						{
+							comparison.map((row) => (
+								<tr>
+									<td><strong>{row.tool}</strong></td>
+									<td>{row.model}</td>
+									<td>{row.driver}</td>
+									<td>{row.proofs}</td>
+									<td>{row.targets}</td>
+								</tr>
+							))
+						}
+					</tbody>
+				</table>
+			</div>
+			<p class="framework-note">
+				<a href="/guides/calibration/">Calibration methodology and timing speed</a> ·{' '}
+				<a href="/guides/formal-proofs/">Formal proof scope and explicit limits</a>
+			</p>
+		</section>
+
+		<section class="band" data-reveal>
 			<h2 class="band-title">Docs and tutorials</h2>
 			<ul class="tutorial-list">
 				{
@@ -171,7 +260,7 @@ const drawn = supported.find((part) => part.key === 'b200')!;
 		</section>
 
 		<footer class="landing-footer">
-			<span>nvgpu-lean</span>
+			<span>nvgpu-lean · Apache-2.0</span>
 			<a href="https://github.com/AshishKumar4/nvgpu-lean">GitHub</a>
 			<a href="https://rime.dewml.dev">Rime</a>
 			<a href="https://dewml.dev">Dew</a>

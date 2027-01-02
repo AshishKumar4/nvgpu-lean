@@ -464,6 +464,43 @@ html[data-has-hero][data-past-hero] header.header {
 	}
 }
 
+/* Tables */
+
+.table-wrap {
+	overflow-x: auto;
+}
+
+.clean-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.9rem;
+	font-variant-numeric: tabular-nums;
+}
+
+.clean-table th,
+.clean-table td {
+	text-align: left;
+	padding: 0.7rem 1rem 0.7rem 0;
+	border-bottom: 1px solid var(--nvgpu-rule);
+	vertical-align: top;
+}
+
+.clean-table th {
+	color: var(--sl-color-white);
+	font-weight: 600;
+	border-bottom-color: var(--sl-color-gray-4);
+}
+
+.clean-table td {
+	color: var(--sl-color-gray-2);
+}
+
+.clean-table code {
+	font-family: var(--sl-font-mono);
+	font-size: 0.82rem;
+	color: var(--sl-color-white);
+}
+
 /* Footer */
 
 .landing-footer {

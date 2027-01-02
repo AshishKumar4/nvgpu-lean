@@ -17,7 +17,7 @@ export default defineConfig({
 		starlight({
 			title: 'nvgpu-lean',
 			description:
-				'NVIDIA GPU simulator for Ampere, Hopper, and Blackwell: PTX and SASS execution, cycle-level timing, SASS-to-CUDA lifting, and an emulated CUDA driver.',
+				'Executable Lean 4 specification and simulator for Ampere, Hopper, and Blackwell GPUs: PTX/SASS execution, cycle timing, SASS-to-CUDA lifting, drop-in emulated CUDA driver, and kernel proofs.',
 			logo: { src: './src/assets/logo.svg' },
 			favicon: '/favicon.svg',
 			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/AshishKumar4/nvgpu-lean' }],

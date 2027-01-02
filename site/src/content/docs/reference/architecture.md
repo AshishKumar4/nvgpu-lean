@@ -1,49 +1,67 @@
 ---
 title: Supported GPUs & repository map
-description: The modeled NVIDIA GPUs, supported PTX/SASS targets, Lake executables, and directory structure.
+description: Modeled Ampere, Hopper, and Blackwell GPUs, Lake executables, prior-art comparison, and repository directory layout.
 ---
 
 ## Supported NVIDIA GPUs
 
-| Key | GPU | Target | Memory | Highlights |
-|---|---|---|---|---|
-| `a100-40` | A100 SXM4 40 GB | `sm_80` | HBM2 | `mma.sync`, `cp.async`, `ldmatrix` |
-| `a100-80` | A100 SXM4 80 GB | `sm_80` | HBM2e | Higher DRAM bandwidth and capacity |
-| `h100` | H100 SXM5 80 GB | `sm_90a` | HBM3 | `wgmma`, TMA, clusters, DSMEM |
-| `h100-pcie` | H100 PCIe 80 GB | `sm_90a` | HBM2e | PCIe clocks and SM count |
-| `h100-nvl` | H100 NVL 94 GB | `sm_90a` | HBM3 | NVL power/clock profile |
-| `h200` | H200 SXM 141 GB | `sm_90a` | HBM3e | Higher HBM bandwidth and capacity |
-| `gh200` | GH200 480 GB | `sm_90a` | HBM3e | Grace Hopper GPU parameters |
-| `rtxpro6000` | RTX PRO 6000 Blackwell Server Edition | `sm_120a` | GDDR7 | Consumer/workstation Blackwell ISA |
-| `b200` | B200 | `sm_100a` | HBM3e | Tensor memory, 1-CTA & 2-CTA `tcgen05.mma`, MXFP8/NVFP4 |
-| `b300` | B300 | `sm_103a` | HBM3e | Blackwell Ultra |
+Hardware parameters come from `NV/Arch/` and are exported by `lake exe facts` to `docs/facts-<key>.md` and `docs/facts-<key>.json`.
 
-## Key Lake executables
+| Key | GPU | Target | SMs | L2 | DRAM BW | Clock | Features |
+|---|---|---|---|---|---|---|---|
+| `b300` | B300 | `sm_103a` | 148 | 126 MB | 6.14 TB/s | 2032 MHz | Blackwell Ultra, `tcgen05`, TMEM, MXFP8/NVFP4 |
+| `b200` | B200 | `sm_100a` | 148 | 126 MB | 7.67 TB/s | 1965 MHz | Blackwell, 1-CTA and 2-CTA `tcgen05.mma`, TMEM |
+| `rtxpro6000` | RTX PRO 6000 Blackwell Server Edition | `sm_120a` | 188 | 128 MB | 1.60 TB/s | 2377 MHz | Workstation Blackwell, GDDR7, `QMMA` |
+| `gh200` | GH200 480 GB | `sm_90a` | 132 | 60 MB | 4.02 TB/s | 1980 MHz | Grace Hopper, HBM3e |
+| `h200` | H200 SXM | `sm_90a` | 132 | 60 MB | 4.80 TB/s | 1980 MHz | Hopper, HBM3e |
+| `h100` | H100 SXM5 | `sm_90a` | 132 | 50 MB | 3.35 TB/s | 1980 MHz | Hopper, `wgmma`, TMA, clusters, DSMEM |
+| `h100-nvl` | H100 NVL 94 GB | `sm_90a` | 132 | 50 MB | 3.94 TB/s | 1785 MHz | Hopper NVL |
+| `h100-pcie` | H100 PCIe 80 GB | `sm_90a` | 114 | 50 MB | 2.04 TB/s | 1755 MHz | Hopper PCIe |
+| `a100-80` | A100 SXM4 80 GB | `sm_80` | 108 | 40 MB | 2.04 TB/s | 1410 MHz | Ampere, HBM2e |
+| `a100-40` | A100 SXM4 40 GB | `sm_80` | 108 | 40 MB | 1.55 TB/s | 1410 MHz | Ampere, `mma.sync`, `cp.async`, `ldmatrix` |
+
+## Lake executables
 
 | Executable | Purpose |
 |---|---|
-| `lake exe sim` | Compile and run a JSON launch spec functionally or cycle by cycle (`--gpu`, `--races`, `--unwritten`, `--functional`, `--export`, `--sms`) |
-| `lake exe calibrate` | Replay silicon microbenchmarks against the timing engine (`--results`, `--strict`, `--only`) |
-| `lake exe replay` | Replay a captured `.nvcap` launch file standalone |
-| `lake exe gap` | Compute hardware resource lower bounds and compare against simulated cycles |
+| `lake exe sim` | Compile and run a JSON launch spec functionally or cycle by cycle (`--gpu`, `--races`, `--unwritten`, `--functional`, `--tsim`, `--export`, `--sms`, `--until`, `--clock`, `--unchecked`) |
+| `lake exe calibrate` | Replay 60 silicon microbenchmark cases against `NV/Core/` (`--results`, `--gaps`, `--strict`, `--only`) |
+| `lake exe replay` | Replay a captured `.nvcap` launch standalone or retime a `.tsim` recording (`--retime PART MHZ`) |
+| `lake exe gap` | Compute hardware resource lower bounds (compute, shared memory, L2, DRAM) against simulated cycles |
+| `lake exe trace-check` | Replay timed non-blocking SASS warp traces against the blocking Lean semantics (`Trace.kernel_run`) |
+| `lake exe sass-ctrl` | Static verification of warpgroup MMA fences, scoreboards, and control codes |
+| `lake exe audit` | Verify all 1,356 theorems in `NV` and `Examples` rest only on Lean's three standard axioms |
 | `lake exe facts` | Regenerate `docs/facts-<key>.md` and `.json` from `NV/Arch/` |
-| `lake exe sass-ctrl` | Static verification of warpgroup MMA fences and control codes |
-| `lake exe audit` | Audit Lean proof declarations |
-| `lake exe litmus` | Run PTX memory-model litmus tests |
+| `lake exe ptx` | Parse and type-check `.ptx` files against PTX ISA 9.4 and target ISA constraints |
+| `lake exe litmus` / `litmus-tests` | Run PTX memory-model litmus tests |
+| `lake exe ptx-coverage` / `sass-coverage` | Regenerate per-target instruction coverage tables |
+
+## Prior art comparison
+
+| Tool | Execution model | Cycle timing | Live CUDA/JAX/PyTorch driver | Formal proofs | Target span |
+|---|---|---|---|---|---|
+| **GPGPU-Sim / Accel-Sim** | Trace-driven C++ replaying NVBit silicon SASS traces | Yes | No | No | Through Hopper |
+| **Barra / GPU Ocelot** | Historical functional PTX / Tesla SASS emulators | No | Legacy `libcudart` hooks | No | Pre-Volta |
+| **`0x666c6f/cuda-emulator`** | C++ fiber functional emulator | No | Partial | No | GB10-focused |
+| **ZLUDA** | PTX/CUDA runtime translator targeting AMD ROCm | No | Drop-in on AMD GPUs | No | AMD targets |
+| **Faial / GPUVerify / GKLEE** | Static or symbolic CUDA/OpenCL race verifiers | No | No | Race freedom | Source-level CUDA/OpenCL |
+| **Nsight Compute** | Hardware counter profiler | Exact silicon counters | Needs physical target GPU | No | Physical host GPU |
+| **`nvgpu-lean`** | Single Lean 4 PTX + SASS spec, `tsim` C++ replay, SASS-to-CUDA lifter | Yes (~7.8% held-out error) | Yes (`libcuda`, NVML, CUPTI, NCCL, up to 16 GPUs) | Yes (1,356 Lean 4 theorems, 0 `sorry`) | Ampere, Hopper, Blackwell (`sm_80` to `sm_120a`) |
 
 ## Directory layout
 
 | Path | Content |
 |---|---|
-| `NV/PTX/` | PTX parser, type checker, semantics, interpreter, and PTX memory model (`Memory/`) |
-| `NV/SASS/` | SASS reader, semantics for `sm_80`, `sm_90a`, `sm_100a`, `sm_120a`, and queries |
-| `NV/Num/` | IEEE 754 formats, rounding, NVIDIA approximate ops, tensor-core and MXFP8/NVFP4 arithmetic |
-| `NV/Machine/`, `NV/Memory/` | Shared ISA requests/effects, memory stores, textures, and the request machine |
+| `NV/PTX/` | PTX 9.4 parser, type checker, semantics, interpreter, and PTX memory model (`Memory/`) |
+| `NV/SASS/` | `cuobjdump`/`nvdisasm` reader, semantics for `sm_80`, `sm_90a`, `sm_100a`, `sm_120a`, and queries |
+| `NV/Num/` | Integer-only IEEE 754, rounding proofs, MUFU, tensor-core, and MXFP8/NVFP4 arithmetic |
+| `NV/Machine/`, `NV/Memory/` | Shared ISA effects, memory stores, textures, and operational request machine (`Flat`) |
 | `NV/Core/` | Cycle-level microarchitectural timing engine |
 | `NV/Arch/` | 10 GPU parameter sets, every value a sourced `Fact` |
-| `NV/Formal/` | Outcomes, DRF-SC, simulator soundness, Hopper and Blackwell tensor-core proofs |
-| `Examples/` | Kernel proofs |
-| `Device/`, `tools/cudadev/` | Lean C ABI and emulated CUDA/NVML/CUPTI/NCCL driver |
-| `tools/lift/` | SASS-to-CUDA-C lifter and accelerated GPU harness |
-| `measurements/` | Silicon microbenchmarks and measurement scripts |
-| `docs/` | Layer specifications, coverage tables, and generated `facts-*.md` |
+| `NV/Formal/` | `Outcomes`, DRF-SC, `Sim.done_outcome`, `Trace.kernel_run`, Hopper and Blackwell tensor-core proofs |
+| `Examples/` | Verified kernels (`SplitMergeProgram`, `RingSafety`, `RingProgram`, `JoinBugs`, `ElemAdd`) |
+| `Device/`, `tools/cudadev/` | Lean C ABI and drop-in emulated CUDA, NVML, CUPTI, and NCCL driver |
+| `tools/tsim/` | C++ cycle-timing replay engine matching `NV.Core.Engine` line for line |
+| `tools/lift/` | SASS-to-CUDA-C lifter and accelerated resident-memory host-GPU harness |
+| `measurements/`, `Tools/Calibrate.lean` | Silicon microbenchmarks and 60-case calibration harness |
+| `docs/` | Layer specifications (`formal.md`, `memory-model.md`, `tsim.md`, `speed.md`), coverage tables, and `facts-*.md` |
