@@ -1970,7 +1970,7 @@ static void managedChecks(void) {
   ok = z[5] == 211.0f && z[6] == 25.0f;
   check("a host write between launches reaches the next, and a copy reads the result", ok);
   // Mapped page-locked memory no device work touches, the host filling it while a launch is in flight (Rime's staging
-  // uploads, RimeCompilerAstra63's witness): the host's last fill is what it reads after synchronizing. The launch's
+  // uploads): the host's last fill is what it reads after synchronizing. The launch's
   // push read the host's bytes twice, the pull took their difference for the device's write and put a torn fill back.
   {
     enum { M = 8 << 20 };

@@ -9,7 +9,7 @@ make the same acts. `trace` runs a step function with each request's reads given
 short or whole. Reads count on a request's active lanes only (`SameReads`): nothing else of a
 request's read bytes reaches its events or its response.
 
-This is the first half of refinement through data-race freedom (Row 21536), where a kernel's SASS
+This is the first half of refinement through data-race freedom, where a kernel's SASS
 and PTX agree on what each thread writes rather than event for event: a program whose reads all
 read memory nothing writes has one run an agent, the trace, whatever the candidate execution.
 -/

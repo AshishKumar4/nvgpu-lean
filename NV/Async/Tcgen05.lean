@@ -323,7 +323,7 @@ def sfaByte (a r : Nat) : Nat := byteAt (laneOf a + r) (colOf a + r / 32)
 def sfbByte (b r n : Nat) : Nat := byteAt (laneOf b + 32 * (r / 32) + n % 32) (colOf b + n / 32)
 
 /-- At K of 96 a row's or column's six factors run past its word into the next quartet of columns: A's
-four columns on, B's as many as its factors take (four a 128 columns of N), the same lane (GemmNeon's
+four columns on, B's as many as its factors take (four a 128 columns of N), the same lane (Rime's
 `sm_103a` emitter, `machine/numbers.rs:scale_of`; Figures 251–252, 270–275). -/
 def sfaByte2 (a r : Nat) : Nat := byteAt (laneOf a + r) (colOf a + 4 + r / 32)
 def sfbByte2 (b r n N : Nat) : Nat :=

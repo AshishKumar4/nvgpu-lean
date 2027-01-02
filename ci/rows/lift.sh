@@ -8,13 +8,13 @@ set -eu
 # artifact: copy it in when a rule changes).
 lake build sim lift-rules
 lake exe lift-rules > /tmp/rules.json
-[ -n "${ARMADA_ARTIFACTS:-}" ] && cp /tmp/rules.json "$ARMADA_ARTIFACTS/rules.json"
+[ -n "${ROW_ARTIFACTS:-}" ] && cp /tmp/rules.json "$ROW_ARTIFACTS/rules.json"
 cmp -s /tmp/rules.json tools/lift/rules.json || { echo "tools/lift/rules.json differs from lake exe lift-rules"; exit 1; }
 out=$(mktemp -d)
 # The examples each part runs (the examples row's lists), and the special-function sweep.
 # Each export bounded (LIFT_CASE_MINUTES, default 10: the whole row, every export, its build and the lifting, ran
 # 16 minutes on 8 CPUs), so one that does not end fails the row at once with its name, not at the job's bound (an
-# A10 node's own nvcc built a tcgen05_pair whose simulation ran 8700 s, receipt nvgpu-a10-rows-unwritten-c97d842-r1).
+# A10 node's own nvcc built a tcgen05_pair whose simulation ran 8700 s).
 export_on() { # gpu spec...
   gpu=$1; shift
   for n in "$@"; do
@@ -24,7 +24,7 @@ export_on() { # gpu spec...
 }
 # f64divrel: a relocatable module (tests/diff/f64divrel.ptx), its division's slow path a device function called
 # by absolute address and returned from to a code address (`CALL.ABS.NOINC target`, `RET.ABS`), as a Mosaic
-# attention kernel's eight calls on the B200 (receipt nvgpu-a10-dewb200-attention-r9).
+# attention kernel's eight calls on the B200.
 # dmma884, f64ops, min3, v8, v8mask, cvtmm and reduxmm (tests/diff): binary64 MMA (DMMA), the binary64 slow paths'
 # MUFU.RSQ64H, sm_100a's VIMNMX3, LDG.E.ENL2.256 and STG.E.ENL2.256 (an XLA select fusion's store), F2F.F64.BF16, FMNMX3 and CREDUX, forms XLA's reference
 # kernels in Dew's B200 tests take; sgxt_inval, SGXT[.U32] and SYNCS.CCTL.IV (Triton GEMM candidates XLA autotunes); barred and barwg, the CTA barrier reductions (BAR.RED, B2R.RESULT), barwg's
@@ -121,7 +121,7 @@ for c in genatom:h100:sm_90a:ATOM genatom:a100-40:sm_80:ATOM vatomf:h100:sm_90a:
     # Kept as the row's artifacts (the row's log keeps its last lines): the run, the lifted source, the compiled
     # kernel's listing; here its differing bytes and the compiled atomics, address-space tests and branches.
     "$HOME/cuda/bin/cuobjdump" -sass "$d/$arch.cubin" > "$ga/lifted.sass" 2>&1 || true
-    [ -z "${ARMADA_ARTIFACTS:-}" ] || cp "$ga/run.txt" "$d/lifted.cu" "$ga/lifted.sass" "$ARMADA_ARTIFACTS/" 2>/dev/null || true
+    [ -z "${ROW_ARTIFACTS:-}" ] || cp "$ga/run.txt" "$d/lifted.cu" "$ga/lifted.sass" "$ROW_ARTIFACTS/" 2>/dev/null || true
     grep -E -o '/\*[0-9a-f]{4}\*/ +[^;]*(QSPC|ATOM|RED|CAS|BRA|BSSY|BSYNC|YIELD)[^;]*;' "$ga/lifted.sass" | head -40
     grep 'differs at\|bytes differing' "$ga/run.txt"
     exit 1; }
@@ -167,9 +167,9 @@ for c in control convbar bsyncreuse f64divrel reduce welford control:3 convbar:3
       grep -n -A12 'while (true)' "$d/lifted.cu" | head -30
       # The whole listing and source, kept as the row's artifacts, and the convergence barriers' and warp syncs' places.
       grep -n 'BSSY\|BSYNC\|WARPSYNC\|BREAK\|EXIT\|RET\|REDUX' "$one/chunk.sass" 2>/dev/null | head -40
-      if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
-        for f in chunk.sass chunk.txt; do [ ! -f "$one/$f" ] || cp "$one/$f" "$ARMADA_ARTIFACTS/$n${chunk:+-c$chunk}-$f"; done
-        cp "$d/lifted.cu" "$ARMADA_ARTIFACTS/$n${chunk:+-c$chunk}-lifted.cu"
+      if [ -n "${ROW_ARTIFACTS:-}" ]; then
+        for f in chunk.sass chunk.txt; do [ ! -f "$one/$f" ] || cp "$one/$f" "$ROW_ARTIFACTS/$n${chunk:+-c$chunk}-$f"; done
+        cp "$d/lifted.cu" "$ROW_ARTIFACTS/$n${chunk:+-c$chunk}-lifted.cu"
       fi
       # Last, as the row's log keeps its end: what failed (every case run first).
       echo "lift-run on the emulated H100: $n $mode not bit-exact or past 600 s ($d): $(grep -v '^ *differs at' "$one/chunk.txt" | tail -3 | tr '\n' ' ' | cut -c1-400)" >> "$one/chunk-failed.txt"
@@ -178,7 +178,7 @@ for c in control convbar bsyncreuse f64divrel reduce welford control:3 convbar:3
 done
 if [ -s "$one/chunk-failed.txt" ]; then cat "$one/chunk-failed.txt"; exit 1; fi
 echo "lift-run: control, convbar, bsyncreuse, f64divrel, reduce and welford whole and in chunks of three instructions bit-exact on the emulated H100"
-if [ -n "${ARMADA_ARTIFACTS:-}" ]; then
+if [ -n "${ROW_ARTIFACTS:-}" ]; then
   find "$out" -name '*.o' -delete
-  tar czf "$ARMADA_ARTIFACTS/lift-exports.tgz" -C "$out" .
+  tar czf "$ROW_ARTIFACTS/lift-exports.tgz" -C "$out" .
 fi

@@ -41,7 +41,7 @@ suite runs on them unchanged.
 | `NVGPU_LEAN_ISSUE_TRACE=1` | every instruction a launch issues (cycle, SM, CTA, warp, pc, opcode) to stderr |
 | `NVGPU_LEAN_ISSUE_TRACE_SM=SM` | with the trace, that SM's instructions alone (one SM of a full-chip launch, without the rest's text), and its async unit's operations (`async CYCLE new/resp/done AGENT`: each TMA copy, MMA and commit handed over, each response, each finish) |
 | `NVGPU_LEAN_LAUNCH_CACHE=DIR` | each launch's result recorded in DIR as it finishes, and a launch already recorded not simulated (`Device/Cache.lean`; not with the trace, spans or race check) |
-| `NVGPU_LEAN_LAUNCH_CACHE_READ=DIR:…` | more directories entries are read from (`$ARMADA_RESUME/…` after a recall, an earlier job's artifacts) |
+| `NVGPU_LEAN_LAUNCH_CACHE_READ=DIR:…` | more directories entries are read from (an earlier attempt's or job's cache) |
 | `NVGPU_LEAN_LAUNCH_CACHE_PARTS=1` | each part of a launch's cache key to stderr (why a launch missed) |
 | `NVGPU_LEAN_SPANS=1` | each CTA's span as it finishes (`cta ID sm SM start S end E`) to stderr |
 | `NVGPU_LEAN_UNTIL=CYCLE` | each launch stopped at that cycle, a sample of a launch too long to run whole (`sim --until`); later launches read what it wrote; the launch cache off; its report to stderr |

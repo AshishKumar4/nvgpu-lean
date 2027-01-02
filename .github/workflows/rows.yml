@@ -47,7 +47,7 @@ jobs:
           fail=0
           mkdir -p "$RUNNER_TEMP/artifacts"
           for row in $ROWS; do
-            ARMADA_ARTIFACTS="$RUNNER_TEMP/artifacts" CI_ARTIFACTS="$RUNNER_TEMP/rows" sh ci/task.sh "$row" "$RUNNER_TEMP/$row.json"
+            ROW_ARTIFACTS="$RUNNER_TEMP/artifacts" CI_ARTIFACTS="$RUNNER_TEMP/rows" sh ci/task.sh "$row" "$RUNNER_TEMP/$row.json"
             code=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['rows'][0]['exitCode'])" "$RUNNER_TEMP/$row.json")
             echo "ROW $row exit $code"
             [ "$code" = 0 ] || { tail -60 "$RUNNER_TEMP/rows/$row.log"; fail=1; }

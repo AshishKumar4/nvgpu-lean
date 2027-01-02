@@ -4,7 +4,7 @@ import NV.Num.Comm
 /-!
 # Rime's elementwise f32 Add: its SASS refines its PTX
 
-Row 21536's first kernel (`tests/formal/elemadd`): `out0[i] = in0[i] + in1[i]` for 256 `f32`s, one
+Rime's loop-free elementwise kernel (`tests/formal/elemadd`): `out0[i] = in0[i] + in1[i]` for 256 `f32`s, one
 a thread, a CTA of 256. The PTX loads `in1` then `in0` and adds them in that order; ptxas loads
 `in0` first and computes `FADD R9, R2, R5`, `in1 + in0`, reading the pointers from constant bank 0
 rather than parameter space. `refines`: for every content of global memory, the cubin's launch

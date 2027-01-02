@@ -110,7 +110,7 @@ for t in "sm_90a h200 h100-sxm5" "sm_100a b200 b200"; do
   NVGPU_LEAN_GPU=$2 NVGPU_LEAN_CUDA=$cuda "$dir/tmaconv-$1" > "$dir/tmaconv-$2.txt"
   diff "$root/measurements/$3/out/tmaconv.txt" "$dir/tmaconv-$2.txt"
 done
-# sm_103a's K=96 NVFP4 MMA with absolute leading-dimension descriptors (Rime's emitter, GemmNeon's fixtures):
+# sm_103a's K=96 NVFP4 MMA with absolute leading-dimension descriptors (Rime's emitter and fixtures):
 # each fixture's output against its references (measurements/b300/k96/k96check.c).
 cc -O2 -o "$dir/k96check" "$root/measurements/b300/k96/k96check.c" -I"$cuda/include" -L"$dir" -lcuda -lm -Wl,-rpath,"$dir"
 k96="$root/measurements/b300/k96"

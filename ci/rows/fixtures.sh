@@ -4,4 +4,4 @@
 # the row, and no artifact is made.
 out=$(mktemp -d)
 sh tests/sass/gen.sh --out "$out/tests/sass"
-tar czf "${ARMADA_ARTIFACTS:-/tmp}/sass-fixtures.tgz" -C "$out" tests/sass
+tar czf "${ROW_ARTIFACTS:-/tmp}/sass-fixtures.tgz" -C "$out" tests/sass

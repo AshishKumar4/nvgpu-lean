@@ -5,7 +5,7 @@
 # bit-identical, and missed when a model parameter changes.
 CUDA="$HOME/cuda" sh tools/cudadev/build.sh > /dev/null
 dir=$(pwd)/.lake/build/cudadev
-art=${ARMADA_ARTIFACTS:-$dir}
+art=${ROW_ARTIFACTS:-$dir}
 python3 -m venv "$HOME/jax12env"
 "$HOME/jax12env/bin/pip" install -q "jax[cuda12]==0.12.0.1"
 for gpu in ${JAX_GPUS:-h100 a100-80}; do

@@ -1,4 +1,4 @@
-// GemmNeon's sm_103a K=96 NVFP4 GEMM fixtures (a check, not a timing): DIR holds kernel.cubin (ptxas 13.4 of
+// Rime's sm_103a K=96 NVFP4 GEMM fixtures (a check, not a timing): DIR holds kernel.cubin (ptxas 13.4 of
 // Rime's emitter; the pair's, its kernel.ptx assembled by tools/cudadev/check.sh), the operands (a.bin, b.bin: E2M1 two to a byte, K-major rows; sfa.bin, sfb.bin: UE4M3 a factor
 // every 16 elements, row-major) and the references (ref_f32.bin: Rime's model, ref_f64.bin: binary64). The kernel is
 // launched as launch.json says, its arguments from the command line:

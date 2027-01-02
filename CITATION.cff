@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use nvgpu-lean in your work, please cite it as below."
+title: "nvgpu-lean: an NVIDIA GPU simulator for Ampere, Hopper, and Blackwell"
+authors:
+  - family-names: "Singh"
+    given-names: "Ashish Kumar"
+version: 0.1.0
+date-released: 2027-01-02
+license: Apache-2.0
+repository-code: "https://github.com/AshishKumar4/nvgpu-lean"
+url: "https://nvgpu.dewml.dev"
+keywords:
+  - GPU simulator
+  - CUDA
+  - PTX
+  - SASS
+  - Lean 4

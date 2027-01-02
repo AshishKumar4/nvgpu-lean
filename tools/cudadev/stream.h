@@ -391,7 +391,7 @@ static CUresult runKernelWith(Op *o, Op **peers, const int *peerGpus, int npeers
     if (r == CUDA_SUCCESS && timed) G.lean = nvgpu_device_wait(G.lean, c0 + start + cycles);
     // A kernel the lifter cannot take (its lift failed, `accelLiftFailed`) is the simulator's instead,
     // as a launch it runs in an accelerated program is, so the program goes on (a test's binary64
-    // reference kernels, receipt nvgpu-a10-dewb200-attention-r10); NVGPU_LEAN_ACCEL_STRICT=1 fails it.
+    // reference kernels); NVGPU_LEAN_ACCEL_STRICT=1 fails it.
     const char *strict = getenv("NVGPU_LEAN_ACCEL_STRICT");
     if (r != CUDA_SUCCESS && accelLiftFailed && !(strict && strcmp(strict, "0") != 0)) {
       // Once a kernel, whatever the verbosity: a launch the simulator runs can take a host CPU minutes where

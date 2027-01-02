@@ -5,7 +5,7 @@
 # or agree, never give a wrong product.
 CUDA="$HOME/cuda" sh tools/cudadev/build.sh > /dev/null
 dir=$(pwd)/.lake/build/cudadev
-art=${ARMADA_ARTIFACTS:-$dir}
+art=${ROW_ARTIFACTS:-$dir}
 python3 -m venv "$HOME/cublasenv"
 "$HOME/cublasenv/bin/pip" install -q "nvidia-cublas==13.10.1.6" "nvidia-cuda-runtime==13.5.37"
 sp=$("$HOME/cublasenv/bin/python" -c "import site; print(site.getsitepackages()[0])")

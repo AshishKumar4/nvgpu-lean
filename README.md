@@ -17,6 +17,7 @@ Because the simulator is written in Lean 4, the same PTX and SASS semantics that
 
 ## Contents
 
+- [Quickstart](#quickstart)
 - [What you can do with it](#what-you-can-do-with-it)
 - [Supported GPUs](#supported-gpus)
 - [Running a kernel on CPU](#running-a-kernel-on-cpu)
@@ -25,7 +26,21 @@ Because the simulator is written in Lean 4, the same PTX and SASS semantics that
 - [Checking and proving kernels](#checking-and-proving-kernels)
 - [Calibration against silicon](#calibration-against-silicon)
 - [Repository layout](#repository-layout)
+- [License and citation](#license-and-citation)
 - [Related](#related)
+
+## Quickstart
+
+The prebuilt release runs on x86-64 Linux with glibc 2.35 or newer. It needs no GPU, no NVIDIA driver, and no Lean toolchain:
+
+```sh
+curl -fsSL https://github.com/AshishKumar4/nvgpu-lean/releases/download/v0.1.0/nvgpu-lean-bundle.tar.gz | tar xz
+. nvgpu-lean/env.sh
+NVGPU_LEAN_GPU=b200 nvidia-smi
+NVGPU_LEAN_GPU=b200 ./my_cuda_program
+```
+
+`env.sh` puts the emulated `libcuda.so.1`, NVML, NCCL, `nvidia-smi`, and the pinned CUDA tools on the library and executable paths. Programs built against the CUDA driver API or runtime, JAX, and PyTorch then see an emulated B200 (or any key from [Supported GPUs](#supported-gpus), or a mesh such as `b200x8`). To build from source instead, see [Running a kernel on CPU](#running-a-kernel-on-cpu) and [Emulated CUDA device](#emulated-cuda-device-for-jax-pytorch-and-cuda).
 
 ## What you can do with it
 
@@ -149,6 +164,23 @@ Calibration cases and held-out kernels are kept separate (`docs/calibration.md`)
 | `tools/lift/` | SASS-to-CUDA-C lifter and accelerated GPU test harness |
 | `measurements/`, `Tools/Calibrate.lean` | Silicon microbenchmarks and calibration harness |
 | `docs/` | Architecture notes, formal spec, coverage tables, and generated `facts-*.md` |
+
+## License and citation
+
+`nvgpu-lean` is licensed under the Apache License 2.0 (`LICENSE`); `NOTICE` lists its attributions. `tools/cudadev/runtime_tables.h` ports part of ZLUDA under the MIT license (`tools/cudadev/LICENSE-ZLUDA`).
+
+To cite `nvgpu-lean`, use `CITATION.cff` (GitHub's "Cite this repository" gives BibTeX):
+
+```bibtex
+@software{singh_nvgpu_lean,
+  author  = {Singh, Ashish Kumar},
+  title   = {nvgpu-lean: an NVIDIA GPU simulator for Ampere, Hopper, and Blackwell},
+  version = {0.1.0},
+  year    = {2027},
+  url     = {https://github.com/AshishKumar4/nvgpu-lean},
+  license = {Apache-2.0}
+}
+```
 
 ## Related
 

@@ -1587,7 +1587,7 @@ static CUresult accelKernel(Op *o) {
   // launches and copies meanwhile change the device's memory, which the launch must read as it is after
   // them. Its memory taken before the build (resident pages moved to the host's GPU, or a snapshot to run
   // from and take back against) lost those writes: the launch read stale operands, and its pages taken
-  // back over their writes (receipt NVGL-mixed-check-b300-1: a read's sources mixed from stale rows,
+  // back over their writes (a read's sources mixed from stale rows,
   // NaN cotangents, and plain XLA fusions differing from the simulator's run of the same memory).
   accelPrebuild(f);
   if (!accelCubin(f->name, dir, o->f->kid[gcur], o->block[0] * o->block[1] * o->block[2], bin, sizeof bin)) {
@@ -1745,7 +1745,7 @@ static CUresult accelChecked(Op *o) {
   CUresult r = accelKernel(o);
   // The pages the take-backs wrote straight to the host's GPU (`resPoke`) brought here before the device's
   // memory is read raw, or run by the simulator: read stale, every page the lifted kernel wrote there
-  // differed from the simulator's (receipt nvgpu-walk-6, recurrence_solved_mosaic_gpu_kernel, 6112 bytes).
+  // differed from the simulator's (recurrence_solved_mosaic_gpu_kernel, 6112 bytes).
   const int pulled = !resOn() || accelHostAll(0);
   lean_object *accel = r == CUDA_SUCCESS && pulled ? accelRead(lo, hi - lo) : NULL;
   if (!accel) {

@@ -56,5 +56,5 @@ for case in h100:axpy b300:reduce a100-40:mma_sync; do
   if diff "$dir/lean.norm" "$dir/tsim.norm" > "$dir/diff.txt"; then echo "retime $gpu $f: identical at 1200 MHz"
   else echo "retime $gpu $f: differs at 1200 MHz"; cat "$dir/diff.txt"; fail=1; fi
 done
-if [ -n "$ARMADA_ARTIFACTS" ]; then cp -r /tmp/tsim-runs "$ARMADA_ARTIFACTS/"; fi
+if [ -n "$ROW_ARTIFACTS" ]; then cp -r /tmp/tsim-runs "$ROW_ARTIFACTS/"; fi
 exit $fail

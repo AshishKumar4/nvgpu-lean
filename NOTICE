@@ -1,0 +1,9 @@
+nvgpu-lean
+Copyright 2025-2027 Ashish Kumar Singh
+https://nvgpu.dewml.dev
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+tools/cudadev/runtime_tables.h ports part of ZLUDA (https://github.com/vosen/ZLUDA), which its
+authors license under MIT or Apache-2.0; this port takes the MIT license, whose text is in
+tools/cudadev/LICENSE-ZLUDA.

@@ -5,7 +5,7 @@
 # (README, "Not provided").
 CUDA="$HOME/cuda" sh tools/cudadev/build.sh > /dev/null
 dir=$(pwd)/.lake/build/cudadev
-art=${ARMADA_ARTIFACTS:-$dir}
+art=${ROW_ARTIFACTS:-$dir}
 python3 -m venv "$HOME/torchenv"
 "$HOME/torchenv/bin/pip" install -q --index-url https://download.pytorch.org/whl/cu129 \
   --extra-index-url https://pypi.org/simple "torch==2.9.1" numpy

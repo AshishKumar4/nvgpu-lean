@@ -8,8 +8,7 @@ A timed launch can take hours to simulate, and a program of many launches (a tra
 XLA) loses all of them when its container is recalled. `NVGPU_LEAN_LAUNCH_CACHE` names a directory
 each launch's result is written to as it finishes: its cycles, the machine after it (caches, clock)
 and the device-memory pages it changed. `NVGPU_LEAN_LAUNCH_CACHE_READ` names more directories,
-`:`-separated, read but not written (an earlier attempt's, unpacked by armada at `$ARMADA_RESUME`;
-an earlier job's, passed with `--inputs`). A launch whose key is found is not simulated: its result
+`:`-separated, read but not written (an earlier attempt's, or an earlier job's). A launch whose key is found is not simulated: its result
 is applied as recorded.
 
 The key is a 128-bit digest (`Digest`: Murmur's `ByteArray.hash` of each string and of the string behind

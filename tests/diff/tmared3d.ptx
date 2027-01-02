@@ -1,5 +1,5 @@
 // A 3-D tensor reduction from a 128B-swizzled box that crosses the tensor's edge in columns and rows (Rime's Hopper
-// backward dQ form, from RimeCodingOpus55): run by the PTX interpreter against its expected tensor (Tests/AsyncPtx.lean)
+// backward dQ form): run by the PTX interpreter against its expected tensor (Tests/AsyncPtx.lean)
 // and compared between the interpreter and the SASS simulator (Tests/SassDiff.lean, UTMAREDG.3D.ADD). `out` is the
 // tensor's buffer, which the map addresses (the diff harness's first buffer); the kernel reads only the map.
 // tmared3d_sw128_edge: one CTA of 128 threads stages a 64 x 32 box of fp32 (value row * 32 + col) in shared memory

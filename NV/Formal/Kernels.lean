@@ -105,7 +105,7 @@ def sassProgram (l : NV.Core.Launch) (paramAddr : UInt64 := 0) : Program SassWar
           tid := cta * n + 32 * wi, lanes := min 32 (n - 32 * wi),
           place := launchPlace l.grid (cx, cy, cz) cta, warp := cta * wpc + wi, lane := 0 } }
 
-/-- **SASS refines PTX** (Row 21536). A cubin's launch whose warps PTX's threads simulate
+/-- **SASS refines PTX**. A cubin's launch whose warps PTX's threads simulate
 (`Validated`) has no outcome its PTX source lacks: each final memory agrees on every global byte
 with one of the PTX's, and it faults or leaves the model only where the PTX does. -/
 def Validated (prog : NV.PTX.Sem.Prog) (l : NV.PTX.Launch) (sl : NV.Core.Launch) (paramAddr : UInt64) : Prop :=

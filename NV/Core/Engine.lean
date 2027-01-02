@@ -1891,7 +1891,7 @@ private def pass (kit : Kit) (focus : Nat) (stop : Nat) (st : St) :
         let rr := if tm.readRelease == 0 then p.readRelease.value else tm.readRelease
         -- A deferred read's when the request reads the registers it covers (`readsLater`, `readsDone`): an instruction
         -- waiting on it overwrote a source ~130 cycles before an `SYNCS.ARRIVE` behind a `UTCBAR` read it
-        -- (RimeKernelsNeon, B200).
+        -- (a Rime kernel on the B200).
         let own := if readsLater then pendingAt else t + rr
         let release := match commitBar with
           | some (b', r) => if b' == b && ins.ctrl.wbar != some b then r else own

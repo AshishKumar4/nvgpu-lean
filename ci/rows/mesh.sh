@@ -22,7 +22,7 @@ done
 # The relocatable bundle (tools/cudadev/bundle.sh) runs the same check on two H100s with only its
 # env.sh set (env -i): nothing of this checkout but mesh_check.py itself.
 CUDA="$HOME/cuda" sh tools/cudadev/bundle.sh /tmp/nvgpu-lean-bundle.tar.gz > /dev/null
-cp /tmp/nvgpu-lean-bundle.tar.gz "${ARMADA_ARTIFACTS:-/tmp}/" 2>/dev/null || true
+cp /tmp/nvgpu-lean-bundle.tar.gz "${ROW_ARTIFACTS:-/tmp}/" 2>/dev/null || true
 x=$(mktemp -d); tar xzf /tmp/nvgpu-lean-bundle.tar.gz -C "$x"; cp tools/cudadev/mesh_check.py "$x/"
 echo "== bundle on h100x2: $(du -sh /tmp/nvgpu-lean-bundle.tar.gz | cut -f1)"
 (cd "$x" && env -i HOME="$HOME" PATH=/usr/bin:/bin sh -c ". nvgpu-lean/env.sh && nvidia-smi -L && '$HOME/jax12env/bin/python' mesh_check.py") 2> err.txt ||

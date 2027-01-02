@@ -3,7 +3,7 @@
 //   commit's mbarrier completing, one at a time (median of 64).
 // mma_rate_N: cycles per MMA of 64 back to back, one commit after them; the second of two such passes, its
 //   code warm (the sort is kept a loop: unrolled, it made the kernel 1.36 MB of SASS and the first pass a
-//   measure of code fetch from L2, receipt nvgpu-a10-trace-mma64-r1).
+//   measure of code fetch from L2).
 // ld_lat_xR / st_lat_xR: cycles of tcgen05.ld.32x32b.xR then tcgen05.wait::ld (st likewise).
 // ld_chain_x1: cycles a tcgen05.ld.32x32b.x1 in a chain, each one's column from the value the one before loaded.
 // alloc / dealloc: cycles of tcgen05.alloc/dealloc of 128 columns by one warp.
